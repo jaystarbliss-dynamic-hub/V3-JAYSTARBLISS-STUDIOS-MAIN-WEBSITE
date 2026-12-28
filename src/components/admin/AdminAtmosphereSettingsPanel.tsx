@@ -41,9 +41,12 @@ import {
   ATMOSPHERE_SEASONS,
   DEFAULT_ATMOSPHERE_CONFIG,
   detectScheduleOverlaps,
+  getConfiguredEventAppearance,
+  getConfiguredSeasonAppearance,
   resolveEffectiveAtmosphere,
   sanitizeAtmosphereConfig,
   type AtmosphereConfig,
+  type AtmosphereDefaultAppearance,
   type AtmosphereEventId,
   type AtmosphereIntensity,
   type AtmosphereScheduleEntry,
@@ -606,6 +609,7 @@ export const AdminAtmosphereSettingsPanel: React.FC = () => {
                         const meta = SEASON_META[season.id];
                         const SeasonIcon = meta.icon;
                         const isSelected = draft.activeSeason === season.id;
+                        const recAppearance = getConfiguredSeasonAppearance(season.id, draft);
                         return (
                           <button
                             key={season.id}
@@ -628,8 +632,13 @@ export const AdminAtmosphereSettingsPanel: React.FC = () => {
                               <SeasonIcon className={`w-4 h-4 ${meta.iconClass}`} />
                             </span>
                             <div className="flex-1 min-w-0">
-                              <div className="text-xs font-semibold text-slate-900 dark:text-white">
-                                {season.label}
+                              <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white">
+                                <span>{season.label}</span>
+                                {season.id !== 'none' && (
+                                  <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                    Default: {recAppearance === 'dark' ? 'Dark' : recAppearance === 'light' ? 'Light' : 'Device'}
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
                                 {season.description}
@@ -701,6 +710,7 @@ export const AdminAtmosphereSettingsPanel: React.FC = () => {
                               const meta = EVENT_META[ev.id];
                               const EventIcon = meta.icon;
                               const isSelected = draft.activeEvent === ev.id;
+                              const recAppearance = getConfiguredEventAppearance(ev.id, draft);
                               return (
                                 <button
                                   key={ev.id}
@@ -723,8 +733,13 @@ export const AdminAtmosphereSettingsPanel: React.FC = () => {
                                     <EventIcon className={`w-4 h-4 ${meta.iconClass}`} />
                                   </span>
                                   <div className="flex-1 min-w-0">
-                                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white">
+                                    <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
                                       <span>{ev.label}</span>
+                                      {ev.id !== 'none' && (
+                                        <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                          Default: {recAppearance === 'dark' ? 'Dark' : recAppearance === 'light' ? 'Light' : 'Device'}
+                                        </span>
+                                      )}
                                       {ev.lunarVariable && (
                                         <span className="text-[11px] font-normal text-amber-700 dark:text-amber-400">
                                           · Manual lunar date
@@ -748,6 +763,120 @@ export const AdminAtmosphereSettingsPanel: React.FC = () => {
                   )}
                 </div>
               </div>
+            </div>
+
+            {/* Default Site-Wide Theme Appearance */}
+            <div className="pt-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+                    <span>Default Site Appearance</span>
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                      Effective:{' '}
+                      {effectivePreview.recommendedAppearance === 'dark'
+                        ? 'Dark Mode'
+                        : effectivePreview.recommendedAppearance === 'light'
+                        ? 'Light Mode'
+                        : 'Device Preference'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Applied automatically across the entire website for visitors in Automatic mode. Users who manually pick Light or Dark Mode always keep their personal choice.
+                  </p>
+                </div>
+                <div
+                  role="radiogroup"
+                  aria-label="Active default appearance override"
+                  className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-slate-800 shrink-0 self-start sm:self-auto"
+                >
+                  {(
+                    [
+                      { id: 'auto', label: 'Recommended' },
+                      { id: 'light', label: 'Light Mode' },
+                      { id: 'dark', label: 'Dark Mode' },
+                    ] as Array<{ id: AtmosphereDefaultAppearance; label: string }>
+                  ).map((opt) => {
+                    const active = (draft.defaultAppearance || 'auto') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => setDraft((prev) => ({ ...prev, defaultAppearance: opt.id }))}
+                        className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          active
+                            ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {(draft.activeSeason !== 'none' || draft.activeEvent !== 'none') && (
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-3">
+                  <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    <span className="font-semibold text-slate-900 dark:text-white">Recommendation note: </span>
+                    {draft.activeEvent !== 'none'
+                      ? selectedEvent.appearanceReason
+                      : selectedSeason.appearanceReason}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    {draft.activeSeason !== 'none' && (
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-slate-700 dark:text-slate-300">
+                          {selectedSeason.label} default:
+                        </span>
+                        <select
+                          value={getConfiguredSeasonAppearance(draft.activeSeason, draft)}
+                          onChange={(e) =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              seasonDefaultAppearances: {
+                                ...(prev.seasonDefaultAppearances || {}),
+                                [draft.activeSeason]: e.target.value as AtmosphereDefaultAppearance,
+                              },
+                            }))
+                          }
+                          className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-900 dark:text-white focus:outline-none"
+                        >
+                          <option value="dark">Dark Mode</option>
+                          <option value="light">Light Mode</option>
+                          <option value="auto">Follow Device</option>
+                        </select>
+                      </div>
+                    )}
+                    {draft.activeEvent !== 'none' && (
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-slate-700 dark:text-slate-300">
+                          {selectedEvent.label} default:
+                        </span>
+                        <select
+                          value={getConfiguredEventAppearance(draft.activeEvent, draft)}
+                          onChange={(e) =>
+                            setDraft((prev) => ({
+                              ...prev,
+                              eventDefaultAppearances: {
+                                ...(prev.eventDefaultAppearances || {}),
+                                [draft.activeEvent]: e.target.value as AtmosphereDefaultAppearance,
+                              },
+                            }))
+                          }
+                          className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-900 dark:text-white focus:outline-none"
+                        >
+                          <option value="dark">Dark Mode</option>
+                          <option value="light">Light Mode</option>
+                          <option value="auto">Follow Device</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Visual Intensity Segmented Control */}
@@ -918,7 +1047,7 @@ export const AdminAtmosphereSettingsPanel: React.FC = () => {
                     key={s.id}
                     className="py-4 first:pt-1 last:pb-1 grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
                   >
-                    <div className="md:col-span-3 space-y-1">
+                    <div className="md:col-span-2 space-y-1">
                       <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                         Label
                       </label>
@@ -967,13 +1096,31 @@ export const AdminAtmosphereSettingsPanel: React.FC = () => {
                     </div>
                     <div className="md:col-span-2 space-y-1">
                       <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                        Start (Lagos)
+                        Theme Default
+                      </label>
+                      <select
+                        value={s.defaultAppearance || 'auto'}
+                        onChange={(e) =>
+                          updateSchedule(s.id, {
+                            defaultAppearance: e.target.value as AtmosphereDefaultAppearance,
+                          })
+                        }
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-slate-500"
+                      >
+                        <option value="auto">Recommended</option>
+                        <option value="dark">Dark Mode</option>
+                        <option value="light">Light Mode</option>
+                      </select>
+                    </div>
+                    <div className="md:col-span-1 space-y-1">
+                      <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        Start
                       </label>
                       <input
                         type="date"
                         value={s.startAt.slice(0, 10)}
                         onChange={(e) => updateSchedule(s.id, { startAt: e.target.value })}
-                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2 text-xs font-mono tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-slate-500"
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-2 text-[11px] font-mono tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-slate-500"
                       />
                     </div>
                     <div className="md:col-span-2 space-y-1">
@@ -984,7 +1131,7 @@ export const AdminAtmosphereSettingsPanel: React.FC = () => {
                         type="date"
                         value={s.endAt.slice(0, 10)}
                         onChange={(e) => updateSchedule(s.id, { endAt: e.target.value })}
-                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2 text-xs font-mono tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-slate-500"
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-2 text-[11px] font-mono tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-slate-500"
                       />
                     </div>
                     <div className="md:col-span-1 flex items-center justify-end gap-2 pb-1">

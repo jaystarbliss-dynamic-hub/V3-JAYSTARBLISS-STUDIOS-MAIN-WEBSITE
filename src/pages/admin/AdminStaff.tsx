@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { AdminWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 import { 
   collection, getDocs, addDoc, deleteDoc, doc, setDoc,
   limit, query, where, orderBy, serverTimestamp 
@@ -79,8 +80,15 @@ const normalizeSubjects = (raw: any): string[] => {
 
 const AdminStaff: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const deepLinkTutorId = searchParams.get('tutorId');
+  const initialTabParam = searchParams.get('tab');
   const { toast } = useToast();
-  const [activeTab, setActiveTab] = useState<'manage' | 'resources' | 'schoolAccess'>('manage');
+  const [activeTab, setActiveTab] = useState<'manage' | 'resources' | 'schoolAccess'>(() =>
+    initialTabParam === 'resources' || initialTabParam === 'schoolAccess'
+      ? initialTabParam
+      : 'manage'
+  );
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -97,10 +105,29 @@ const AdminStaff: React.FC = () => {
   const [schoolAssignmentFilter, setSchoolAssignmentFilter] = useState<'ALL' | 'ASSIGNED' | 'UNASSIGNED'>('ALL');
   const filterRef = useRef<HTMLDivElement>(null);
 
-  // Modal State
+  // Modal State (Faculty 360)
   const [managingStaff, setManagingStaff] = useState<EnrichedStaff | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
   const [deleteConfirmStaff, setDeleteConfirmStaff] = useState<EnrichedStaff | null>(null);
+
+  useEffect(() => {
+    if (!deepLinkTutorId || staffList.length === 0) return;
+    const match = staffList.find(
+      (s) =>
+        s.id === deepLinkTutorId ||
+        String(s.email || '').toLowerCase() === deepLinkTutorId.toLowerCase()
+    );
+    if (match) {
+      setManagingStaff(match);
+    }
+  }, [deepLinkTutorId, staffList]);
+
+  useEffect(() => {
+    const tabParam = searchParams.get('tab');
+    if (tabParam === 'resources' || tabParam === 'schoolAccess' || tabParam === 'manage') {
+      setActiveTab(tabParam);
+    }
+  }, [searchParams]);
 
   // Staff Resources
   const [staffResources, setStaffResources] = useState<any[]>([]);
@@ -755,59 +782,57 @@ const AdminStaff: React.FC = () => {
   }, [staffList, searchQuery, statusFilter, roleFilter, subjectFilter, studentAssignmentFilter, schoolAssignmentFilter]);
 
   return (
-    <div className="space-y-8">
-      {/* Action Toolbar */}
-      <div className="flex items-center justify-end">
-        <button
-          type="button"
-          onClick={() => { setRefreshing(true); void fetchStaffData(); }}
-          disabled={loading || refreshing}
-          className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 transition-all cursor-pointer disabled:opacity-50 shadow-2xs"
-          title="Refresh faculty directory"
-        >
-          <RefreshCw size={14} className={refreshing ? 'animate-spin text-brand-red' : ''} />
-          <span>Refresh</span>
-        </button>
-      </div>
-
-      {/* Tabs */}
-      <div className="flex border-b border-gray-200 dark:border-slate-800 space-x-4">
-        <button
-          onClick={() => setActiveTab('manage')}
-          className={`pb-3 px-2 text-sm font-bold border-b-2 transition-all flex items-center gap-2 cursor-pointer ${
-            activeTab === 'manage'
-              ? 'border-brand-red text-brand-red'
-              : 'border-transparent text-gray-500 hover:text-gray-900 dark:hover:text-white'
-          }`}
-        >
-          <UserCheck size={17} />
-          <span>Staff Directory ({staffList.length})</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab('resources')}
-          className={`pb-3 px-2 text-sm font-bold border-b-2 transition-all flex items-center gap-2 cursor-pointer ${
-            activeTab === 'resources'
-              ? 'border-brand-red text-brand-red'
-              : 'border-transparent text-gray-500 hover:text-gray-900 dark:hover:text-white'
-          }`}
-        >
-          <BookOpen size={17} />
-          <span>Staff Resources &amp; Guides ({staffResources.length})</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab('schoolAccess')}
-          className={`pb-3 px-2 text-sm font-bold border-b-2 transition-all flex items-center gap-2 cursor-pointer ${
-            activeTab === 'schoolAccess'
-              ? 'border-brand-red text-brand-red'
-              : 'border-transparent text-gray-500 hover:text-gray-900 dark:hover:text-white'
-          }`}
-        >
-          <Key size={17} />
-          <span>Staff School Access Code</span>
-        </button>
-      </div>
+    <div className="space-y-6">
+      {/* Unified Faculty & Tutors Workspace Navigation (Billing-Benchmarked) */}
+      <AdminWorkspaceNav
+        ariaLabel="Faculty and tutors workspaces"
+        items={[
+          {
+            id: 'directory',
+            label: `Directory & Faculty 360 (${staffList.length})`,
+            active: activeTab === 'manage',
+            onClick: () => {
+              setActiveTab('manage');
+              setSearchParams({});
+            },
+          },
+          {
+            id: 'subjects',
+            label: 'Applications & Subjects',
+            href: '/admin/tutor-subjects',
+          },
+          {
+            id: 'resources',
+            label: `Resources & Guides (${staffResources.length})`,
+            active: activeTab === 'resources',
+            onClick: () => {
+              setActiveTab('resources');
+              setSearchParams({ tab: 'resources' });
+            },
+          },
+          {
+            id: 'schoolAccess',
+            label: 'School Access',
+            active: activeTab === 'schoolAccess',
+            onClick: () => {
+              setActiveTab('schoolAccess');
+              setSearchParams({ tab: 'schoolAccess' });
+            },
+          },
+        ]}
+        actions={
+          <button
+            type="button"
+            onClick={() => { setRefreshing(true); void fetchStaffData(); }}
+            disabled={loading || refreshing}
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-50"
+            title="Refresh faculty directory"
+          >
+            <RefreshCw size={13} className={refreshing ? 'animate-spin text-[#B91C1C]' : ''} />
+            <span>Refresh</span>
+          </button>
+        }
+      />
 
       {/* ══ TAB 1: MANAGE STAFF & DIRECTORY ══ */}
       {activeTab === 'manage' && (
@@ -862,12 +887,12 @@ const AdminStaff: React.FC = () => {
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Assigned Cadets
                 </span>
-                <div className="w-9 h-9 rounded-xl bg-purple-50 dark:bg-purple-950/50 text-purple-600 dark:text-purple-400 flex items-center justify-center shrink-0">
+                <div className="w-9 h-9 rounded-xl bg-[#14284B]/10 dark:bg-slate-800 text-[#14284B] dark:text-slate-200 flex items-center justify-center shrink-0">
                   <GraduationCap size={18} />
                 </div>
               </div>
               <div className="mt-3">
-                <p className="text-3xl font-extrabold text-purple-600 dark:text-purple-400 tracking-tight font-mono">
+                <p className="text-3xl font-extrabold text-[#14284B] dark:text-white tracking-tight font-mono">
                   {staffList.reduce((acc, s) => acc + s.assignedStudents.length, 0)}
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -1023,7 +1048,7 @@ const AdminStaff: React.FC = () => {
                           onClick={() => setRoleFilter(role)}
                           className={`rounded-xl px-2.5 py-1.5 text-xs font-bold transition-all cursor-pointer text-center ${
                             roleFilter === role
-                              ? 'bg-purple-600 text-white shadow-2xs'
+                              ? 'bg-[#14284B] text-white shadow-2xs'
                               : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400'
                           }`}
                         >
@@ -1094,7 +1119,7 @@ const AdminStaff: React.FC = () => {
               )}
 
               {subjectFilter !== 'ALL' && (
-                <span className="inline-flex items-center gap-1 rounded-lg bg-purple-50 px-2.5 py-1 text-xs font-bold text-purple-800 dark:bg-purple-950/40 dark:text-purple-300">
+                <span className="inline-flex items-center gap-1 rounded-lg bg-[#14284B]/10 px-2.5 py-1 text-xs font-bold text-[#14284B] dark:bg-slate-800 dark:text-slate-200">
                   Subject: {subjectFilter}
                   <button type="button" onClick={() => setSubjectFilter('ALL')} className="hover:text-brand-red cursor-pointer"><X size={12} /></button>
                 </span>
@@ -1166,7 +1191,7 @@ const AdminStaff: React.FC = () => {
                             className="h-11 w-11 shrink-0 rounded-2xl object-cover border border-slate-200 dark:border-slate-700 shadow-xs"
                           />
                         ) : (
-                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-purple-600 to-indigo-700 text-sm font-black text-white shadow-xs">
+                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#14284B] text-sm font-black text-white shadow-xs">
                             {(staff.fullName || 'F').charAt(0).toUpperCase()}
                           </div>
                         )}
@@ -1179,7 +1204,7 @@ const AdminStaff: React.FC = () => {
                             </p>
 
                             {/* Role Badge */}
-                            <span className="inline-flex items-center gap-1 rounded-md bg-purple-50 px-2 py-0.5 text-[10px] font-extrabold text-purple-700 dark:bg-purple-950/40 dark:text-purple-300">
+                            <span className="inline-flex items-center gap-1 rounded-md bg-[#14284B]/10 px-2 py-0.5 text-[10px] font-extrabold text-[#14284B] dark:bg-slate-800 dark:text-slate-200">
                               <UserCheck size={11} />
                               {staff.role}
                             </span>
@@ -1227,7 +1252,7 @@ const AdminStaff: React.FC = () => {
                                   key={idx}
                                   className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-300"
                                 >
-                                  <BookOpen size={9} className="text-purple-500" />
+                                  <BookOpen size={9} className="text-[#14284B] dark:text-slate-300" />
                                   {sub}
                                 </span>
                               ))
@@ -1247,7 +1272,7 @@ const AdminStaff: React.FC = () => {
                             {staff.phone && <span className="hidden sm:inline">· {staff.phone}</span>}
                             
                             {/* Assigned Students Summary Badge */}
-                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-purple-600 dark:text-purple-400">
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#14284B] dark:text-slate-300">
                               · <GraduationCap size={12} />
                               {staff.assignedStudents.length} {staff.assignedStudents.length === 1 ? 'Cadet' : 'Cadets'}
                             </span>
@@ -1319,7 +1344,7 @@ const AdminStaff: React.FC = () => {
                     className="h-12 w-12 shrink-0 rounded-2xl object-cover border border-slate-200 dark:border-slate-700 shadow-xs"
                   />
                 ) : (
-                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-purple-600 to-indigo-700 text-lg font-black text-white shadow-xs">
+                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#14284B] text-lg font-black text-white shadow-xs">
                     {(managingStaff.fullName || 'F').charAt(0).toUpperCase()}
                   </div>
                 )}
@@ -1328,7 +1353,7 @@ const AdminStaff: React.FC = () => {
                     <h2 className="text-lg font-black text-slate-900 dark:text-white truncate">
                       {managingStaff.fullName}
                     </h2>
-                    <span className="inline-flex items-center gap-1 rounded-md bg-purple-50 px-2 py-0.5 text-[10px] font-extrabold text-purple-700 dark:bg-purple-950/40 dark:text-purple-300">
+                    <span className="inline-flex items-center gap-1 rounded-md bg-[#14284B]/10 px-2 py-0.5 text-[10px] font-extrabold text-[#14284B] dark:bg-slate-800 dark:text-slate-200">
                       <UserCheck size={11} />
                       {managingStaff.role}
                     </span>
@@ -1365,16 +1390,16 @@ const AdminStaff: React.FC = () => {
             </div>
 
             {/* Core Teaching Subjects & Specializations */}
-            <div className="rounded-2xl border border-purple-200/80 bg-purple-50/40 p-4 dark:border-purple-900/40 dark:bg-purple-950/20 space-y-2.5">
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/50 space-y-2.5">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <Award size={16} className="text-purple-600 dark:text-purple-400" />
-                  <h3 className="text-xs font-black uppercase tracking-wider text-purple-900 dark:text-purple-200">
+                  <Award size={16} className="text-[#14284B] dark:text-slate-300" />
+                  <h3 className="text-xs font-black uppercase tracking-wider text-[#14284B] dark:text-white">
                     Teaching Subjects &amp; Specializations ({managingStaff.subjects.length})
                   </h3>
                 </div>
                 {managingStaff.qualification && (
-                  <span className="text-[11px] font-bold text-purple-700 dark:text-purple-300">
+                  <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
                     {managingStaff.qualification}
                   </span>
                 )}
@@ -1385,9 +1410,9 @@ const AdminStaff: React.FC = () => {
                   managingStaff.subjects.map((sub, idx) => (
                     <span
                       key={idx}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-extrabold text-purple-800 dark:text-purple-300 border border-purple-200 dark:border-purple-800 shadow-2xs"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-extrabold text-[#14284B] dark:text-slate-200 border border-slate-200 dark:border-slate-700 shadow-2xs"
                     >
-                      <BookOpen size={11} className="text-purple-500" />
+                      <BookOpen size={11} className="text-[#14284B] dark:text-slate-300" />
                       {sub}
                     </span>
                   ))
@@ -1397,8 +1422,8 @@ const AdminStaff: React.FC = () => {
               </div>
 
               {managingStaff.bio && (
-                <p className="text-xs text-slate-600 dark:text-slate-300 italic pt-1 leading-relaxed border-t border-purple-100 dark:border-purple-900/50 mt-2">
-                  "{managingStaff.bio}"
+                <p className="text-xs text-slate-600 dark:text-slate-300 italic pt-1 leading-relaxed border-t border-slate-200 dark:border-zinc-800 mt-2">
+                  &ldquo;{managingStaff.bio}&rdquo;
                 </p>
               )}
             </div>
@@ -1463,12 +1488,12 @@ const AdminStaff: React.FC = () => {
               </div>
             </div>
 
-            {/* Assigned Schools Section */}
-            <div className="rounded-2xl border border-emerald-200/70 bg-emerald-50/30 p-4 dark:border-emerald-900/40 dark:bg-emerald-950/20 space-y-3">
+            {/* Assigned Schools Section (Links directly to School 360) */}
+            <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-slate-50/50 dark:bg-zinc-900/50 p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <School size={16} className="text-emerald-600 dark:text-emerald-400" />
-                  <h3 className="text-xs font-black uppercase tracking-wider text-emerald-900 dark:text-emerald-200">
+                  <School size={16} className="text-[#14284B] dark:text-slate-300" />
+                  <h3 className="text-xs font-black uppercase tracking-wider text-[#14284B] dark:text-white">
                     Assigned Schools ({managingStaff.assignedSchools.length})
                   </h3>
                 </div>
@@ -1478,7 +1503,7 @@ const AdminStaff: React.FC = () => {
                     setManagingStaff(null);
                     setActiveTab('schoolAccess');
                   }}
-                  className="text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                  className="text-xs font-bold text-[#14284B] dark:text-slate-200 hover:text-[#B91C1C] inline-flex items-center gap-1 cursor-pointer"
                 >
                   <span>Manage School Access</span>
                   <ArrowRight size={13} />
@@ -1488,65 +1513,76 @@ const AdminStaff: React.FC = () => {
               {managingStaff.assignedSchools.length > 0 ? (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {managingStaff.assignedSchools.map((sch, idx) => (
-                    <div key={idx} className="flex items-center gap-2.5 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-100 dark:border-emerald-900/50 shadow-2xs">
-                      <div className="h-8 w-8 rounded-lg bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 flex items-center justify-center font-bold text-xs shrink-0">
-                        <School size={14} />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                          {sch.name}
-                        </p>
-                        {sch.schoolCode && (
-                          <p className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 truncate">
-                            Code: {sch.schoolCode}
+                    <Link
+                      key={idx}
+                      to={`/admin/schools?schoolId=${encodeURIComponent(sch.id)}`}
+                      className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-zinc-800 hover:border-[#14284B]/40 transition-colors"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="h-8 w-8 rounded-lg bg-[#14284B]/10 dark:bg-zinc-800 text-[#14284B] dark:text-slate-200 flex items-center justify-center font-bold text-xs shrink-0">
+                          <School size={14} />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                            {sch.name}
                           </p>
-                        )}
+                          {sch.schoolCode && (
+                            <p className="text-[10px] font-mono text-slate-500 dark:text-zinc-400 truncate">
+                              Code: {sch.schoolCode}
+                            </p>
+                          )}
+                        </div>
                       </div>
-                    </div>
+                      <ExternalLink size={12} className="text-slate-400 shrink-0" />
+                    </Link>
                   ))}
                 </div>
               ) : (
                 <p className="text-xs text-slate-500 dark:text-slate-400 italic">
-                  No schools currently assigned to this faculty member. Use the "Staff School Access Code" tab to assign schools.
+                  No schools currently assigned to this faculty member. Use the School Access tab to assign schools.
                 </p>
               )}
             </div>
 
-            {/* Assigned Students Section */}
-            <div className="rounded-2xl border border-purple-200/70 bg-purple-50/30 p-4 dark:border-purple-900/40 dark:bg-purple-950/20 space-y-3">
+            {/* Assigned Students Section (Links directly to Student 360) */}
+            <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-slate-50/50 dark:bg-zinc-900/50 p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <GraduationCap size={16} className="text-purple-600 dark:text-purple-400" />
-                  <h3 className="text-xs font-black uppercase tracking-wider text-purple-900 dark:text-purple-200">
+                  <GraduationCap size={16} className="text-[#14284B] dark:text-slate-300" />
+                  <h3 className="text-xs font-black uppercase tracking-wider text-[#14284B] dark:text-white">
                     Assigned Students ({managingStaff.assignedStudents.length})
                   </h3>
-                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-200/70 text-slate-700 dark:bg-zinc-800 dark:text-zinc-300">
                     School: {managingStaff.assignedStudents.filter(s => s.studentType === 'school').length}
                   </span>
-                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-purple-100 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300">
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#14284B]/10 text-[#14284B] dark:bg-zinc-800 dark:text-slate-200">
                     Private: {managingStaff.assignedStudents.filter(s => s.studentType !== 'school').length}
                   </span>
                 </div>
-                <a
-                  href="/admin/students"
-                  className="text-xs font-bold text-purple-700 dark:text-purple-300 hover:underline inline-flex items-center gap-1"
+                <Link
+                  to="/admin/students"
+                  className="text-xs font-bold text-[#14284B] dark:text-slate-200 hover:text-[#B91C1C] inline-flex items-center gap-1"
                 >
                   <span>Assign in Students</span>
                   <ArrowRight size={13} />
-                </a>
+                </Link>
               </div>
 
               {managingStaff.assignedStudents.length > 0 ? (
-                <div className="max-h-64 overflow-y-auto divide-y divide-purple-100 dark:divide-purple-900/40 rounded-xl border border-purple-100 dark:border-purple-900/50 bg-white dark:bg-slate-900">
+                <div className="max-h-64 overflow-y-auto divide-y divide-slate-200/80 dark:divide-zinc-800 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-slate-900">
                   {managingStaff.assignedStudents.map((stu, idx) => {
                     const isSchool = stu.studentType === 'school';
                     return (
-                      <div key={idx} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                      <Link
+                        key={idx}
+                        to={`/admin/students?studentId=${encodeURIComponent(stu.id)}`}
+                        className="flex items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors"
+                      >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <div className={`h-8 w-8 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
                             isSchool
-                              ? 'bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300'
-                              : 'bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300'
+                              ? 'bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200'
+                              : 'bg-[#14284B] text-white dark:bg-zinc-700'
                           }`}>
                             {stu.fullName.charAt(0)}
                           </div>
@@ -1555,18 +1591,18 @@ const AdminStaff: React.FC = () => {
                               {stu.fullName}
                             </p>
                             <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                              {stu.class || 'Cadet'} {stu.track ? `• ${stu.track}` : ''} {stu.schoolName ? `• ${stu.schoolName}` : ''} {stu.parentName ? `• Parent: ${stu.parentName}` : ''}
+                              {stu.class || 'Learner'} {stu.track ? `• ${stu.track}` : ''} {stu.schoolName ? `• ${stu.schoolName}` : ''} {stu.parentName ? `• Parent: ${stu.parentName}` : ''}
                             </p>
                           </div>
                         </div>
-                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase shrink-0 ${
+                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase shrink-0 border ${
                           isSchool
-                            ? 'bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800'
-                            : 'bg-purple-50 text-purple-700 border border-purple-200 dark:bg-purple-950/50 dark:text-purple-300 dark:border-purple-800'
+                            ? 'bg-slate-50 text-slate-700 border-slate-200 dark:bg-zinc-800 dark:text-zinc-300 dark:border-zinc-700'
+                            : 'bg-[#14284B]/8 text-[#14284B] border-[#14284B]/20 dark:bg-zinc-800 dark:text-slate-200 dark:border-zinc-700'
                         }`}>
                           {isSchool ? 'School-Assigned' : 'Private Learner'}
                         </span>
-                      </div>
+                      </Link>
                     );
                   })}
                 </div>

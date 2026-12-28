@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
   DEFAULT_ATMOSPHERE_CONFIG,
+  getActiveAtmosphereThemeLabel,
   resolveEffectiveAtmosphere,
   type AtmosphereConfig,
   type AtmosphereDeviceTier,
@@ -10,6 +11,7 @@ import {
   getInitialAtmosphereConfig,
   subscribeAtmosphereConfig,
 } from '../services/atmosphereService';
+import { useTheme } from './ThemeContext';
 
 const USER_REDUCED_MOTION_KEY = 'jdi_atmosphere_user_reduced_motion_v1';
 
@@ -40,6 +42,7 @@ function detectDeviceTier(): AtmosphereDeviceTier {
 }
 
 export const AtmosphereProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { setSeasonalDefaultTheme, setPreviewThemeOverride } = useTheme();
   const [config, setConfig] = useState<AtmosphereConfig>(() => getInitialAtmosphereConfig());
   const [previewConfig, setPreviewConfigState] = useState<AtmosphereConfig | null>(null);
   const [nowTick, setNowTick] = useState<number>(() => Date.now());
@@ -97,10 +100,41 @@ export const AtmosphereProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const effectiveConfig = previewConfig || config;
   const isLivePreview = Boolean(previewConfig);
 
-  const resolved = useMemo(
-    () => resolveEffectiveAtmosphere(effectiveConfig, new Date(nowTick)),
-    [effectiveConfig, nowTick]
+  const liveResolved = useMemo(
+    () => resolveEffectiveAtmosphere(config, new Date(nowTick)),
+    [config, nowTick]
   );
+
+  const resolved = useMemo(
+    () => (previewConfig ? resolveEffectiveAtmosphere(previewConfig, new Date(nowTick)) : liveResolved),
+    [previewConfig, liveResolved, nowTick]
+  );
+
+  // Sync live seasonal recommended appearance into ThemeContext (applies ONLY when user is in Automatic mode)
+  useEffect(() => {
+    const nextDefault =
+      liveResolved.active && (liveResolved.recommendedAppearance === 'light' || liveResolved.recommendedAppearance === 'dark')
+        ? liveResolved.recommendedAppearance
+        : null;
+    const label = nextDefault ? getActiveAtmosphereThemeLabel(liveResolved) : null;
+    setSeasonalDefaultTheme(nextDefault, label);
+  }, [liveResolved, setSeasonalDefaultTheme]);
+
+  // During Admin Live Preview, temporarily preview the draft's recommended appearance without altering saved preference
+  useEffect(() => {
+    if (!isLivePreview) {
+      setPreviewThemeOverride(null);
+      return;
+    }
+    const previewDefault =
+      resolved.active && (resolved.recommendedAppearance === 'light' || resolved.recommendedAppearance === 'dark')
+        ? resolved.recommendedAppearance
+        : null;
+    setPreviewThemeOverride(previewDefault);
+    return () => {
+      setPreviewThemeOverride(null);
+    };
+  }, [isLivePreview, resolved, setPreviewThemeOverride]);
 
   const value = useMemo<AtmosphereContextValue>(
     () => ({

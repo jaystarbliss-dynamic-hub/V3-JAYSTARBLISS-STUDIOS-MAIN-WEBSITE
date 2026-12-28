@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useToast } from '../../contexts/ToastContext';
 import SEO from '../../components/ui/SEO';
+import { AdmissionsWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 import { StudentEnrollmentApprovalModal } from '../../components/admin/StudentEnrollmentApprovalModal';
 import { IndividualStudentOnboardingModal } from '../../components/admin/IndividualStudentOnboardingModal';
 import {
@@ -608,6 +609,7 @@ const AdminApprovals: React.FC = () => {
   return (
     <div className="space-y-4 max-w-7xl mx-auto pb-12">
       <SEO title="Approvals & Onboarding | Admin" description="Review and approve incoming tutor applications, student enrollment requests, and program leads." noindex={true} />
+      <AdmissionsWorkspaceNav />
 
       {/* Responsive Filter / Dropdown Bar */}
       <div className="bg-white dark:bg-[#111114] border border-slate-200/80 dark:border-zinc-800 rounded-2xl p-3.5 shadow-sm">
@@ -690,7 +692,7 @@ const AdminApprovals: React.FC = () => {
               value: programmeApps.filter(
                 (a) => a.applicationStatus === 'agreement_awaiting_signature'
               ).length,
-              tone: 'text-purple-700 dark:text-purple-300',
+              tone: 'text-[#14284B] dark:text-slate-200',
             },
             {
               label: 'Awaiting Payment',
@@ -1014,7 +1016,7 @@ const AdminApprovals: React.FC = () => {
                           <span
                             className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider ${
                               app.studentRegistrationType === 'school'
-                                ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300'
+                                ? 'bg-[#14284B]/10 text-[#14284B] dark:bg-slate-800 dark:text-slate-200'
                                 : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
                             }`}
                           >
@@ -1047,7 +1049,7 @@ const AdminApprovals: React.FC = () => {
                           {app.billingType === 'RECURRING' && app.billingInterval && (
                             <>
                               <span>·</span>
-                              <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                              <span className="font-semibold text-[#14284B] dark:text-slate-200">
                                 Recurring ({formatPaystackIntervalLabel(app.billingInterval)})
                               </span>
                             </>
@@ -1055,7 +1057,7 @@ const AdminApprovals: React.FC = () => {
                           {app.requiresAgreement && (
                             <>
                               <span>·</span>
-                              <span className="font-semibold text-purple-700 dark:text-purple-300">
+                              <span className="font-semibold text-[#14284B] dark:text-slate-200">
                                 Agreement: {app.agreementStatus}
                               </span>
                             </>
@@ -1441,7 +1443,7 @@ const AdminApprovals: React.FC = () => {
                       setApprovingApp(false);
                     }
                   }}
-                  className="px-2.5 py-1.5 rounded-lg bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800 text-[10px] font-bold cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-lg bg-[#14284B]/10 dark:bg-slate-800 text-[#14284B] dark:text-slate-200 border border-[#14284B]/25 dark:border-slate-700 text-[10px] font-bold cursor-pointer"
                 >
                   Send Agreement Now
                 </button>
@@ -1624,9 +1626,9 @@ const AdminApprovals: React.FC = () => {
                   </div>
 
                   {approveBillingType === 'RECURRING' && (
-                    <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-200 dark:border-indigo-900">
+                    <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-slate-50/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800">
                       <div>
-                        <label className="block font-bold text-indigo-900 dark:text-indigo-200 mb-1">
+                        <label className="block font-bold text-[#14284B] dark:text-slate-200 mb-1">
                           Paystack Recurring Interval
                         </label>
                         <select
@@ -1636,7 +1638,7 @@ const AdminApprovals: React.FC = () => {
                               normalizePaystackBillingInterval(e.target.value) || 'monthly'
                             )
                           }
-                          className="w-full px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-semibold"
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-semibold"
                         >
                           {PAYSTACK_BILLING_INTERVALS.map((iv) => (
                             <option key={iv.value} value={iv.value}>
@@ -1646,7 +1648,7 @@ const AdminApprovals: React.FC = () => {
                         </select>
                       </div>
                       <div>
-                        <label className="block font-bold text-indigo-900 dark:text-indigo-200 mb-1">
+                        <label className="block font-bold text-[#14284B] dark:text-slate-200 mb-1">
                           Grace Period (Days)
                         </label>
                         <input
@@ -1655,7 +1657,7 @@ const AdminApprovals: React.FC = () => {
                           max={60}
                           value={approveGracePeriodDays}
                           onChange={(e) => setApproveGracePeriodDays(e.target.value)}
-                          className="w-full px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-bold tabular-nums"
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white font-bold tabular-nums"
                         />
                       </div>
                     </div>
@@ -1723,26 +1725,26 @@ const AdminApprovals: React.FC = () => {
               )}
 
               {/* Electronic Agreement Requirement */}
-              <div className="p-3 rounded-xl bg-purple-50/50 dark:bg-purple-950/20 border border-purple-200 dark:border-purple-900 space-y-2">
+              <div className="p-3 rounded-xl bg-slate-50/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-2">
                 <label className="flex items-center justify-between cursor-pointer">
-                  <span className="font-bold text-purple-950 dark:text-purple-200">
+                  <span className="font-bold text-[#14284B] dark:text-slate-200">
                     Require Electronic Agreement Before Payment
                   </span>
                   <input
                     type="checkbox"
                     checked={approveRequiresAgreement}
                     onChange={(e) => setApproveRequiresAgreement(e.target.checked)}
-                    className="h-4 w-4 accent-purple-700 rounded"
+                    className="h-4 w-4 accent-[#14284B] rounded"
                   />
                 </label>
                 {approveRequiresAgreement && (
                   <div className="space-y-2 pt-1">
-                    <label className="flex items-center gap-2 text-[11px] text-purple-900 dark:text-purple-200 cursor-pointer">
+                    <label className="flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
                       <input
                         type="checkbox"
                         checked={approveSendAgreementNow}
                         onChange={(e) => setApproveSendAgreementNow(e.target.checked)}
-                        className="h-3.5 w-3.5 accent-purple-700 rounded"
+                        className="h-3.5 w-3.5 accent-[#14284B] rounded"
                       />
                       <span>Send programme enrolment agreement automatically on approval</span>
                     </label>
@@ -1752,7 +1754,7 @@ const AdminApprovals: React.FC = () => {
                         value={approveAgreementTitle}
                         onChange={(e) => setApproveAgreementTitle(e.target.value)}
                         placeholder="Agreement document title"
-                        className="w-full px-3 py-1.5 rounded-lg border border-purple-200 dark:border-purple-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-xs"
+                        className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-xs"
                       />
                     )}
                   </div>

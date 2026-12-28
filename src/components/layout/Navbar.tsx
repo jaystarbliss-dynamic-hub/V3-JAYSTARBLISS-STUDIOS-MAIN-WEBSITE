@@ -5,12 +5,10 @@ import {
   Menu, 
   X, 
   ChevronDown,
-  Sun, 
-  Moon, 
   Search
 } from 'lucide-react';
-import { useTheme } from '../../hooks/useTheme';
 import { useSearch } from '../../contexts/SearchContext';
+import { ThemeModeMenu } from '../common/ThemeModeMenu';
 
 const Navbar: React.FC = () => {
   const [isScrolled, setIsScrolled] = useState(false);
@@ -24,7 +22,6 @@ const Navbar: React.FC = () => {
   
   const dropdownTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const location = useLocation();
-  const { theme, toggleTheme } = useTheme();
 
   useEffect(() => {
     const handleScroll = () => {
@@ -309,16 +306,12 @@ const Navbar: React.FC = () => {
                 <Search size={18} />
               </button>
               
-              <button 
-                onClick={toggleTheme} 
-                className={`p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors ${
+              <ThemeModeMenu
+                buttonClassName={`p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer ${
                   isScrolled ? 'text-slate-700 dark:text-slate-200' : 'text-white/90 hover:text-white'
                 }`}
-                aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-                title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-              >
-                {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
-              </button>
+                iconSize={18}
+              />
 
               <Link 
                 to="/contact" 
@@ -351,15 +344,12 @@ const Navbar: React.FC = () => {
                 <Search size={18} />
               </button>
               
-              <button 
-                onClick={toggleTheme}
-                className={`p-1.5 sm:p-2 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 transition-colors ${
+              <ThemeModeMenu
+                buttonClassName={`p-1.5 sm:p-2 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 transition-colors cursor-pointer ${
                   isScrolled ? 'text-brand-slate dark:text-white' : 'text-white'
                 }`}
-                aria-label="Toggle Theme"
-              >
-                {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
-              </button>
+                iconSize={18}
+              />
 
               <button 
                 className={`p-1.5 sm:p-2 rounded-lg hover:bg-black/10 dark:hover:bg-white/10 transition-colors ${
@@ -394,13 +384,10 @@ const Navbar: React.FC = () => {
             </Link>
 
             <div className="flex items-center gap-2">
-              <button 
-                onClick={toggleTheme}
-                className="p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                aria-label="Toggle Theme"
-              >
-                {theme === 'dark' ? <Sun size={19} /> : <Moon size={19} />}
-              </button>
+              <ThemeModeMenu
+                buttonClassName="p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                iconSize={19}
+              />
               
               <button 
                 onClick={() => setMobileMenuOpen(false)}

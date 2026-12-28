@@ -467,7 +467,10 @@ service cloud.firestore {
             'accountStatus','status',
             'privateHubAccess','privateHubStatus','privateHubReason','privateHubUpdatedAt','privateHubUpdatedBy',
             'privateHubExpiresAt','privateHubOverrideHistorical','entitlementAuthorizesPrivateHub',
-            'codingLabAccessOverride'
+            'codingLabAccessOverride',
+            'googleAuthLinked','googleEmail','googleProviderId','googleLinkedAt','googleDisconnectedAt',
+            'profileEmailVerified','verifiedProfileEmail','emailVerifiedAt',
+            'emailVerificationPending','emailVerificationCodeHash','emailVerificationExpiresAt','emailVerificationAttempts'
           ]));
       allow delete: if isSuperAdmin() || (isAuth() && request.auth.uid == userId && resource.data.get('portalAccessStatus', '') == 'restricted');
     }
@@ -604,7 +607,10 @@ service cloud.firestore {
           'accountStatus', 'status',
           'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
           'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub',
-          'codingLabAccessOverride'
+          'codingLabAccessOverride',
+          'googleAuthLinked', 'googleEmail', 'googleProviderId', 'googleLinkedAt', 'googleDisconnectedAt',
+          'profileEmailVerified', 'verifiedProfileEmail', 'emailVerifiedAt',
+          'emailVerificationPending', 'emailVerificationCodeHash', 'emailVerificationExpiresAt', 'emailVerificationAttempts'
         ])) ||
         (isAuth() &&
           resource.data.get('onboardingManaged', false) != true &&
@@ -745,7 +751,10 @@ service cloud.firestore {
           'accountStatus', 'status',
           'privateHubAccess', 'privateHubStatus', 'privateHubReason', 'privateHubUpdatedAt', 'privateHubUpdatedBy',
           'privateHubExpiresAt', 'privateHubOverrideHistorical', 'entitlementAuthorizesPrivateHub',
-          'codingLabAccessOverride'
+          'codingLabAccessOverride',
+          'googleAuthLinked', 'googleEmail', 'googleProviderId', 'googleLinkedAt', 'googleDisconnectedAt',
+          'profileEmailVerified', 'verifiedProfileEmail', 'emailVerifiedAt',
+          'emailVerificationPending', 'emailVerificationCodeHash', 'emailVerificationExpiresAt', 'emailVerificationAttempts'
         ])) ||
         (isAuth() &&
           resource.data.get('onboardingManaged', false) != true &&
@@ -2095,6 +2104,29 @@ service cloud.firestore {
 
     match /emailTemplateSettings/{settingId} {
       allow read, write: if false;
+    }
+
+    // =========================================================================
+    // GLOBAL EMAIL UNIQUENESS REGISTRY
+    // =========================================================================
+    match /emailRegistry/{emailKey} {
+      allow get: if true;
+      allow list: if isAnyAdmin();
+      allow create: if isAuth() && !exists(/databases/$(database)/documents/emailRegistry/$(emailKey));
+      allow update, delete: if isAnyAdmin();
+    }
+
+    // =========================================================================
+    // PARENT PAYMENT QUERIES (STRICT OWNER ISOLATION + SERVER AUTHORIZATION)
+    // =========================================================================
+    match /billingPaymentQueries/{queryId} {
+      allow read: if isAnyAdmin() ||
+        (isAuth() && resource.data.parentUid == request.auth.uid);
+      allow create: if isAnyAdmin() ||
+        (isAuth() &&
+          request.resource.data.parentUid == request.auth.uid &&
+          request.resource.data.status == 'OPEN');
+      allow update, delete: if isAnyAdmin();
     }
 
     match /{document=**} { allow read, write: if false; }

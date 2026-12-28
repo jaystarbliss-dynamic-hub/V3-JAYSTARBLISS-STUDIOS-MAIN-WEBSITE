@@ -989,9 +989,9 @@ const AdminProgramForm: React.FC = () => {
                 </div>
               </div>
 
-              <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-900/50 space-y-3">
+              <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-3">
                 <div className="flex items-center gap-2 text-xs font-black text-slate-900 dark:text-white uppercase">
-                  <UserCheck size={14} className="text-indigo-600" />
+                  <UserCheck size={14} className="text-[#14284B] dark:text-slate-300" />
                   <span>Private 1-on-1 Mentorship Pricing (NGN)</span>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
@@ -1528,12 +1528,12 @@ const AdminProgramForm: React.FC = () => {
           </div>
 
           {/* CURRICULUM SYLLABUS & DOCUMENT ATTACHMENT */}
-          <div className="p-5 rounded-2xl bg-indigo-50/60 dark:bg-indigo-950/20 border border-indigo-200 dark:border-indigo-900/60 space-y-4">
+          <div className="p-5 rounded-2xl bg-slate-50/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-4">
             <div>
-              <h3 className="text-sm font-black text-indigo-950 dark:text-indigo-200 uppercase tracking-wider">
+              <h3 className="text-sm font-black text-[#14284B] dark:text-white uppercase tracking-wider">
                 Programme Curriculum &amp; Syllabus Document
               </h3>
-              <p className="text-xs text-indigo-700 dark:text-indigo-300 mt-0.5">
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
                 Attach an official PDF or Google Drive curriculum syllabus.
               </p>
             </div>
@@ -1643,9 +1643,9 @@ const AdminProgramForm: React.FC = () => {
               Programme Modules &amp; Feature Access Control
             </h3>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-              <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-900/60 shadow-xs space-y-2">
+              <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-black text-indigo-950 dark:text-indigo-200">
+                  <span className="text-xs font-black text-[#14284B] dark:text-white">
                     Assign EdClub to Programme
                   </span>
                   <label className="relative inline-flex items-center cursor-pointer">
@@ -1656,7 +1656,7 @@ const AdminProgramForm: React.FC = () => {
                       onChange={handleChange}
                       className="sr-only peer"
                     />
-                    <div className="w-10 h-5 bg-gray-200 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-600"></div>
+                    <div className="w-10 h-5 bg-gray-200 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-[#14284B]"></div>
                   </label>
                 </div>
                 <p className="text-[11px] text-gray-500 dark:text-gray-400 leading-snug">

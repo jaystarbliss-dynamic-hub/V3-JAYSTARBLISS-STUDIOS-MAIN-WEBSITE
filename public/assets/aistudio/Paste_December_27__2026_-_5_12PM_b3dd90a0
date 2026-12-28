@@ -1,0 +1,1841 @@
+# MASTER IMPLEMENTATION BRIEF
+# JAYSTARBLISS STUDIOS — BILLING, FAMILY ACCOUNTS & PARENT EXPERIENCE REORGANISATION
+
+## PROJECT OBJECTIVE
+
+We need to undertake a comprehensive restructuring and user-experience redesign of the existing Admin Billing system and its connected parent-facing experiences in the Jaystarbliss Studios Dynamic Hub.
+
+This is a restructuring and improvement of an existing production application, NOT a replacement of its billing infrastructure.
+
+The primary objective is to make financial administration, parent account management, individual student programme configuration, tuition management, payment tracking, learning pathway visibility and notifications significantly easier to understand and operate.
+
+The existing billing engine has already been developed extensively. It supports Paystack payments, manual payments, partial settlements, billing subscriptions, school and parent billing responsibilities, tutor earnings, withdrawals, reconciliation, temporary access overrides, restrictions, exemptions, payment reminders and financial audit records.
+
+**PRESERVE THE EXISTING BILLING ENGINE. DO NOT REBUILD IT.**
+
+The work should concentrate on:
+
+1. Restructuring and simplifying Admin Billing navigation.
+2. Combining related family and school account-management workflows into a coherent Accounts workspace.
+3. Building a complete parent account management experience.
+4. Making student programme pathway configuration accessible directly from a parent account.
+5. Introducing proper parent-specific programme fee agreements.
+6. Correcting the issue where completed or historical programmes can appear as fresh payable fees.
+7. Improving parent-facing programme progression, current programme, upcoming programme and previous programme presentation.
+8. Making next payment due dates clear.
+9. Introducing a proper parent payment-query workflow.
+10. Improving notifications and important operational email delivery.
+11. Redesigning the interface using a restrained, professional Jaystarbliss Studios visual identity.
+
+The result should feel like one coherent, professionally designed financial and education administration workspace rather than several unrelated dashboards joined together.
+
+---
+
+# PART 1 — MANDATORY SOURCE-CODE AUDIT BEFORE IMPLEMENTATION
+
+Do not begin by replacing components or creating a new billing architecture.
+
+First inspect the existing repository and understand the current implementation, its dependencies, its Firestore data structures, its backend actions and its existing tests.
+
+The repository is:
+
+`jaystarbliss-dynamic-hub/V3-JAYSTARBLISS-STUDIOS-MAIN-WEBSITE`
+
+The current stack includes React, TypeScript, Tailwind CSS, Firebase Authentication, Firestore and Netlify Functions, together with the existing Paystack and Resend integrations.
+
+The following files are particularly important. Inspect their current versions and follow their actual imports, functions and dependencies rather than assuming that this list contains every relevant file.
+
+### Existing Admin Billing
+
+- `src/pages/admin/AdminBilling.tsx`
+- `src/components/admin/AdminAccountBillingDrawer.tsx`
+- `src/components/admin/AdminSubscriptionGuardrailsPanel.tsx`
+- `src/components/admin/AdminFamilyLinkingPanel.tsx`
+- `src/components/admin/AdminProgrammeTutorEarningsPanel.tsx`
+- `src/components/admin/FinancialReconciliationCenter.tsx`
+- `src/components/admin/AdminRestrictionModals.tsx`
+- `src/components/portal/ParentTuitionModal.tsx`
+
+### Existing student and programme management
+
+- `src/pages/admin/AdminStudents.tsx`
+- `src/components/admin/ProgramHierarchySelector.tsx`
+- `src/components/admin/ProgrammeStructureSection.tsx`
+- `src/components/admin/StudentProgrammePaymentsPanel.tsx`
+- `src/lib/learningPathwayEngine.ts`
+- `src/lib/programHierarchy.ts`
+- `src/lib/programmeEnrollments.ts`
+
+### Existing parent-facing experience
+
+- `src/pages/portal/ParentDashboard.tsx`
+- `src/pages/portal/BillingCenter.tsx`
+- `src/pages/portal/ParentLearningTracksPage.tsx`
+- `src/components/portal/ParentLearningTracks.tsx`
+- `src/components/portal/PortalProgramExplorer.tsx`
+
+### Existing billing backend and financial logic
+
+- `netlify/functions/billing-admin.ts`
+- `netlify/functions/billing-data.ts`
+- `api/_lib/billing-responsibility.ts`
+- `api/_lib/subscription-core.ts`
+- `api/_lib/subscription-service.ts`
+- `api/_lib/notification-policy.ts`
+- `api/_lib/email.ts`
+- `netlify/functions/payment-due-reminders.mts`
+
+### Existing notification infrastructure
+
+- `src/contexts/NotificationContext.tsx`
+- `src/components/common/NotificationBell.tsx`
+- `src/components/notifications/NotificationDrawer.tsx`
+- `src/pages/admin/AdminNotifications.tsx`
+- `netlify/functions/admin-notifications-dispatch.ts`
+
+### Existing regression tests
+
+Inspect and preserve the behaviour covered by:
+
+- `tests/integrated-programme-billing.test.mjs`
+- `tests/school-parent-billing-manual-payment.test.mjs`
+- `tests/student-parent-billing-carryover.test.mjs`
+- `tests/programme-progression-billing-entitlement.test.mjs`
+- `tests/programme-hierarchy-series-progression.test.mjs`
+- `tests/programme-enrolment-flow.test.mjs`
+- `tests/programme-payments-manual-reversal.test.mjs`
+- `tests/programme-tutor-earnings.test.mjs`
+- `tests/resend-email-system.test.mjs`
+- `tests/notification-audience.test.mjs`
+
+### Audit requirements
+
+Before modifying anything, identify:
+
+- Existing page routing and navigation.
+- Existing component responsibilities.
+- Every existing entry point for configuring parent tuition.
+- Every existing entry point for configuring a student's pathway.
+- How programme catalogue prices are resolved.
+- How a parent-specific agreed fee is stored and retrieved.
+- How school-funded, parent-funded and complimentary billing are differentiated.
+- How `programme_enrollments`, `enrolledPrograms`, `billingSubscriptions` and `payments` relate to each other.
+- How current, upcoming, completed and historical programmes are identified.
+- How next payment due dates are calculated and persisted.
+- How a parent account is linked to its children.
+- How existing manual payments update amounts paid and remaining balances.
+- How subscription overrides and restrictions operate.
+- How notifications and Resend emails are dispatched and tracked.
+
+Pay special attention to duplicate or competing fee derivation logic.
+
+In particular, inspect the relationship between the parent fee calculation in `billing-data.ts`, the parent billing fallback in `BillingCenter.tsx`, and parent account inspection in `billing-admin.ts`.
+
+Do not assume that a front-end display change will fix a backend fee calculation problem.
+
+Produce a short internal implementation map for yourself before proceeding. Then implement the work in controlled stages, verifying each stage against the existing architecture.
+
+Do not stop after writing a plan or mockup. Complete the actual implementation, using the existing infrastructure.
+
+---
+
+# PART 2 — CRITICAL FINANCIAL RULES
+
+These are mandatory business rules. They take precedence over convenience or visual implementation decisions.
+
+## 2.1 Published programme price versus parent-specific agreed fee
+
+The system must support two distinct pricing concepts.
+
+**A. Published Programme Price**
+
+This is the standard price configured for a programme in the existing programme catalogue.
+
+It remains the default price for eligible new enrolments unless a valid account-specific pricing arrangement exists.
+
+**B. Parent-Specific Agreed Fee**
+
+This is the actual agreed tuition amount for a particular parent-linked student and programme enrolment.
+
+An authorised administrator must be able to set this amount below or above the published programme price.
+
+Examples:
+
+| Published programme price | Parent-specific agreed fee | Parent pays |
+|---:|---:|---:|
+| ₦50,000 | ₦50,000 | ₦50,000 |
+| ₦50,000 | ₦35,000 | ₦35,000 |
+| ₦50,000 | ₦65,000 | ₦65,000 |
+| ₦80,000 | ₦60,000 | ₦60,000 |
+| ₦80,000 | ₦100,000 | ₦100,000 |
+
+These are illustrative values.
+
+The parent-specific fee must take precedence when determining the contractual amount owed by that parent for that particular programme enrolment.
+
+Do not assume a custom fee must always be a discount. An administrator must be able to increase or decrease the amount.
+
+### Important implementation requirements
+
+1. The administrator must be able to select the existing published programme.
+2. The interface should retrieve its standard price for the selected teaching/delivery mode.
+3. The administrator should be able to accept the standard price or enter a different agreed fee.
+4. The agreed fee must be saved against the correct student-programme enrolment or existing canonical equivalent.
+5. It must not change the global programme catalogue price.
+6. It must not modify fees for other parents or students enrolled in the same programme.
+7. It must remain associated with the correct parent, child, programme and enrolment.
+8. All relevant billing calculations must consistently use this agreed fee.
+9. Existing payment records must remain intact.
+10. Future changes to the catalogue price must not silently overwrite an existing parent's explicitly agreed contract amount.
+
+Prefer the existing `agreedFee` and programme-enrolment pricing fields where they already provide the required behaviour. If a more explicit canonical fee-agreement field is necessary, implement it consistently across the backend, data normalisation and existing resolver functions. Do not create competing fee records or a second pricing engine.
+
+The existing `resolveProgrammeContractFee()` and related billing-responsibility helpers must be inspected and updated carefully where necessary.
+
+### Pricing precedence
+
+Use a consistent and documented resolution order:
+
+1. Explicit parent-specific agreed fee for the exact active programme enrolment.
+2. Existing approved programme-enrolment contract fee.
+3. Applicable published programme catalogue fee for the selected teaching mode.
+4. A valid existing fallback contract amount where the existing legacy billing flow requires it.
+
+The precise precedence must be compatible with existing legacy data and must never let an unrelated student's fee, historical enrolment or previous contract override the current family's agreement.
+
+Do not let a stale `remainingBalance`, `amountPaid` or zero value in an unrelated field accidentally mask the correct contractual fee.
+
+### Zero-fee arrangements
+
+Do not confuse a zero-priced programme with a standard fee override.
+
+Use the existing complimentary/free billing responsibility or an explicitly supported zero-fee agreement.
+
+The system must not silently fall back to the catalogue price simply because an explicit agreed zero was incorrectly interpreted as a missing value.
+
+### Administrator-only pricing information
+
+This is extremely important.
+
+Parents must NOT be told that the administrator changed or overrode the standard programme price.
+
+Parents should NOT see:
+
+- Published/reference price when it differs from their agreed price.
+- Original price versus agreed price.
+- Discount percentage.
+- Surcharge percentage.
+- Administrator's negotiated pricing notes.
+- Fee source such as `ADMIN_CUSTOM`.
+- Fee override history.
+- Internal administrator who configured the fee.
+- An indication that their price was specially negotiated.
+
+The parent should simply see the actual agreed tuition amount.
+
+For example:
+
+An administrator configures a programme normally priced at ₦50,000 for a particular child at ₦35,000.
+
+The administrator sees the standard price, agreed price and internal pricing information.
+
+The parent sees:
+
+`Web Development Programme — ₦35,000`
+
+Nothing about the ₦50,000 reference price or the administrator's intervention should appear in the parent's experience or parent-facing API response.
+
+Do not merely hide these details with CSS. Restrict the parent-facing response contract so internal pricing metadata is not exposed unnecessarily.
+
+The parent must still receive a clear and accurate invoice, amount due, amount paid and outstanding balance.
+
+## 2.2 Changing an agreed fee safely
+
+When an administrator changes a family-specific agreed fee, the interface must explain the scope of the change.
+
+Allow the administrator to review whether the new fee applies to:
+
+- The current open billing period/invoice.
+- The next billing period or renewal.
+
+Before saving, show a compact financial preview.
+
+The preview should include:
+
+- Existing agreed fee.
+- New agreed fee.
+- Amount already paid.
+- New outstanding balance.
+- Effective date or effective billing period.
+
+The backend must apply the change only to the intended active enrolment.
+
+Never rewrite historical successful transactions to make them match a new fee.
+
+Previously settled invoices, receipts and ledger entries must remain historically accurate.
+
+Any legitimate adjustment to an outstanding invoice must be explicitly authorised, audited and reflected in the current billing record without deleting or falsifying the original transaction history.
+
+An administrator must not accidentally change the agreed fees for multiple historical enrolments that happen to share a programme name.
+
+Use exact enrolment IDs and programme IDs wherever possible. Treat name-based matching as a guarded legacy fallback, not the primary targeting mechanism.
+
+Every fee change should produce an audit record containing the responsible administrator, student, parent, programme/enrolment, previous agreement, new agreement, effective scope and timestamp.
+
+## 2.3 Distinguish negotiated fees from temporary access overrides
+
+The application already has a temporary subscription access override feature.
+
+It is not the same as a parent-specific agreed fee.
+
+Keep them completely separate.
+
+- **Agreed programme fee:** Determines what a specific parent is contractually expected to pay.
+- **Temporary access override:** Temporarily changes access/entitlement behaviour while existing payment obligations remain intact.
+- **Complimentary exemption:** Represents a legitimate free/waived arrangement.
+- **Billing responsibility:** Determines whether the parent, school or complimentary arrangement is responsible for the programme.
+
+Do not merge these into one database field, form or calculation.
+
+---
+
+# PART 3 — FIX THE COMPLETED-PROGRAMME AND DUPLICATE-FEE PROBLEM
+
+This is a critical functional correction.
+
+A problem has been observed where configuring a child's learning pathway can appear to cause fees for previously completed programmes or previous pathways to be included as new parent-payable charges.
+
+This must be properly investigated and corrected at the source.
+
+## 3.1 Core billing rule
+
+**A student's learning pathway is not the same thing as a list of current financial obligations.**
+
+Selecting a root programme, branch, series or group of learning units does not automatically mean that every node in that hierarchy should generate a new tuition invoice.
+
+A student may have:
+
+- Completed a previous programme.
+- Completed one series and moved to another.
+- Moved from one pathway to a different pathway.
+- Progressed through several sequential stages.
+- Multiple sibling series under a single branch.
+- Upcoming or prerequisite-locked programmes.
+- More than one independently active programme enrolment.
+
+The billing system must understand these distinctions.
+
+The billable unit must be the explicitly active, payable programme enrolment or valid contractual billing scope—not every programme ID or learning unit attached to the student's academic pathway.
+
+## 3.2 Only current eligible enrolments should create fresh charges
+
+For each linked student, determine the current financially billable programme enrolment using the existing canonical enrolment and subscription records.
+
+Exclude from new payable fees:
+
+- Completed programmes.
+- Completed programme stages that are not independently billable.
+- Previous programme pathways.
+- Historical enrolments.
+- Archived programmes.
+- Cancelled or rejected enrolments.
+- Superseded enrolments.
+- Reassigned enrolments.
+- Programmes that have expired and are not renewed.
+- Upcoming programmes not yet activated for billing.
+- Prerequisite-locked stages.
+- Unselected sibling series.
+- School-funded programmes when calculating parent dues.
+- Complimentary programmes.
+- Duplicate programme records representing the same enrolment.
+
+Do not calculate fresh fees from every item in:
+
+- `selectedProgramIds`
+- `assignedProgramIds`
+- `assignedTrackIds`
+- `enrolledRootProgramIds`
+- `enrolledSeriesIds`
+- `currentFocusProgramIds`
+
+These fields have academic/pathway meanings. They must not automatically become a financial invoice list.
+
+Use the actual current programme enrolment and established billing responsibility.
+
+## 3.3 Sequential and flexible programme handling
+
+The existing application supports multiple series and different progression rules.
+
+Preserve all of that.
+
+A sequential series may contain several stages. Completing an earlier stage should not automatically create a new full programme charge for every completed stage.
+
+A flexible series may allow different units to be completed in a different order.
+
+Independent sibling series must remain independent.
+
+The system must not charge a learner for all programmes under a parent branch simply because that branch was selected.
+
+If a learner is intentionally enrolled in multiple independent active programmes at the same time, charge only those explicitly active, billable enrolments, each once.
+
+If the billing agreement is for an entire series or branch as one package, the parent must be charged according to that contractual package, not charged again for every internal unit beneath it.
+
+Where an individual child programme has a separate, valid enrolment and fee agreement, preserve that separate billing scope.
+
+The distinction between package-level billing and individual programme billing must be understood and preserved.
+
+## 3.4 Investigate existing historical-status logic
+
+Inspect:
+
+- `isHistoricalOrNonBillableProgrammeEntry()`
+- Programme-enrolment lifecycle fields.
+- Programme progression completion records.
+- `programme_enrollments`
+- Embedded `enrolledPrograms` data.
+- `billingSubscriptions`
+- Student pathway configuration.
+- Any current-programme/current-focus tracking fields.
+
+Pay particular attention to the interaction between active programme IDs/names and the historical-programme helper.
+
+An old programme must not be reclassified as current merely because a stale ID still appears in the student's selected or assigned pathway arrays.
+
+Explicit completion, archival, historical, reassignment and supersession states must be respected.
+
+However, do not incorrectly mark an entire series or programme as complete merely because one internal stage has been completed. Respect the existing progression model.
+
+## 3.5 Prevent duplicate billing across multiple data sources
+
+The current application may derive programme fee items from several related sources.
+
+Identify the canonical source of the financial enrolment record.
+
+Where an enrolment appears both in `programme_enrollments` and embedded `enrolledPrograms`, it must not generate two invoices.
+
+Use stable programme enrolment IDs and deterministic matching.
+
+Create one consistent server-side fee-item resolution strategy and reuse it for all relevant parent billing and account-inspection views.
+
+Avoid having one calculation in `billing-data.ts`, another in `BillingCenter.tsx` and another in the admin account inspector produce different financial outcomes.
+
+The parent-facing Billing Center and the Admin Billing account inspector must agree on:
+
+- Current programme.
+- Contractual fee.
+- Amount paid.
+- Outstanding amount.
+- Payment status.
+- Next due date.
+- Billing responsibility.
+
+## 3.6 Preserve historical financial records
+
+Very important:
+
+Do not delete completed programme history.
+
+Do not delete successful transactions.
+
+Do not delete receipts.
+
+Do not remove tutor earnings or allocation history.
+
+Do not alter past payment references.
+
+The correction should stop completed and historical academic enrolments from being presented as new outstanding fees. It should not erase historical learning records or historical financial evidence.
+
+Historical receipts must remain accessible in the relevant transaction and payment history views.
+
+If existing records need normalisation, make it safe, audited and reversible.
+
+Never perform an automatic destructive bulk clean-up of existing financial records.
+
+---
+
+# PART 4 — RESTRUCTURE ADMIN BILLING NAVIGATION
+
+Replace the current confusing arrangement of eight competing top-level modules with six clearly grouped workspaces.
+
+The new navigation should be:
+
+1. Overview
+2. Accounts
+3. Payments & Queries
+4. Tutor Finance
+5. Pricing & Access
+6. Reconciliation
+
+The six sections should use simple navigation tabs, a compact side navigation or another appropriate modern layout.
+
+Avoid a page filled with large cards for every module.
+
+## 4.1 Overview
+
+A clean financial operations overview.
+
+Show a small number of meaningful figures:
+
+- Total verified collections.
+- Outstanding parent/school receivables.
+- Overdue accounts.
+- Outstanding tutor liabilities.
+
+Below the financial summary, show a compact operational attention list:
+
+- Parent payment queries waiting for review.
+- Manual payment actions requiring attention.
+- Upcoming or overdue account renewals.
+- Pending tutor withdrawal requests.
+- Unmatched Paystack transactions.
+- Other urgent billing actions.
+
+Retain the existing financial reporting capabilities.
+
+Correct misleading labels wherever necessary.
+
+For example, distinguish:
+
+- Portal-calculated available balance.
+- Actual live Paystack available balance.
+- Gateway and withdrawal service fees.
+- Tutor liabilities.
+- Platform operational revenue.
+
+Do not present service fees as the entire business profit.
+
+## 4.2 Accounts
+
+This is the central workspace.
+
+Create two tabs:
+
+`Families | Schools`
+
+The two tabs should share a common design system and account-navigation pattern while retaining their respective billing responsibilities and data models.
+
+### Families
+
+Display a searchable parent directory with:
+
+- Parent name.
+- Email address.
+- Phone number.
+- Number of linked children.
+- Parent account status.
+- Aggregate outstanding balance.
+- Earliest upcoming payment due date.
+- Outstanding queries.
+- Account action.
+
+Clicking a parent must open the new full Parent Account Workspace described later in this prompt.
+
+### Schools
+
+Display partner schools with:
+
+- Institution name.
+- Contact information.
+- Number of programmes/classes.
+- Contractual billing fee.
+- Billing cycle.
+- Next due date.
+- Settlement status.
+- Outstanding balance.
+
+Opening a school should present its institutional billing workspace.
+
+The school and family interfaces may share reusable configuration components, but must not share or overwrite financially distinct records.
+
+Preserve school-level billing cycles, contract settings, base fees, billing modes, discounts, payment history and tutor allocation calculations.
+
+Never accidentally convert a school's contractual tuition into parent tuition.
+
+## 4.3 Payments & Queries
+
+Use three tabs:
+
+- Transaction Ledger.
+- Manual Settlements.
+- Payment Queries.
+
+Retain the existing FintechTransactionHistory and the relevant transaction data structures.
+
+Provide one unified manual settlement interface for authorised administrators to record verified bank transfers, cash, POS, cheque or other permitted offline payment methods.
+
+It must work from the Accounts workspace as well as the central Manual Settlements page.
+
+The manual payment workflow must support:
+
+- Correct account type.
+- Correct parent/child or school.
+- Exact programme enrolment.
+- Amount received.
+- Full contractual amount.
+- Payment method.
+- Payment date.
+- Reference.
+- Proof URL where applicable.
+- Notes.
+- Partial payments.
+- Remaining balance.
+- Duplicate-reference validation.
+
+Continue using the existing `record_offline_payment` and relevant backend actions wherever appropriate.
+
+Do not create a new payment ledger.
+
+## 4.4 Tutor Finance
+
+Retain existing capabilities:
+
+- Programme-based tutor allocations.
+- School-based and direct tutor allocations.
+- Tutor earnings records.
+- Internal wallet transfers.
+- External payouts already made.
+- Withdrawal requests.
+- Reversals and clawbacks.
+- Commission histories.
+
+Simplify the arrangement and remove unnecessary repeated summaries.
+
+## 4.5 Pricing & Access
+
+Group the existing global and account-level configuration features:
+
+- Standard Plans.
+- Parent Transaction Fee Policy.
+- School Transaction Fee Policy.
+- Staff Withdrawal Service Fee.
+- Minimum Withdrawal Amount.
+- Subscription Status and Reminders.
+- Temporary Overrides.
+- Exemptions.
+- Account Restrictions.
+
+Maintain all existing authorisation rules, including Super Admin-only financial policy changes.
+
+Do not change financial permissions just to make the layout simpler.
+
+## 4.6 Reconciliation
+
+Retain the existing Financial Reconciliation Center and its functions:
+
+- Live Paystack balance.
+- Portal-recorded balances.
+- Tutor liabilities.
+- External payout ledger.
+- Unmatched Paystack transactions/transfers.
+- Reconciliation audit records.
+- Reversal and matching operations.
+
+Do not replace the reconciliation backend.
+
+---
+
+# PART 5 — BUILD THE FULL PARENT ACCOUNT WORKSPACE
+
+This is one of the most important deliverables.
+
+Opening a parent account should provide a complete management workspace. An administrator should no longer have to move between several Billing screens to understand and manage one family.
+
+On desktop, use a spacious side panel or dedicated account-detail workspace.
+
+On mobile, use a proper full-screen account view.
+
+Do not squeeze a full family management workflow into a tiny modal.
+
+## 5.1 Parent account header
+
+Display:
+
+- Parent name.
+- Email.
+- Phone number.
+- Account status.
+- Linked children count.
+- Aggregate parent-payable balance.
+- Earliest next payment due.
+- Number of unresolved payment queries.
+
+Include a compact action menu for authorised administrative operations.
+
+Avoid unnecessary dashboard cards.
+
+## 5.2 Parent account navigation
+
+Use the following internal sections:
+
+### A. Overview
+
+A concise view of the family account, active children, outstanding balances, due dates and important administrative actions.
+
+### B. Children & Pathways
+
+List all verified linked children.
+
+Each child row should show:
+
+- Name.
+- Class/grade.
+- School affiliation if applicable.
+- Current programme.
+- Current tutor.
+- Learning pathway configuration status.
+- Parent/school billing responsibility.
+- Current fee.
+- Outstanding amount.
+- Payment status.
+- Next due date.
+
+Provide a `Manage Student` action.
+
+Clicking it should open a complete student-management view inside the parent account.
+
+### C. Fees & Billing
+
+Display the student's current billable programmes in a structured list.
+
+For each:
+
+- Programme name.
+- Billing responsibility.
+- Agreed fee.
+- Amount paid.
+- Remaining balance.
+- Billing cycle.
+- Next payment due.
+- Paid-through date.
+- Payment status.
+
+Provide an administrator action to edit the parent-specific agreed fee.
+
+Do not include completed or historical programmes as active payable records.
+
+### D. Payments
+
+Show parent-related transaction history, receipts, references, settlement methods, dates, amounts and payment statuses.
+
+Preserve school-funded payment isolation.
+
+Parents should not be charged or shown institutional amounts that belong to their school.
+
+### E. Access & Overrides
+
+Show:
+
+- Active restrictions.
+- Historical restrictions.
+- Temporary access overrides.
+- Override expiry.
+- Override reason.
+- Administrator who granted it.
+- Grant timestamp.
+- Revocation or expiry status.
+- Exemptions and exemption reason.
+
+Make the difference between a payment exemption and a temporary access override very clear.
+
+An active access override must not hide or erase an outstanding fee.
+
+### F. Activity
+
+Provide a chronological audit-friendly view of:
+
+- Child linking/unlinking.
+- Pathway changes.
+- Tutor changes.
+- Agreed-fee changes.
+- Billing responsibility changes.
+- Manual payments.
+- Subscription overrides.
+- Restrictions.
+- Exemptions.
+- Payment queries.
+- Query resolutions.
+
+Where available, show the responsible administrator and timestamp.
+
+---
+
+# PART 6 — UNIFIED STUDENT PROGRAMME SETUP
+
+Create a reusable student programme configuration experience.
+
+Suggested component:
+
+`StudentProgrammeSetup`
+
+The component must be available from:
+
+1. Admin → Students → Manage Student.
+2. Admin → Billing → Accounts → Families → Parent → Child → Manage Student.
+
+Both entry points must use the same component, programme selector, validations and saving logic.
+
+Do not build a second programme pathway engine.
+
+Reuse the existing:
+
+- `ProgramHierarchySelector`
+- `learningPathwayEngine`
+- `saveStudentPathwayConfiguration`
+- Prior-learning recognition functions.
+- Tutor assignment mechanisms.
+- Existing billing administration backend actions.
+
+## 6.1 Configuration steps
+
+### Step 1 — Learning pathway
+
+Allow the administrator to choose from the existing programme hierarchy.
+
+Support:
+
+- Root programmes.
+- Branches.
+- Series.
+- Individual programmes.
+- Nested sub-programmes.
+- Required units.
+- Optional units.
+- Excluded units.
+- Prior-learning recognition where applicable.
+
+Retain sequential and flexible progression behaviours.
+
+Provide a search field and readable breadcrumbs.
+
+Use a collapsed, manageable tree. Do not make the form display every folder expanded by default.
+
+### Step 2 — Teaching arrangement
+
+Allow configuration of:
+
+- Teaching/delivery type.
+- Online or physical arrangement where applicable.
+- Individual or group teaching modes.
+- Assigned lead tutor.
+- Additional assigned tutors where supported.
+- Tutor roles.
+- Relevant tutor programme allocations.
+
+Respect existing tutor allocation logic.
+
+Do not allow tutor pathway updates to modify financial arrangements.
+
+### Step 3 — Billing responsibility
+
+Allow the administrator to select:
+
+- Parent-Funded.
+- School-Funded.
+- Complimentary.
+
+For school-linked learners, make the payer explicit before applying a fee.
+
+A school-sponsored core programme must not automatically appear as a parent debt.
+
+### Step 4 — Agreed programme fees
+
+For each actual billable programme enrolment, show the standard catalogue price and allow the administrator to configure a different parent-specific agreed fee.
+
+Allow the administrator to set a lower or higher amount.
+
+Use the actual selected delivery mode when retrieving the standard programme price.
+
+Clearly distinguish the internal reference price from the agreed fee.
+
+The system must allow a default arrangement or a custom family-specific price.
+
+A blank custom fee field should mean "Use the applicable default price" only where the backend supports that meaning reliably.
+
+A separately selected Complimentary arrangement must remain an explicit free/waived state.
+
+Do not automatically generate a new payable fee for every selected child learning unit.
+
+### Step 5 — Billing schedule
+
+Configure:
+
+- Monthly, termly, annual or other existing supported cycle.
+- Billing mode where applicable.
+- Effective start date.
+- Next due date.
+- Duration/coverage period.
+- Existing applicable advance/post-payment rules.
+- Any supported instalment arrangement.
+
+Use the billing engine's established date and subscription logic.
+
+### Step 6 — Review and save
+
+Present a concise preview:
+
+- Student.
+- Selected learning pathway.
+- Active billable programme enrolments.
+- Tutor assignments.
+- Billing responsibility.
+- Agreed fee per billable enrolment.
+- Billing cycle.
+- Effective date.
+- Next due date.
+- Total current agreed tuition.
+
+Save only after validation.
+
+Provide clear success/error states and refresh the parent account and student view.
+
+## 6.2 Important pathway saving behaviour
+
+Inspect how the current Admin Students implementation initialises the selected pathway IDs, optional IDs and prior-learning IDs.
+
+Correct any selection-initialisation issue that prevents an administrator from intentionally clearing or replacing a previous selection.
+
+Do not use an empty array as an automatic instruction to silently reload the previous selection.
+
+Use explicit edit state and clearly differentiate:
+
+- Unchanged existing selection.
+- Intentionally cleared selection.
+- Newly configured selection.
+
+Where a pathway is changed, update the canonical pathway records consistently without adding historical selections back into the current active pathway.
+
+Do not automatically create financial charges merely because the selected learning pathway contains more nodes.
+
+The financial enrolment records must remain explicitly and separately controlled.
+
+---
+
+# PART 7 — COMPLETE BILLING INFORMATION FOR EACH CHILD
+
+When an administrator opens a child within a parent account, they should be able to see everything relevant to that child's billing.
+
+For each current billable programme, show:
+
+| Field | Required information |
+|---|---|
+| Programme | Current billable programme name |
+| Payer | Parent, school or complimentary |
+| Standard price | Internal admin reference only |
+| Agreed fee | Actual contractual fee |
+| Amount paid | Verified payments received |
+| Outstanding | Correct remaining balance |
+| Cycle | Monthly, termly, annual or configured |
+| Next due | Actual scheduled date |
+| Paid through | Valid coverage date |
+| Status | Active, due, partial, paid, overdue |
+| Override | Active/inactive/expired/revoked |
+| Override expiry | Exact date/time where applicable |
+
+Do not display the internal standard-price comparison to parents.
+
+An admin should be able to open a programme and inspect its fee agreement, billing history and access arrangements.
+
+## Override visibility
+
+The current account inspection functionality should be extended so that administrators can understand both active and historical override records.
+
+Where possible, use the existing `billingSubscriptions.override` data and `adminAuditLogs`.
+
+Display:
+
+- Was an override granted?
+- Is it currently active?
+- When was it granted?
+- When does it expire?
+- Who granted it?
+- Why was it granted?
+- Was it revoked?
+- When was it revoked?
+- Has it naturally expired?
+
+Do not display only a small badge with the expiry date.
+
+Expose the full information in a clear access-history section.
+
+---
+
+# PART 8 — REDESIGN THE PARENT LEARNING PROGRAMME EXPERIENCE
+
+The current ParentLearningTracks experience is too expanded and visually overwhelming.
+
+A parent should not need to expand and collapse dozens of folders to understand what a child is currently learning.
+
+Redesign it around the child's CURRENT PROGRAMME.
+
+## 8.1 Current programme
+
+Display the current active programme or series prominently.
+
+Show:
+
+- Programme title.
+- Current stage.
+- Progress percentage.
+- Tutor where relevant.
+- Current learning status.
+
+If the child is simultaneously on multiple independent active programmes, display each genuinely current programme as a separate compact item.
+
+Do not confuse the entire academic pathway with the current billable programme.
+
+## 8.2 Up next
+
+Display the next eligible programme or stage based on the real progression engine.
+
+Respect:
+
+- Sequential progression.
+- Flexible progression.
+- Prerequisites.
+- Required and optional units.
+- Approved prior-learning recognition.
+- Tutor progression decisions.
+- Current series boundaries.
+
+Never simply show the next item alphabetically or the next sibling series.
+
+The next stage must be obtained from the actual academic progression logic.
+
+Do not charge parents for an upcoming stage merely because it appears in this section.
+
+## 8.3 Current pathway accordion
+
+Provide a `View Current Pathway` action.
+
+When opened, reveal the relevant programme hierarchy.
+
+The hierarchy must be collapsed by default.
+
+Parents should be able to expand and collapse individual branches and series.
+
+Fix the current expansion-state problem in `ParentLearningTracks.tsx`.
+
+Use consistent student-specific expansion keys.
+
+Do not allow a second stale programme-ID key to keep a branch permanently expanded after it has been collapsed.
+
+Do not automatically expand all folders during initial loading.
+
+## 8.4 Previous programmes
+
+Create a separate expandable `Previous Programmes` section.
+
+Show:
+
+- Completed programmes.
+- Previously completed series.
+- Previous learning pathways.
+- Relevant completion dates.
+- Progression history.
+- Verified prior-learning credits where appropriate.
+
+These are academic history, not fresh financial obligations.
+
+Do not remove their records from the system.
+
+## 8.5 Visual arrangement
+
+The parent should initially see:
+
+1. Current programme.
+2. Current stage and progress.
+3. Up next.
+4. View Current Pathway.
+5. Previous Programmes.
+
+The full recursive folder tree should be secondary.
+
+Avoid using oversized cards, numerous coloured badges and deeply nested containers.
+
+---
+
+# PART 9 — PARENT DASHBOARD AND BILLING CENTER IMPROVEMENTS
+
+Parents need to understand upcoming tuition commitments without having to search for them.
+
+The existing parent Billing Center already resolves parent-payable programme items and balances.
+
+Improve its presentation and ensure it uses the corrected canonical fee calculation.
+
+## Parent dashboard
+
+For each child, show:
+
+- Current programme.
+- Current tutor.
+- Tuition amount due.
+- Next payment due date.
+- Payment status.
+- Link to the Billing Center.
+
+Where a child has several legitimate active payable programme enrolments, show their individual payment schedule in an expandable summary.
+
+The family summary should show the earliest upcoming payable due date.
+
+## Billing Center
+
+For each current payable programme item, show:
+
+- Programme.
+- Final agreed amount.
+- Amount paid.
+- Outstanding amount.
+- Next due date.
+- Billing cycle.
+- Status.
+
+Parents should be able to distinguish:
+
+- Due now.
+- Upcoming.
+- Partially paid.
+- Paid/current.
+- Overdue.
+
+Use the existing payment status and billing logic.
+
+Do not invent new due dates.
+
+When no reliable scheduled date exists, show `Schedule not configured` or another clear pending state.
+
+Ensure the parent-facing display does not expose the internal standard catalogue fee or negotiated-fee metadata.
+
+Continue to exclude school-funded and complimentary entries from parent checkout.
+
+Parents must never be asked to pay for a school-sponsored programme.
+
+Preserve multi-child payment selection and existing Paystack checkout.
+
+---
+
+# PART 10 — NEW PAYMENT QUERY WORKFLOW
+
+Introduce a proper `Query This Amount` action on each applicable parent-payable billing item.
+
+This is a new functionality requirement.
+
+A parent must be able to query a payment or fee that they believe is incorrect.
+
+## 10.1 Parent submission
+
+When a parent clicks `Query This Amount`, open a clean, compact form.
+
+The parent should be able to select a reason:
+
+- The fee amount appears incorrect.
+- The wrong programme has been billed.
+- The programme should be school-funded.
+- A payment has not been reflected.
+- I believe this is a duplicate charge.
+- The displayed remaining balance is incorrect.
+- Other billing concern.
+
+Include:
+
+- Programme and student reference.
+- Currently displayed amount.
+- Amount the parent believes is correct, where applicable.
+- Explanation.
+- Optional supporting evidence or attachment.
+- Submission confirmation.
+
+The parent should not have to enter information the platform already knows.
+
+## 10.2 Secure query record
+
+Create a proper backend-managed payment-query record.
+
+Suggested collection:
+
+`billingPaymentQueries`
+
+Use a clear, auditable schema containing:
+
+- Query ID.
+- Parent UID.
+- Parent email.
+- Child ID.
+- Student name.
+- Programme ID.
+- Programme enrolment ID.
+- Billing item/invoice reference.
+- Related payment reference where applicable.
+- Current agreed amount at time of query.
+- Queried amount.
+- Query reason.
+- Description.
+- Evidence reference.
+- Status.
+- Created timestamp.
+- Updated timestamp.
+- Assigned administrator where applicable.
+- Administrator response.
+- Resolved timestamp.
+- Resolution outcome.
+
+Use the exact canonical IDs and validated relationships.
+
+The backend must verify that the authenticated parent actually owns or is authorised to manage the child account.
+
+Do not trust parent-supplied account IDs or financial amounts without server-side verification.
+
+Keep school-funded billing records separate.
+
+## 10.3 Query statuses
+
+Support:
+
+- OPEN
+- IN_REVIEW
+- AWAITING_PARENT
+- RESOLVED
+- REJECTED
+
+Maintain a complete query activity history.
+
+## 10.4 Admin query workspace
+
+Inside Payments & Queries, add a dedicated `Payment Queries` tab.
+
+The administrator should be able to see:
+
+- Parent.
+- Student.
+- Programme.
+- Query reference.
+- Amount in question.
+- Reason.
+- Date submitted.
+- Current status.
+
+Opening a query should show the original agreement, the relevant payment data, the current fee calculation and the supporting explanation.
+
+Administrator actions:
+
+- Acknowledge query.
+- Mark in review.
+- Assign or take ownership.
+- Request more information.
+- Resolve.
+- Reject with explanation.
+
+A resolution must be recorded in the query history.
+
+Where an authorised adjustment is necessary, the administrator should be directed to the existing fee or financial adjustment operation.
+
+Do not automatically modify the agreed fee simply because a parent submits a query.
+
+Do not automatically reverse transactions, delete invoices or unlock subscriptions.
+
+A payment query must not silently change the underlying financial obligation.
+
+## 10.5 Parent query tracking
+
+Parents should be able to see their submitted queries inside the Billing Center.
+
+Show:
+
+- Query reference.
+- Programme.
+- Date submitted.
+- Status.
+- Administrator response.
+- Resolution.
+
+Notify the parent whenever the query status changes materially.
+
+---
+
+# PART 11 — IMPORTANT NOTIFICATIONS AND RESEND EMAIL DELIVERY
+
+Build upon the existing notification and email systems.
+
+Do not create another disconnected notification service.
+
+Reuse:
+
+- `NotificationContext`
+- Existing portal notification records.
+- `notification-policy.ts`
+- `email.ts`
+- `sendActionableNotificationEmail()`
+- `resolvePlatformAdminEmails()`
+- Resend delivery tracking.
+- Existing retry mechanisms.
+- Admin Notifications delivery workspace.
+
+## 11.1 Important billing notifications
+
+Implement event-driven delivery for important events.
+
+| Event | Portal notification | Email |
+|---|---|---|
+| Parent submits payment query | Billing administrator | Primary billing administrator |
+| Parent submits child enrolment request | Relevant administrator | Relevant administrator |
+| Parent payment verified | Parent | Parent |
+| Parent payment fails | Parent | Parent |
+| Important payment reminder | Parent | Parent |
+| Tutor assignment changes | Relevant tutor | Relevant tutor |
+| Programme configuration changes | Relevant tutor/administrator where actionable | Relevant tutor where appropriate |
+| Important restriction applied | Relevant account and administrator | As required by the existing policy |
+| Payment query receives an administrator response | Parent | Parent |
+| Important query awaits parent information | Parent | Parent |
+
+Do not email administrators for every harmless interface event.
+
+Use a clearly defined important-event notification policy.
+
+## 11.2 Admin notification destinations
+
+Use the following intended configuration:
+
+Production primary billing notification email:
+
+`jstarblissstudios@gmail.com`
+
+Testing/staging recipient:
+
+`johnrufai@gmail.com`
+
+Inspect the existing environment configuration first.
+
+Do not assume the source-code fallback address is the intended production recipient.
+
+Use an explicit environment-based configuration for primary and testing recipients.
+
+Testing mode must not accidentally send real production parent financial information to the testing address.
+
+Production should send important billing alerts to the configured production administrator or authorised billing administrators.
+
+Use the existing active-admin recipient resolution where appropriate.
+
+Do not hard-code a recipient list throughout multiple backend functions.
+
+## 11.3 Resend delivery requirements
+
+Before declaring email delivery functional, verify:
+
+- `RESEND_API_KEY` exists in the deployment environment.
+- `EMAIL_FROM` is a valid verified sender.
+- The sender domain is verified with Resend.
+- The primary notification email is valid.
+- The function response distinguishes portal notification creation from email acceptance.
+- Failed email deliveries are recorded.
+- Transient failures can be retried.
+- Duplicate notifications are prevented using idempotency.
+- No sensitive credentials or payment secrets are stored in notification documents.
+
+Use accurate delivery terminology.
+
+A portal notification being created does not mean an email was delivered.
+
+A Resend acceptance does not necessarily mean the recipient opened or received the message.
+
+Preserve the existing email delivery state machine.
+
+## 11.4 Tutor notifications
+
+Where a parent query, programme adjustment or billing-related event has a genuine impact on a particular tutor's assigned student or earnings, notify that tutor.
+
+Do not send unrelated private family financial information to tutors.
+
+The administrator remains the primary owner of financial queries.
+
+Only send tutors the information necessary to take the relevant action.
+
+---
+
+# PART 12 — COMPLETE VISUAL REDESIGN
+
+The visual design is one of the highest-priority requirements.
+
+The current Billing workspace contains too many competing colours, cards, icons, badges, shadows and decorative elements.
+
+It needs to be simplified substantially.
+
+The desired visual direction is:
+
+- Minimalistic.
+- Professional.
+- Modern.
+- Calm.
+- Structured.
+- Easy to scan.
+- Consistent with the existing Jaystarbliss Studios brand.
+- Fully responsive on desktop, tablet and mobile.
+
+This should resemble a carefully designed financial administration platform, not a colourful generic analytics dashboard.
+
+## 12.1 Brand palette
+
+Use the established brand colours:
+
+- Deep Navy: `#14284B`
+- Brand Crimson: `#B91C1C`
+- Soft White: `#F8FAFC`
+- Slate and neutral greys for text, borders and separators.
+
+Use crimson sparingly.
+
+Use navy for structural emphasis and primary navigation.
+
+Use neutral surfaces and text for most interface elements.
+
+Retain the existing application's correct dark-mode behaviour.
+
+Do not introduce new accent colours merely to make individual cards or buttons look different.
+
+## 12.2 Strict visual rules
+
+Avoid:
+
+- Excessive colour-coded cards.
+- Rainbow status badges.
+- Gradients across every section.
+- Heavy shadows.
+- Decorative 3D elements everywhere.
+- Numerous large icon tiles.
+- Large empty hero areas.
+- Nested cards inside cards.
+- Excessively rounded containers.
+- Repeated explanatory text.
+- Huge KPI panels.
+- Oversized section headings.
+- Unnecessary animations.
+
+Use:
+
+- Clear typography hierarchy.
+- Compact section headers.
+- Tables.
+- Simple grouped rows.
+- Dividers.
+- Expandable accordions.
+- Small, restrained status indicators.
+- Dropdown menus.
+- Segmented tabs.
+- Well-spaced forms.
+- Responsive side panels.
+- Meaningful empty states.
+
+A card should exist only when it adds genuine structure or separates an important piece of information.
+
+## 12.3 Background imagery
+
+There are existing Billing-related images in the repository:
+
+- `src/assets/images/billing_fees_editorial_3d_1795295812678.jpg`
+- `src/assets/images/billing_fees_obsidian_3d_1795350258348.jpg`
+
+Inspect these assets and reuse an appropriate image for a subtle Billing workspace header or introductory visual.
+
+Use a professional overlay and ensure the image never reduces legibility.
+
+A secondary image can be used sparingly where appropriate.
+
+Do not put decorative backgrounds behind transaction tables, payment figures, account details or input forms.
+
+Do not generate random AI images or introduce unrelated stock photos.
+
+The visual interest should be subtle.
+
+## 12.4 Responsive behaviour
+
+Desktop:
+
+- Spacious workspace.
+- Compact navigation.
+- Wide account tables.
+- Full-height parent account inspector or detail view.
+- Proper grouping of related controls.
+
+Mobile:
+
+- Full-width responsive sections.
+- Stacked student rows where necessary.
+- Accessible action menus.
+- Scrollable tables only where unavoidable.
+- Full-screen account detail views where side panels become cramped.
+- No horizontal overflow.
+- No tiny text or difficult-to-tap icons.
+
+The mobile experience must be designed deliberately, not simply squeezed from desktop.
+
+---
+
+# PART 13 — EXACT ADMIN BILLING INFORMATION ARCHITECTURE
+
+The final Billing navigation should be:
+
+## Overview
+- Financial summary.
+- Operational alerts.
+- Upcoming payment actions.
+- Reporting.
+
+## Accounts
+- Families.
+- Schools.
+- Parent account workspace.
+- School billing workspace.
+- Student programme setup.
+- Account fee agreements.
+
+## Payments & Queries
+- Transaction Ledger.
+- Manual Settlements.
+- Payment Queries.
+- Receipts.
+
+## Tutor Finance
+- Programme Allocations.
+- School and Direct Allocations.
+- Wallet Transfers.
+- External Payouts.
+- Withdrawal Requests.
+- Earnings and Reversals.
+
+## Pricing & Access
+- Standard Plans.
+- Fee Policies.
+- Withdrawal Fees.
+- Subscription Management.
+- Reminders.
+- Temporary Overrides.
+- Exemptions.
+- Restrictions.
+
+## Reconciliation
+- Paystack.
+- External Payout Ledger.
+- Outstanding Liabilities.
+- Unmatched Transactions.
+- Audit History.
+
+Preserve existing direct URL navigation where possible, including existing Billing `view` parameters and internal routes. Add safe redirects or compatibility mappings when necessary.
+
+Do not break any existing deep links, action references or portal billing routes.
+
+---
+
+# PART 14 — DATA SECURITY, AUTHORISATION AND AUDITABILITY
+
+This system handles real family, student and financial information.
+
+All existing security boundaries must remain intact.
+
+Required safeguards:
+
+1. Parents can see only their own linked children and payable programme records.
+2. A school cannot see another school's private billing information.
+3. Tutors cannot modify fees or financial contracts.
+4. School-funded charges must not be presented as parent debts.
+5. Parent-specific agreed fees are editable only by authorised administrators.
+6. Global pricing policies remain restricted to the existing authorised roles.
+7. Temporary overrides require the existing reason and expiry validation.
+8. Restrictions retain the existing preview and confirmation safeguards.
+9. Manual payment references remain unique.
+10. Historical successful payments are immutable.
+11. All financial changes create audit records.
+12. Query creation and resolution are authenticated and server-authorised.
+13. Parent-facing responses do not expose internal administrator pricing metadata.
+14. No confidential administrator-only note is exposed in the parent portal.
+15. Do not weaken Firebase rules or backend role verification.
+
+Do not rely solely on hiding buttons in React.
+
+Perform permission checks in the backend.
+
+---
+
+# PART 15 — IMPLEMENTATION ARCHITECTURE AND REUSABILITY
+
+Avoid turning `AdminBilling.tsx` into an even larger monolithic component.
+
+Refactor carefully.
+
+Create reusable, well-defined components where appropriate.
+
+Possible components include:
+
+- `BillingWorkspaceLayout`
+- `BillingOverview`
+- `BillingAccountsWorkspace`
+- `FamilyAccountsDirectory`
+- `SchoolAccountsDirectory`
+- `ParentAccountWorkspace`
+- `ParentAccountOverview`
+- `ParentChildManager`
+- `StudentProgrammeSetup`
+- `ProgrammeFeeAgreementEditor`
+- `ProgrammeBillingSummary`
+- `AccountAccessHistory`
+- `BillingPaymentQueries`
+- `BillingQueryDetail`
+- `ManualSettlementForm`
+- `ParentCurrentProgrammeOverview`
+- `ParentPreviousProgrammes`
+- `ParentNextPaymentSummary`
+
+These are suggested component responsibilities, not instructions to create unnecessary wrappers.
+
+Extract the existing functionality into reusable components where it genuinely improves maintainability.
+
+Keep a clean separation between:
+
+- Programme catalogue data.
+- Academic pathway data.
+- Programme enrolment records.
+- Parent-specific financial agreements.
+- Subscription/access state.
+- Payment ledger.
+- Tutor earnings.
+- Notification delivery.
+
+Do not duplicate these concepts across several competing Firestore collections.
+
+Where possible, use existing service functions and backend actions rather than duplicating data writes in different components.
+
+---
+
+# PART 16 — TESTING AND VALIDATION REQUIREMENTS
+
+Testing must be treated as a required part of the implementation, not an optional final task.
+
+Run the existing relevant tests and add new regression tests for all the new financial behaviour.
+
+## 16.1 Parent-specific fee tests
+
+Test:
+
+1. Parent uses the standard programme price.
+2. Administrator sets a lower fee.
+3. Administrator sets a higher fee.
+4. Another parent remains unaffected.
+5. A different student remains unaffected.
+6. A global programme price change does not silently overwrite an existing custom agreement.
+7. A new enrolment uses the relevant catalogue default where no custom agreement exists.
+8. A fee change correctly recalculates the outstanding amount after partial payments.
+9. A fee change does not rewrite historical successful transactions.
+10. Complimentary arrangements remain correctly distinguishable from ordinary parent-funded pricing.
+11. The parent-facing API does not reveal the original catalogue price or administrator-configured pricing metadata.
+
+## 16.2 Historical and current programme fee tests
+
+Test:
+
+1. Student completes Programme A and moves to Programme B.
+2. Programme A no longer appears as a new outstanding fee.
+3. Programme B uses its own agreed fee or appropriate catalogue default.
+4. Completed historical stages do not generate new charges.
+5. Previous pathways remain visible in learning history without appearing as current tuition debts.
+6. Upcoming or locked stages are not billed prematurely.
+7. A selected root branch does not automatically create charges for every child programme.
+8. Two independent active enrolments are each billed correctly.
+9. An embedded enrolled-programme record and matching programme-enrolment record produce only one fee.
+10. School-funded programmes remain excluded from parent dues.
+11. Complimentary programmes do not generate parent fees.
+12. Existing historical transactions and receipts remain intact.
+
+## 16.3 Parent pathway tests
+
+Test:
+
+- A pathway can be configured from Students.
+- The same pathway can be configured from the parent account.
+- Both entry points save consistent data.
+- Existing pathways load correctly.
+- Administrators can intentionally clear and replace selections.
+- Optional units remain correct.
+- Prerequisite rules work.
+- Sequential series progress correctly.
+- Flexible series progress correctly.
+- Prior-learning recognition remains correct.
+- Completed pathways appear in the previous-programmes history.
+- Upcoming stages are determined by actual progression rules.
+- Folder collapse and expansion work properly.
+
+## 16.4 Due-date tests
+
+Verify:
+
+- Parent with one programme.
+- Parent with several children.
+- Parent with several valid active programme enrolments.
+- Parent with partial payment.
+- Parent with upcoming renewal.
+- Parent with overdue payment.
+- Parent with no configured payment schedule.
+
+The displayed date must match the authoritative billing record.
+
+## 16.5 Payment query tests
+
+Test:
+
+- Parent can create a query for their own child.
+- Parent cannot create a query for an unrelated child.
+- Correct programme and invoice references are linked.
+- Duplicate submissions are handled safely.
+- Administrator receives the relevant notification.
+- Admin can update query status.
+- Parent receives a status update.
+- Resolution is auditable.
+- Query submission does not modify an invoice or payment.
+- Query resolution does not automatically reverse payment.
+- School-funded charges cannot be queried as parent debts.
+
+## 16.6 Financial regression tests
+
+Retest:
+
+- Paystack checkout.
+- Payment verification.
+- Webhooks.
+- Manual bank settlement.
+- Partial payments.
+- Refunds.
+- Reversals.
+- Tutor allocation.
+- Internal wallet transfers.
+- External payouts.
+- Withdrawal service fee.
+- Temporary access overrides.
+- Exemptions.
+- Restrictions.
+- Reconciliation.
+- Automated billing reminders.
+
+---
+
+# PART 17 — ACCEPTANCE CRITERIA
+
+The work should not be considered complete until all these outcomes are achieved.
+
+### Admin Billing
+
+- The main Billing navigation has six clearly organised sections.
+- The design is professional, minimalistic and consistent.
+- Excessive colours and unnecessary cards have been removed.
+- Families and Schools are accessible from a unified Accounts workspace.
+- The full parent account is accessible from one place.
+- Admins can inspect all relevant child billing details.
+- Admins can configure a child's complete pathway directly from the parent account.
+- The same pathway editor works from the Students page.
+- Admins can assign tutors without hunting through unrelated tabs.
+- Admins can set lower or higher parent-specific agreed fees.
+- Agreed fees do not alter global programme prices.
+- Administrators can see fee changes and their audit history.
+- Overrides, due dates and restrictions are visible in the account workspace.
+- Manual settlements use a coherent workflow.
+- Payment queries are manageable from one queue.
+
+### Parent Experience
+
+- Parents see the actual amount they are expected to pay.
+- Parents do not see that a fee has been specially configured by an administrator.
+- Parents do not see internal reference pricing or administrator-only fee metadata.
+- Previously completed pathways do not become fresh tuition fees.
+- Only valid current billable enrolments are included in current payable totals.
+- School-sponsored programmes are not shown as parent debts.
+- Upcoming stages are visible without treating them as immediate charges.
+- Current programme folders are collapsed by default.
+- Parents can expand and collapse pathways properly.
+- Previous programmes are available in a separate expandable section.
+- Next payment due dates are clear.
+- Parents can query a payment amount.
+- Parents can track query progress and administrator responses.
+
+### Notifications
+
+- Important events create appropriate portal notifications.
+- Important billing events are emailed through the existing Resend system.
+- Production and testing email recipients are configured correctly.
+- Tutors receive relevant actionable notifications.
+- Email failures are recorded and can be retried.
+- Duplicate notifications are controlled.
+
+### Financial integrity
+
+- The original financial engine remains operational.
+- Existing payment records are not destroyed.
+- No duplicate billing is introduced.
+- Partial payments continue to calculate correctly.
+- Tutor payouts are unaffected.
+- Global policies retain their existing permission rules.
+- Existing tests pass and new regression tests cover the changes.
+
+---
+
+# PART 18 — IMPLEMENTATION DISCIPLINE
+
+Work systematically and do not make assumptions about unseen code.
+
+For every new feature, inspect whether a reusable implementation already exists.
+
+Prefer improving the existing function over creating a replacement.
+
+Do not use fake financial figures or hardcoded sample records in production views.
+
+Do not introduce placeholder buttons that do not work.
+
+Do not leave disconnected UI elements or forms that save only to local state.
+
+Every implemented action must connect to the correct backend function, enforce authentication and update the relevant views.
+
+Use proper loading, empty, success and error states.
+
+Ensure that all Firestore reads and writes use the existing canonical account relationships.
+
+Do not make unrelated changes to the website.
+
+**SCOPE IS RESTRICTED TO ADMIN BILLING AND THE CONNECTED PARENT-FACING WORKFLOWS REQUIRED BY THIS BRIEF.**
+
+The only permitted adjacent modifications are those necessary to:
+
+- Extract and reuse student programme pathway configuration.
+- Improve the parent dashboard.
+- Improve the parent Billing Center.
+- Improve parent learning-track presentation.
+- Extend the existing notification and email workflows.
+
+Do not redesign the entire Admin dashboard, global Settings, website homepage or unrelated portals.
+
+Do not deploy or publish the production application as part of this task unless explicitly instructed.
+
+Do not automatically commit or push implementation changes.
+
+---
+
+# FINAL DELIVERY EXPECTATIONS
+
+Complete the implementation and provide a clear final report containing:
+
+1. The new Billing navigation and component structure.
+2. The new Parent Account Workspace.
+3. The shared student pathway configuration implementation.
+4. How parent-specific programme fee agreements are stored and resolved.
+5. What was corrected in historical/current programme billing.
+6. How the new parent payment-query feature works.
+7. How the parent dashboard and learning-track experience changed.
+8. How next payment due dates are resolved and displayed.
+9. How important notifications and email alerts work.
+10. Which existing backend functions were reused or modified.
+11. Which new components or backend services were introduced.
+12. Which regression tests were run and their results.
+13. Any remaining issues, deployment configuration requirements or migration steps.
+
+Do not claim something works unless it has actually been implemented and verified.
+
+The final product should make it easy for an administrator to manage an entire family, configure a child's programme and agreed tuition, review payments and control access without searching across multiple unrelated Billing sections.
+
+Parents should see a clean, understandable learning and payment experience without being exposed to internal administrative pricing arrangements.
+
+The financial engine must remain intact, accurate, auditable and secure.
+
+**THE PRIORITY IS NOT TO ADD MORE DASHBOARD ELEMENTS. THE PRIORITY IS TO MAKE THE EXISTING SYSTEM MUCH EASIER TO USE, MORE INTELLIGENT ABOUT ITS FINANCIAL DATA, AND VISUALLY CALMER.**

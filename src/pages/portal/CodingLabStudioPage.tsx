@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { LearningOperationsWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 import {
   AlertTriangle,
   ArrowDown,
@@ -156,7 +157,9 @@ const TILE_VISUAL_CLASSES: Record<MazeTileType, string> = {
 };
 
 const CodingLabStudioPage: React.FC = () => {
+  const location = useLocation();
   const navigate = useNavigate();
+  const isAdminRoute = location.pathname.startsWith('/admin');
   const [searchParams] = useSearchParams();
   const initialTabParam = String(searchParams.get('tab') || '').toLowerCase();
   const resolvedInitialTab: StudioTab = (
@@ -728,6 +731,7 @@ const CodingLabStudioPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {isAdminRoute && <LearningOperationsWorkspaceNav />}
       {/* Clean Restrained Top Header + Aligned Action Buttons */}
       <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
         <div className="flex items-start gap-4 min-w-0">
@@ -740,7 +744,7 @@ const CodingLabStudioPage: React.FC = () => {
           </div>
           <div className="space-y-1 min-w-0">
             <div className="text-xs font-bold uppercase tracking-wider text-[#B91C1C] dark:text-red-400">
-              Coding Lab &amp; Instructor Studio
+              {isAdminRoute ? 'Coding Lab Studio' : 'Coding Lab & Instructor Studio'}
             </div>
             <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
               Monitor Student Progress, Build 3D Missions &amp; Review Code

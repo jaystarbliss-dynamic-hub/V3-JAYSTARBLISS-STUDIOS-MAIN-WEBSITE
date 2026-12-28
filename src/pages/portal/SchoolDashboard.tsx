@@ -44,7 +44,7 @@ import {
 } from '../../hooks/usePortalPageState';
 
 export type SchoolDashboardTab = 'overview' | 'roster' | 'exams' | 'passcodes' | 'resources' | 'links' | 'schedules' | 'partnership';
-export interface SchoolDashboardProps { initialTab?: SchoolDashboardTab; }
+export interface SchoolDashboardProps { initialTab?: SchoolDashboardTab; embedded?: boolean; }
 type SchoolRecord = { 
   id: string; 
   name?: string; 
@@ -91,7 +91,7 @@ const getEmbeddableUrl = (url: string) => {
   return url;
 };
 
-const SchoolDashboard: React.FC<SchoolDashboardProps> = ({ initialTab }) => {
+const SchoolDashboard: React.FC<SchoolDashboardProps> = ({ initialTab, embedded = false }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -146,7 +146,6 @@ const SchoolDashboard: React.FC<SchoolDashboardProps> = ({ initialTab }) => {
     const nextTab = resolvedTab();
     setTab(prev => (prev !== nextTab ? nextTab : prev));
   }, [resolvedTab]);
-  const changeTab = (next: SchoolDashboardTab) => { setTab(next); navigate(next === 'overview' ? '/portal/school' : `/portal/school/${next}`); };
 
   const load = useCallback(async (forceRefresh = false) => {
     type SchoolDashboardSnapshot = {
@@ -604,7 +603,7 @@ const SchoolDashboard: React.FC<SchoolDashboardProps> = ({ initialTab }) => {
   const isBillingAttention = ['OVERDUE', 'DUE', 'UNPAID'].includes(String(school?.billing?.status || '').toUpperCase());
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto pb-12">
+    <div className={`space-y-6 max-w-7xl mx-auto ${embedded ? 'pb-4' : 'pb-12'}`}>
       <SEO title={`School Operations | ${schoolName}`} description="Secure school operations workspace." noindex />
 
       {tab === 'overview' && (
@@ -619,21 +618,21 @@ const SchoolDashboard: React.FC<SchoolDashboardProps> = ({ initialTab }) => {
                   onClick={() => navigate('/portal/school/roster')}
                   className={PORTAL_BANNER_BTN_GLASS}
                 >
-                  <Users size={13} /> Open Roster
+                  <Users size={13} /> Learners
                 </button>
                 <button
                   type="button"
-                  onClick={() => changeTab('schedules')}
+                  onClick={() => navigate('/portal/school/schedules')}
                   className={PORTAL_BANNER_BTN_LIGHT}
                 >
-                  <Calendar size={13} className="text-[#B91C1C]" /> Class Timetable
+                  <Calendar size={13} className="text-[#B91C1C]" /> Classes &amp; Schedule
                 </button>
                 <button
                   type="button"
-                  onClick={() => changeTab('partnership')}
+                  onClick={() => navigate('/portal/school/payments')}
                   className={PORTAL_BANNER_BTN_PRIMARY}
                 >
-                  <CreditCard size={13} /> Invoices &amp; Billing
+                  <CreditCard size={13} /> Agreement &amp; Billing
                 </button>
               </>
             }
@@ -767,15 +766,17 @@ const SchoolDashboard: React.FC<SchoolDashboardProps> = ({ initialTab }) => {
               </div>
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {[
-                  { id: 'roster' as SchoolDashboardTab, title: 'Student Roster & Access', description: 'Manage enrolled learners, class assignments, and portal access codes.', Icon: Users },
-                  { id: 'schedules' as SchoolDashboardTab, title: 'Class Schedules & Faculty', description: 'Inspect daily cohort timetables, assigned tutors, and session records.', Icon: Calendar },
-                  { id: 'resources' as SchoolDashboardTab, title: 'School Learning Resources', description: 'Access curriculum workbooks, slides, and approved portals.', Icon: BookOpen },
-                  { id: 'partnership' as SchoolDashboardTab, title: 'Programmes & Institutional Billing', description: 'Review subscribed tracks, fee calculations, and invoice settlements.', Icon: CreditCard }
-                ].map(({ id, title, description, Icon }) => (
+                  { path: '/portal/school/roster', title: 'Learners & Onboarding', description: 'Manage learner roster, single & bulk onboarding, credentials, and insights.', Icon: Users },
+                  { path: '/portal/school/exams', title: 'Academic Management', description: 'Oversee school assessments, submission history, performance reports, and verification.', Icon: Award },
+                  { path: '/portal/school/schedules', title: 'Classes & Schedule', description: 'Inspect daily cohort timetables, school calendar, and approved portals.', Icon: Calendar },
+                  { path: '/portal/school/resources', title: 'Resources', description: 'Access curriculum workbooks, slides, and institutional learning materials.', Icon: BookOpen },
+                  { path: '/portal/school/payments', title: 'School Agreement & Billing', description: 'Review billing invoices, school agreements, and partnership programme summaries.', Icon: CreditCard },
+                  { path: '/portal/school/profile', title: 'School Profile', description: 'Update institution identity, contact details, logo, and sign-in security.', Icon: Building2 }
+                ].map(({ path, title, description, Icon }) => (
                   <button
-                    key={id}
+                    key={path}
                     type="button"
-                    onClick={() => (id === 'roster' ? navigate('/portal/school/roster') : changeTab(id))}
+                    onClick={() => navigate(path)}
                     className="w-full px-5 py-3.5 text-left flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors cursor-pointer"
                   >
                     <div className="flex items-start gap-3 min-w-0">
@@ -799,7 +800,7 @@ const SchoolDashboard: React.FC<SchoolDashboardProps> = ({ initialTab }) => {
                 </h2>
                 <button
                   type="button"
-                  onClick={() => changeTab('schedules')}
+                  onClick={() => navigate('/portal/school/schedules')}
                   className="text-xs font-semibold text-[#B91C1C] hover:underline inline-flex items-center gap-1 cursor-pointer"
                 >
                   Full Timetable <ArrowRight size={12} />

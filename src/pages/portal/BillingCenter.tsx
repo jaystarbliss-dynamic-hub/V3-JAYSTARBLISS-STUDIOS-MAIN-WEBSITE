@@ -6,7 +6,8 @@ import {
   School, Check, Bell, UserCheck,
   ChevronDown, ChevronRight, ChevronUp,
   CheckSquare, Square, MinusSquare, User, Users,
-  Filter, Layers, ArrowRight, Clock, AlertCircle, FileCheck2, Lock, Repeat
+  Filter, Layers, ArrowRight, Clock, AlertCircle, FileCheck2, Lock, Repeat,
+  HelpCircle, MessageSquare
 } from 'lucide-react';
 import {
   billingGet,
@@ -33,6 +34,13 @@ import {
   type BillingSubTab,
   type BillingFeeLineSummary,
 } from '../../components/portal/BillingEditorialShell';
+import {
+  ParentPaymentQueryModal,
+  type ParentPaymentQueryTarget,
+} from '../../components/portal/ParentPaymentQueryModal';
+import {
+  resolveParentDisplayPaymentStatus,
+} from '../../../api/_lib/parent-billing-resolver';
 import { auth, db } from '../../lib/firebase';
 import { cachedRead } from '../../lib/firestoreReadCache';
 import { collection, getDocs, getDoc, doc, query, where, limit } from 'firebase/firestore';
@@ -121,6 +129,28 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
   const [expandedChildIds, setExpandedChildIds] = useState<string[]>([]);
   const [parentFeeFilter, setParentFeeFilter] = useState<'all' | 'due' | 'paid'>('all');
   const [showParentCheckoutModal, setShowParentCheckoutModal] = useState(false);
+  const [queryModalTarget, setQueryModalTarget] = useState<ParentPaymentQueryTarget | null>(null);
+  const [parentQueries, setParentQueries] = useState<any[]>([]);
+  const [loadingQueries, setLoadingQueries] = useState(false);
+
+  const loadParentQueries = useCallback(async () => {
+    if (role !== 'parent') return;
+    setLoadingQueries(true);
+    try {
+      const res = await billingPost<any>('billing-queries', { action: 'list_queries', limit: 50 });
+      setParentQueries(Array.isArray(res?.queries) ? res.queries : []);
+    } catch {
+      // Non-fatal
+    } finally {
+      setLoadingQueries(false);
+    }
+  }, [role]);
+
+  useEffect(() => {
+    if (role === 'parent') {
+      void loadParentQueries();
+    }
+  }, [role, loadParentQueries]);
 
   const [searchParams] = useSearchParams();
   const focusEnrollmentId = searchParams.get('enrollmentId') || '';
@@ -1063,12 +1093,12 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       const tutorId = String(child.tutorId || child.staffId || child.assignedTutorId || child.assignedStaffId || 'unassigned');
       const tutorName = String(child.tutorName || child.assignedTutorName || child.mentorName || 'Unassigned Tutor');
 
+      // Never include pathway selection arrays (`selectedProgramIds` / `assignedProgramIds`) as active billable IDs
       const activeIds = new Set<string>(
         [
           child.currentProgramId,
           child.programId,
           child.approvedProgramId,
-          ...(Array.isArray(child.selectedProgramIds) ? child.selectedProgramIds : []),
         ]
           .map((v: any) => String(v || '').trim())
           .filter(Boolean)
@@ -1153,7 +1183,6 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
             amount: effectiveProgAmt,
             contractAmount: Math.max(0, progContractAmt),
             amountPaid: Math.max(0, epPaid),
-            catalogFee,
             status: itemStatus,
             cycle: ep.cycle || child.cycle || 'monthly',
             paidThrough: ep.paidThrough || ep.nextDueDate || childValidUntil,
@@ -1216,7 +1245,6 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
           amount: effectiveAmt,
           contractAmount: effectiveContractFee,
           amountPaid: childAmountPaid,
-          catalogFee,
           status: itemStatus,
           cycle: child.cycle || 'monthly',
           paidThrough: childValidUntil,
@@ -3071,23 +3099,47 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                               </div>
 
                               {/* LEVEL 3: Programs under this Tutor */}
-                              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                                 {tutorFilteredPrograms.map(prog => {
                                   const isSelected = selectedFeeItemIds.includes(prog.id);
                                   const isPaid = prog.status === 'PAID';
+                                  const agreedFee = Number(prog.contractAmount ?? prog.amount ?? 0);
+                                  const paidAmt = Number(prog.amountPaid || 0);
+                                  const dueDateIso = prog.nextDueDate || prog.paidThrough || null;
+                                  const dueDateDisplay = dueDateIso
+                                    ? dateLabel(dueDateIso)
+                                    : 'Schedule not configured';
+                                  const displayStatus = resolveParentDisplayPaymentStatus({
+                                    billingSource: 'PARENT_FUNDED',
+                                    isPaid,
+                                    remainingBalance: Number(prog.amount || 0),
+                                    amountPaid: paidAmt,
+                                    rawStatus: prog.status,
+                                    nextDueDate: dueDateIso,
+                                  });
+                                  const statusBadgeText =
+                                    displayStatus === 'PAID'
+                                      ? 'Paid'
+                                      : displayStatus === 'PARTIALLY_PAID'
+                                        ? 'Partially Paid'
+                                        : displayStatus === 'OVERDUE'
+                                          ? 'Overdue'
+                                          : displayStatus === 'UPCOMING'
+                                            ? 'Upcoming'
+                                            : 'Due Now';
 
                                   return (
                                     <div
                                       key={prog.id}
                                       onClick={() => toggleProgram(prog.id)}
-                                      className={`p-3.5 rounded-xl border transition-all cursor-pointer flex flex-col justify-between ${
+                                      className={`p-3.5 rounded-xl border transition-all cursor-pointer flex flex-col justify-between gap-3 ${
                                         isSelected
                                           ? 'border-[#B91C1C] bg-red-50/40 dark:bg-[#B91C1C]/10 shadow-xs'
                                           : 'border-slate-200/80 dark:border-zinc-800 bg-white dark:bg-[#111114] hover:border-slate-300 dark:hover:border-zinc-700'
                                       }`}
                                     >
-                                      <div>
-                                        <div className="flex items-start justify-between gap-2 mb-2">
+                                      <div className="space-y-2">
+                                        <div className="flex items-start justify-between gap-2">
                                           <div className="flex items-center gap-2 min-w-0">
                                             <span className="text-[#B91C1C] shrink-0">
                                               {isSelected ? <CheckSquare size={16} /> : <Square size={16} className="text-slate-400 dark:text-zinc-500" />}
@@ -3096,27 +3148,81 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                                               {prog.programName}
                                             </h5>
                                           </div>
-                                          {isPaid ? (
-                                            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 shrink-0">
-                                              Settled
-                                            </span>
-                                          ) : (
-                                            <span className="text-[10px] font-bold uppercase tracking-wider text-[#B91C1C] dark:text-red-400 shrink-0">
-                                              {prog.status === 'PARTIALLY_PAID' ? 'Partial Due' : 'Due'}
-                                            </span>
-                                          )}
+                                          <span
+                                            className={`text-[10px] font-bold uppercase tracking-wider shrink-0 ${
+                                              isPaid
+                                                ? 'text-emerald-700 dark:text-emerald-400'
+                                                : displayStatus === 'OVERDUE' || displayStatus === 'DUE_NOW'
+                                                  ? 'text-[#B91C1C] dark:text-red-400'
+                                                  : 'text-amber-700 dark:text-amber-400'
+                                            }`}
+                                          >
+                                            {statusBadgeText}
+                                          </span>
                                         </div>
 
-                                        <p className="text-[11px] text-slate-500 dark:text-zinc-400 line-clamp-1">
-                                          {prog.cycle || 'Monthly'} cycle · Mentor support included
-                                        </p>
+                                        <div className="text-[11px] text-slate-500 dark:text-zinc-400 space-y-1">
+                                          <div className="flex items-center justify-between gap-2">
+                                            <span>Billing Cycle</span>
+                                            <span className="font-medium capitalize text-slate-700 dark:text-zinc-300">
+                                              {prog.cycle || 'monthly'}
+                                            </span>
+                                          </div>
+                                          <div className="flex items-center justify-between gap-2">
+                                            <span>Next Due Date</span>
+                                            <span className="font-mono text-[11px] tabular-nums text-slate-700 dark:text-zinc-300">
+                                              {dueDateDisplay}
+                                            </span>
+                                          </div>
+                                          {agreedFee > 0 && (paidAmt > 0 || agreedFee !== Number(prog.amount || 0)) && (
+                                            <div className="flex items-center justify-between gap-2">
+                                              <span>Agreed Fee</span>
+                                              <span className="font-mono tabular-nums text-slate-700 dark:text-zinc-300">
+                                                {formatNaira(agreedFee)}
+                                              </span>
+                                            </div>
+                                          )}
+                                          {paidAmt > 0 && (
+                                            <div className="flex items-center justify-between gap-2">
+                                              <span>Amount Paid</span>
+                                              <span className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                                                {formatNaira(paidAmt)}
+                                              </span>
+                                            </div>
+                                          )}
+                                        </div>
                                       </div>
 
-                                      <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-zinc-800 flex items-center justify-between text-xs">
-                                        <span className="text-slate-400 dark:text-zinc-500 text-[10px] uppercase font-bold">Payable</span>
-                                        <strong className="font-mono font-black text-[#B91C1C] dark:text-red-400 tabular-nums">
-                                          {formatNaira(prog.amount)}
-                                        </strong>
+                                      <div className="pt-2.5 border-t border-slate-100 dark:border-zinc-800 space-y-2">
+                                        <div className="flex items-center justify-between text-xs">
+                                          <span className="text-slate-400 dark:text-zinc-500 text-[10px] uppercase font-bold">
+                                            {isPaid ? 'Balance Due' : 'Outstanding'}
+                                          </span>
+                                          <strong className="font-mono font-black text-[#B91C1C] dark:text-red-400 tabular-nums">
+                                            {formatNaira(prog.amount)}
+                                          </strong>
+                                        </div>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setQueryModalTarget({
+                                              childId: child.childId,
+                                              studentName: child.childName,
+                                              programId: String(prog.programId || prog.id),
+                                              programmeEnrollmentId: prog.programmeEnrollmentId || null,
+                                              programName: prog.programName,
+                                              agreedAmount: agreedFee,
+                                              amountPaid: paidAmt,
+                                              remainingBalance: Number(prog.amount || 0),
+                                              nextDueDate: dueDateIso,
+                                            });
+                                          }}
+                                          className="w-full py-1.5 px-2.5 rounded-lg border border-slate-200 dark:border-zinc-700 hover:border-[#14284B] dark:hover:border-zinc-500 text-[11px] font-semibold text-slate-600 dark:text-zinc-300 hover:text-[#14284B] dark:hover:text-white inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                                        >
+                                          <HelpCircle size={12} />
+                                          <span>Query This Amount</span>
+                                        </button>
                                       </div>
                                     </div>
                                   );
@@ -3185,6 +3291,90 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
               </div>
             </div>
           )}
+
+          {/* My Payment Queries Tracker */}
+          <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 sm:p-6 shadow-2xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-zinc-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <MessageSquare size={17} className="text-[#14284B] dark:text-white shrink-0" />
+                <div>
+                  <h3 className="text-sm font-bold text-[#14284B] dark:text-white">
+                    My Payment Queries ({parentQueries.length})
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                    Track fee questions submitted to Jaystarbliss Studios billing administration.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadParentQueries()}
+                disabled={loadingQueries}
+                className="self-start sm:self-center px-3 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 text-xs font-semibold text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw size={12} className={loadingQueries ? 'animate-spin' : ''} />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            {parentQueries.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-zinc-400 py-2">
+                You have not submitted any payment queries. If a displayed amount looks incorrect, click <strong>Query This Amount</strong> on that programme above.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-zinc-800">
+                {parentQueries.map((q: any) => {
+                  const status = String(q.status || 'OPEN').toUpperCase();
+                  const statusClasses =
+                    status === 'RESOLVED'
+                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                      : status === 'REJECTED'
+                        ? 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-400'
+                        : status === 'AWAITING_PARENT'
+                          ? 'bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                          : 'bg-red-50 text-[#B91C1C] dark:bg-red-950/40 dark:text-red-300';
+                  return (
+                    <div key={q.id || q.queryRef} className="py-3.5 space-y-2 text-xs">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-bold text-[#14284B] dark:text-white">
+                            {q.queryRef}
+                          </span>
+                          <span className="text-slate-300 dark:text-zinc-700">·</span>
+                          <span className="font-semibold text-slate-800 dark:text-zinc-200">
+                            {q.studentName} — {q.programName}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${statusClasses}`}>
+                            {status.replace(/_/g, ' ')}
+                          </span>
+                        </div>
+                        <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-zinc-400">
+                          {q.createdAt ? dateLabel(q.createdAt) : ''}
+                        </span>
+                      </div>
+                      <p className="text-slate-600 dark:text-zinc-400">
+                        <strong className="text-slate-700 dark:text-zinc-300">{q.reasonLabel || q.reason}:</strong>{' '}
+                        {q.description}
+                      </p>
+                      {q.adminResponse && (
+                        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 p-3 space-y-1">
+                          <p className="text-[11px] font-bold text-[#14284B] dark:text-white">
+                            Billing Team Response
+                          </p>
+                          <p className="text-slate-700 dark:text-zinc-300">{q.adminResponse}</p>
+                          {q.resolutionOutcome && (
+                            <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                              Outcome: {q.resolutionOutcome}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
           {/* Pending Enrollment Requests for Parents */}
           {data.enrollments && data.enrollments.length > 0 && (
@@ -4183,6 +4373,17 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
           </PaystackPaymentReviewModal>
         );
       })()}
+      {role === 'parent' && (
+        <ParentPaymentQueryModal
+          open={Boolean(queryModalTarget)}
+          target={queryModalTarget}
+          onClose={() => setQueryModalTarget(null)}
+          onSubmitted={() => {
+            toast.success('Payment query submitted to billing administration.');
+            void loadParentQueries();
+          }}
+        />
+      )}
     </section>
   );
 };

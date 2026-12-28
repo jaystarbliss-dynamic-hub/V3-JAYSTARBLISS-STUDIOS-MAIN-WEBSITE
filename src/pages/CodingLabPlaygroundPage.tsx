@@ -1495,13 +1495,20 @@ const CodingLabPlaygroundPage: React.FC = () => {
       : []),
   ];
 
-  const cardSurface = isDark
+  const isHomeView = viewMode === 'home';
+  const effectiveDark = isHomeView ? false : isDark;
+  const homeFirstName =
+    userProfile?.firstName?.trim() ||
+    (userProfile?.name ? userProfile.name.trim().split(/\s+/)[0] : '') ||
+    'Explorer';
+
+  const cardSurface = effectiveDark
     ? 'bg-slate-900 border-slate-800 text-slate-100'
     : 'bg-white border-slate-200 text-slate-900';
-  const subtleText = isDark ? 'text-slate-400' : 'text-slate-500';
-  const bodyText = isDark ? 'text-slate-300' : 'text-slate-600';
-  const headingText = isDark ? 'text-slate-50' : 'text-slate-900';
-  const accentText = isDark ? 'text-red-400' : 'text-[#B91C1C]';
+  const subtleText = effectiveDark ? 'text-slate-400' : 'text-slate-500';
+  const bodyText = effectiveDark ? 'text-slate-300' : 'text-slate-600';
+  const headingText = effectiveDark ? 'text-slate-50' : 'text-slate-900';
+  const accentText = effectiveDark ? 'text-red-400' : 'text-[#B91C1C]';
 
   return (
     <div
@@ -1509,10 +1516,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
         viewMode === 'map' ? 'pb-0' : 'pb-12'
       } transition-colors duration-200 ${
         viewMode === 'map'
-          ? isDark
+          ? effectiveDark
             ? 'bg-[#174B38] text-slate-100'
             : 'bg-[#2C934F] text-slate-900'
-          : isDark
+          : effectiveDark
             ? 'bg-[#090D24] text-slate-100'
             : 'bg-[#E5F6FF] text-slate-900'
       }`}
@@ -1527,13 +1534,13 @@ const CodingLabPlaygroundPage: React.FC = () => {
             src={codingLabSkyKingdomBg}
             alt=""
             className={`w-full h-full object-cover object-center transition-opacity duration-300 ${
-              isDark ? 'opacity-45 brightness-75 saturate-90' : 'opacity-100'
+              effectiveDark ? 'opacity-45 brightness-75 saturate-90' : 'opacity-100'
             }`}
           />
           <div
             className="absolute inset-0"
             style={{
-              background: isDark
+              background: effectiveDark
                 ? 'linear-gradient(180deg, rgba(8, 14, 42, 0.72) 0%, rgba(12, 24, 62, 0.62) 48%, rgba(8, 16, 44, 0.78) 100%)'
                 : 'linear-gradient(180deg, rgba(56, 130, 246, 0.16) 0%, rgba(191, 226, 255, 0.12) 45%, rgba(255, 255, 255, 0.24) 100%)',
             }}
@@ -1549,7 +1556,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
       {/* Minimalist Full-Width Sticky Navigation Bar (Back/Home pinned at true top-left corner, no duplicate title) */}
       <header
         className={`sticky top-0 z-40 border-b px-2.5 sm:px-4 h-[60px] flex items-center transition-colors ${
-          isDark
+          effectiveDark
             ? 'bg-slate-950/92 border-slate-800/80 text-slate-100'
             : 'bg-white/92 border-slate-200/80 text-slate-900'
         } backdrop-blur-md`}
@@ -1564,10 +1571,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
               aria-label={viewMode !== 'home' ? 'Back to Coding Lab' : exitBackTitle}
               className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap shrink-0 border ${
                 viewMode !== 'home'
-                  ? isDark
+                  ? effectiveDark
                     ? 'bg-slate-900/90 border-slate-700/80 text-sky-200 hover:bg-slate-800 hover:text-white'
                     : 'bg-sky-50/90 border-sky-200 text-[#1D4ED8] hover:bg-sky-100'
-                  : isDark
+                  : effectiveDark
                     ? 'border-transparent text-slate-300 hover:bg-slate-800/80 hover:text-white'
                     : 'border-transparent text-slate-600 hover:bg-slate-100 hover:text-slate-900'
               }`}
@@ -1587,33 +1594,35 @@ const CodingLabPlaygroundPage: React.FC = () => {
           <CodingLabNavCarousel3D
             items={headerNavItems}
             activeId={viewMode}
-            isDark={isDark}
+            isDark={effectiveDark}
           />
 
-          {/* Top-Right Corner: Cleanly Grouped Utility Icons (Theme · Settings · Account) */}
+          {/* Top-Right Corner: Cleanly Grouped Utility Icons (Theme inside lab · Settings · Account) */}
           <div className="flex items-center justify-end gap-2 shrink-0">
 
-            {/* Unified Utility Cluster: Theme · Settings · Account */}
+            {/* Unified Utility Cluster */}
             <div
               className={`flex items-center gap-0.5 p-0.5 rounded-full border ${
-                isDark
+                effectiveDark
                   ? 'bg-slate-900/90 border-slate-800'
                   : 'bg-slate-100/90 border-slate-200/90'
               }`}
             >
-              <button
-                type="button"
-                onClick={() => setTheme(isDark ? 'light' : 'dark')}
-                aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
-                title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-                className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                  isDark
-                    ? 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                    : 'text-slate-600 hover:bg-white hover:text-slate-900'
-                }`}
-              >
-                {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-              </button>
+              {!isHomeView && (
+                <button
+                  type="button"
+                  onClick={() => setTheme(isDark ? 'light' : 'dark')}
+                  aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+                  title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                  className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                    effectiveDark
+                      ? 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                      : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                  }`}
+                >
+                  {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                </button>
+              )}
 
               {/* Settings Popover Trigger */}
               <div ref={hubSettingsRef} className="relative z-50">
@@ -1628,10 +1637,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
                   title="Settings & Companion"
                   className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
                     hubSettingsOpen
-                      ? isDark
+                      ? effectiveDark
                         ? 'bg-slate-700 text-white'
                         : 'bg-slate-900 text-white'
-                      : isDark
+                      : effectiveDark
                         ? 'text-slate-300 hover:bg-slate-800 hover:text-white'
                         : 'text-slate-600 hover:bg-white hover:text-slate-900'
                   }`}
@@ -1642,48 +1651,50 @@ const CodingLabPlaygroundPage: React.FC = () => {
                 {hubSettingsOpen && (
                   <div
                     className={`absolute right-0 mt-2.5 w-72 max-w-[calc(100vw-1rem)] rounded-2xl border shadow-2xl p-4 z-50 space-y-3.5 ${
-                      isDark
+                      effectiveDark
                         ? 'bg-slate-900 border-slate-800 text-slate-100'
                         : 'bg-white border-slate-200 text-slate-900'
                     }`}
                   >
-                    <div className="space-y-1.5">
-                      <div className={`text-[11px] font-bold uppercase tracking-wider ${subtleText}`}>
-                        Theme Mode
-                      </div>
-                      <div
-                        className={`grid grid-cols-2 gap-1 p-1 rounded-full ${
-                          isDark ? 'bg-slate-950' : 'bg-slate-100'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setTheme('light')}
-                          className={`flex items-center justify-center gap-1.5 py-1.5 rounded-full text-xs font-bold transition-colors cursor-pointer ${
-                            !isDark
-                              ? 'bg-white text-slate-900 shadow-2xs'
-                              : 'text-slate-400 hover:text-white'
+                    {!isHomeView && (
+                      <div className="space-y-1.5">
+                        <div className={`text-[11px] font-bold uppercase tracking-wider ${subtleText}`}>
+                          Theme Mode
+                        </div>
+                        <div
+                          className={`grid grid-cols-2 gap-1 p-1 rounded-full ${
+                            effectiveDark ? 'bg-slate-950' : 'bg-slate-100'
                           }`}
                         >
-                          <Sun className="w-3.5 h-3.5" />
-                          <span>Light</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setTheme('dark')}
-                          className={`flex items-center justify-center gap-1.5 py-1.5 rounded-full text-xs font-bold transition-colors cursor-pointer ${
-                            isDark
-                              ? 'bg-slate-800 text-white shadow-2xs'
-                              : 'text-slate-600 hover:text-slate-900'
-                          }`}
-                        >
-                          <Moon className="w-3.5 h-3.5" />
-                          <span>Dark</span>
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => setTheme('light')}
+                            className={`flex items-center justify-center gap-1.5 py-1.5 rounded-full text-xs font-bold transition-colors cursor-pointer ${
+                              !isDark
+                                ? 'bg-white text-slate-900 shadow-2xs'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            <Sun className="w-3.5 h-3.5" />
+                            <span>Light</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setTheme('dark')}
+                            className={`flex items-center justify-center gap-1.5 py-1.5 rounded-full text-xs font-bold transition-colors cursor-pointer ${
+                              isDark
+                                ? 'bg-slate-800 text-white shadow-2xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            <Moon className="w-3.5 h-3.5" />
+                            <span>Dark</span>
+                          </button>
+                        </div>
                       </div>
-                    </div>
+                    )}
 
-                    <div className={`pt-3 border-t space-y-2 ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
+                    <div className={`${!isHomeView ? 'pt-3 border-t ' : ''}space-y-2 ${effectiveDark ? 'border-slate-800' : 'border-slate-100'}`}>
                       <div className={`text-[11px] font-bold uppercase tracking-wider ${subtleText}`}>
                         Coding Companion
                       </div>
@@ -1706,7 +1717,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                             setShowCharacterModal(true);
                           }}
                           className={`shrink-0 px-3 py-1.5 rounded-full text-[11px] font-bold transition-colors cursor-pointer ${
-                            isDark
+                            effectiveDark
                               ? 'bg-slate-800 hover:bg-slate-700 text-white'
                               : 'bg-slate-900 hover:bg-slate-800 text-white'
                           }`}
@@ -1716,7 +1727,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className={`pt-2.5 border-t space-y-1 ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
+                    <div className={`pt-2.5 border-t space-y-1 ${effectiveDark ? 'border-slate-800' : 'border-slate-100'}`}>
                       <button
                         type="button"
                         onClick={() => {
@@ -1724,7 +1735,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                           setShowUpdateModal(true);
                         }}
                         className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                          isDark
+                          effectiveDark
                             ? 'hover:bg-slate-800 text-sky-300'
                             : 'hover:bg-slate-100 text-sky-700'
                         }`}
@@ -1744,7 +1755,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                             navigate(studioPath);
                           }}
                           className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                            isDark
+                            effectiveDark
                               ? 'hover:bg-slate-800 text-slate-200'
                               : 'hover:bg-slate-100 text-slate-800'
                           }`}
@@ -1775,7 +1786,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                   className={`w-7 h-7 rounded-full text-[11px] font-extrabold flex items-center justify-center transition-colors cursor-pointer ${
                     hubOwnerOpen
                       ? 'bg-[#B91C1C] text-white'
-                      : isDark
+                      : effectiveDark
                         ? 'bg-slate-800 hover:bg-slate-700 text-slate-100'
                         : 'bg-white hover:bg-slate-200 text-slate-800 shadow-2xs'
                   }`}
@@ -1786,7 +1797,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                 {hubOwnerOpen && (
                   <div
                     className={`absolute right-0 mt-2.5 w-64 max-w-[calc(100vw-1rem)] rounded-2xl border shadow-2xl p-4 z-50 space-y-3.5 ${
-                      isDark
+                      effectiveDark
                         ? 'bg-slate-900 border-slate-800 text-slate-100'
                         : 'bg-white border-slate-200 text-slate-900'
                     }`}
@@ -1805,7 +1816,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
 
                     <div
                       className={`grid grid-cols-3 gap-2 py-2.5 text-center border-y ${
-                        isDark ? 'border-slate-800' : 'border-slate-100'
+                        effectiveDark ? 'border-slate-800' : 'border-slate-100'
                       }`}
                     >
                       <div>
@@ -1835,7 +1846,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                       }}
                       title="Switch Coding Companion"
                       className={`w-full flex items-center gap-2.5 px-1.5 py-1.5 rounded-xl text-left transition-colors cursor-pointer ${
-                        isDark ? 'hover:bg-slate-800/80' : 'hover:bg-slate-100/80'
+                        effectiveDark ? 'hover:bg-slate-800/80' : 'hover:bg-slate-100/80'
                       }`}
                     >
                       <CompanionAvatarBadge heroId={selectedHero} size="sm" />
@@ -1844,7 +1855,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                       </span>
                     </button>
 
-                    <div className={`pt-2 border-t space-y-1.5 ${isDark ? 'border-slate-800' : 'border-slate-100'}`}>
+                    <div className={`pt-2 border-t space-y-1.5 ${effectiveDark ? 'border-slate-800' : 'border-slate-100'}`}>
                       {accountOwnerInfo.onStudio && (
                         <button
                           type="button"
@@ -1853,7 +1864,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                             accountOwnerInfo.onStudio?.();
                           }}
                           className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                            isDark
+                            effectiveDark
                               ? 'hover:bg-slate-800 text-slate-200'
                               : 'hover:bg-slate-100 text-slate-800'
                           }`}
@@ -1871,7 +1882,11 @@ const CodingLabPlaygroundPage: React.FC = () => {
                           setHubOwnerOpen(false);
                           accountOwnerInfo.onPortal();
                         }}
-                        className="w-full flex items-center justify-between px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-bold transition-colors cursor-pointer"
+                        className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-white text-xs font-bold transition-colors cursor-pointer ${
+                          effectiveDark
+                            ? 'bg-slate-800 hover:bg-slate-700'
+                            : 'bg-slate-900 hover:bg-slate-800'
+                        }`}
                       >
                         <span>{accountOwnerInfo.portalLabel}</span>
                         <ExternalLink className="w-3.5 h-3.5 opacity-80" />
@@ -1989,29 +2004,17 @@ const CodingLabPlaygroundPage: React.FC = () => {
       {/* =================================================================== */}
       {viewMode === 'home' && (
         <main className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-7 sm:pt-9 space-y-6">
-          {/* Centered Main Header (Aligned cleanly to the center of the screen across mobile, tablet & PC) */}
+          {/* Centered Main Header: Clean personal greeting only */}
           <section className="flex flex-col items-center text-center gap-3">
-            <div className="space-y-1 max-w-2xl">
+            <div className="max-w-2xl">
               <h1
-                className="text-3xl sm:text-4xl lg:text-[42px] font-black tracking-tight text-white"
+                className="text-3xl sm:text-4xl lg:text-[44px] font-black tracking-tight text-white"
                 style={{
                   textShadow: '0 3px 14px rgba(15, 34, 88, 0.48), 0 1px 2px rgba(15, 34, 88, 0.58)',
                 }}
               >
-                Coding Lab
+                Welcome {homeFirstName}
               </h1>
-              <p
-                className="text-xs sm:text-sm font-semibold text-white/95"
-                style={{
-                  textShadow: '0 1px 6px rgba(15, 34, 88, 0.52)',
-                }}
-              >
-                {isGuestTrial
-                  ? `Welcome, Explorer · Try ${GUEST_TRIAL_LEVEL_LIMIT} free 3D levels (${Math.min(completedSet.size, GUEST_TRIAL_LEVEL_LIMIT)}/${GUEST_TRIAL_LEVEL_LIMIT} cleared)`
-                  : isStaffOrAdmin
-                    ? `Welcome back, ${userProfile?.firstName || 'Tutor'} · ${capacitySummary.publishedPlayableCount.toLocaleString()} playable 3D levels across 10 worlds`
-                    : `Welcome back, ${userProfile?.firstName || 'Explorer'} · Open the Level Map to pick up right where you stopped`}
-              </p>
             </div>
 
             {isStaffOrAdmin && (
@@ -2019,7 +2022,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setViewMode('students')}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/90 hover:bg-white text-[#102552] text-xs font-extrabold shadow-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/92 hover:bg-white text-[#102552] text-xs font-extrabold shadow-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <TrendingUp className="w-3.5 h-3.5 text-[#2563EB]" />
                   <span>Student Progress</span>
@@ -2038,7 +2041,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
             )}
           </section>
 
-          {/* Focused 2-Column Hero Split: Soft White Map Spotlight Card | Choose Your Coding Companion */}
+          {/* Focused 2-Column Hero Split (Always Light Mode on Home) */}
           <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-7 items-stretch">
             {/* LEFT: Soft Rounded Map Spotlight Card (Always opens Level Map + compact progress stats) */}
             <div className="lg:col-span-6 flex">
@@ -2059,14 +2062,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
                   }
                 }}
                 aria-label={`Open Level Map at World ${nextRecommendedLevel?.worldNumber || 1}, Level ${nextRecommendedLevel?.levelNumber || 1}`}
-                className={`group w-full flex flex-col justify-between rounded-[28px] p-3.5 sm:p-4 border transition-all duration-200 cursor-pointer hover:-translate-y-0.5 ${
-                  isDark
-                    ? 'bg-[#0F1E46]/90 border-sky-300/25 shadow-[0_24px_54px_-16px_rgba(3,10,32,0.75)]'
-                    : 'bg-white/94 border-white/90 shadow-[0_22px_50px_-14px_rgba(15,39,102,0.28)]'
-                } backdrop-blur-md`}
+                className="group w-full flex flex-col justify-between rounded-[28px] p-3.5 sm:p-4 border transition-all duration-200 cursor-pointer hover:-translate-y-0.5 bg-white/95 border-white/90 shadow-[0_22px_50px_-14px_rgba(15,39,102,0.28)] backdrop-blur-md"
               >
                 {/* Scenic Garden Maze / World Preview Frame */}
-                <div className="relative overflow-hidden rounded-[22px] aspect-16/10 bg-sky-100/70 dark:bg-slate-900">
+                <div className="relative overflow-hidden rounded-[22px] aspect-16/10 bg-sky-100/75">
                   <img
                     src={
                       (nextRecommendedLevel?.worldNumber || 1) === 1
@@ -2102,7 +2101,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                             <path d="M12 7 C14 7, 16 9, 15 12 C14 14, 12 14, 12 11 Z" fill="#84CC16" />
                           </svg>
                         </span>
-                        <span className={isDark ? 'text-sky-200' : 'text-[#284078]'}>
+                        <span className="text-[#284078]">
                           World {nextRecommendedLevel?.worldNumber || 1} · Level{' '}
                           {nextRecommendedLevel?.levelNumber || 1}
                           {nextRecommendedLevel && DIFFICULTY_TIER_META[nextRecommendedLevel.difficulty]
@@ -2110,14 +2109,10 @@ const CodingLabPlaygroundPage: React.FC = () => {
                             : ''}
                         </span>
                       </div>
-                      <h2
-                        className={`text-xl sm:text-2xl font-black tracking-tight truncate ${
-                          isDark ? 'text-white' : 'text-[#112450]'
-                        }`}
-                      >
+                      <h2 className="text-xl sm:text-2xl font-black tracking-tight truncate text-[#112450]">
                         {nextRecommendedLevel?.title || featuredArena.title}
                       </h2>
-                      <p className={`text-xs font-medium line-clamp-1 ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                      <p className="text-xs font-medium line-clamp-1 text-slate-600">
                         Open the Level Map to pick up right where you stopped
                       </p>
                     </div>
@@ -2131,50 +2126,28 @@ const CodingLabPlaygroundPage: React.FC = () => {
                   </div>
 
                   {/* Compact Integrated Progress Footer Strip (XP · Levels · Stars · Worlds) */}
-                  <div
-                    className={`rounded-2xl px-3.5 py-2.5 space-y-2 ${
-                      isDark
-                        ? 'bg-[#172B60]/90 border border-sky-300/15'
-                        : 'bg-[#EEF3FF] border border-[#DCE6FF]'
-                    }`}
-                  >
+                  <div className="rounded-2xl px-3.5 py-2.5 space-y-2 bg-[#EEF3FF] border border-[#DCE6FF]">
                     <div className="flex flex-wrap items-center gap-3">
                       <div className="inline-flex items-center gap-1.5 shrink-0">
                         <Star className="w-4 h-4 fill-amber-400 text-amber-500" />
-                        <span
-                          className={`text-xs sm:text-sm font-extrabold tabular-nums ${
-                            isDark ? 'text-white' : 'text-[#1B2F63]'
-                          }`}
-                        >
+                        <span className="text-xs sm:text-sm font-extrabold tabular-nums text-[#1B2F63]">
                           {hubData?.progress?.totalXp || 0} XP
                         </span>
                       </div>
 
-                      <div
-                        className={`h-2.5 flex-1 min-w-[80px] rounded-full overflow-hidden ${
-                          isDark ? 'bg-slate-800/90' : 'bg-[#D7E2FF]'
-                        }`}
-                      >
+                      <div className="h-2.5 flex-1 min-w-[80px] rounded-full overflow-hidden bg-[#D7E2FF]">
                         <div
                           className="h-full rounded-full bg-gradient-to-r from-[#6366F1] via-[#4F46E5] to-[#38BDF8] transition-all duration-300"
                           style={{ width: `${Math.max(6, featuredArenaPercent)}%` }}
                         />
                       </div>
 
-                      <span
-                        className={`text-xs font-bold tabular-nums whitespace-nowrap ${
-                          isDark ? 'text-sky-200' : 'text-[#314A82]'
-                        }`}
-                      >
+                      <span className="text-xs font-bold tabular-nums whitespace-nowrap text-[#314A82]">
                         {hubData?.progress?.completedCount || 0}/{allLevels.length} Cleared
                       </span>
                     </div>
 
-                    <div
-                      className={`flex items-center justify-between gap-2 text-[11px] font-bold tabular-nums pt-0.5 ${
-                        isDark ? 'text-sky-200/85' : 'text-[#3B5591]'
-                      }`}
-                    >
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-bold tabular-nums pt-0.5 text-[#3B5591]">
                       <span>{totalStarsEarned} Stars Earned</span>
                       <span>
                         {unlockedWorldSet.size}/{CODING_LAB_WORLDS.length} Worlds Open
@@ -2185,7 +2158,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
               </div>
             </div>
 
-            {/* RIGHT: Open, Unboxed Choose Your Coding Companion (Zero card/box border — untouched 3D CharacterCarousel3D!) */}
+            {/* RIGHT: Open, Unboxed Choose Your Coding Companion (Light-mode bright framing) */}
             <div className="lg:col-span-6 flex flex-col justify-between space-y-2 py-1">
               <h2
                 className="text-center lg:text-left text-base sm:text-lg font-black tracking-tight text-white px-2"
@@ -2200,7 +2173,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                 <CharacterCarousel3D
                   selectedHero={selectedHero}
                   onSelectHero={handleSelectHero}
-                  isDark={true}
+                  isDark={false}
                   variant="hub"
                   frameless={true}
                 />
@@ -2273,7 +2246,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                 <li
                   key={item.name}
                   className={`flex items-center justify-between rounded-lg border px-3.5 py-2.5 ${
-                    isDark
+                    effectiveDark
                       ? 'bg-slate-800/80 border-slate-700'
                       : 'bg-slate-50 border-slate-200'
                   }`}
@@ -2304,7 +2277,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4">
           <div className={`max-w-md w-full rounded-xl border shadow-2xl p-6 sm:p-8 text-center space-y-5 ${cardSurface}`}>
             <div className={`w-14 h-14 rounded-xl border flex items-center justify-center mx-auto ${
-              isDark ? 'bg-slate-800 border-slate-700 text-red-400' : 'bg-slate-50 border-slate-200 text-[#B91C1C]'
+              effectiveDark ? 'bg-slate-800 border-slate-700 text-red-400' : 'bg-slate-50 border-slate-200 text-[#B91C1C]'
             }`}>
               <Trophy className="w-7 h-7" />
             </div>
@@ -2324,7 +2297,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
                 type="button"
                 onClick={() => setShowGuestGateModal(false)}
                 className={`w-full sm:w-auto px-5 py-2.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
-                  isDark
+                  effectiveDark
                     ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
                     : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
                 }`}
@@ -2348,7 +2321,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
         onClose={() => setShowCharacterModal(false)}
         selectedHero={selectedHero}
         onSelectHero={handleSelectHero}
-        isDark={isDark}
+        isDark={effectiveDark}
       />
 
       {/* Coding Lab 3.0 One-Time Release Update Modal */}
@@ -2357,7 +2330,7 @@ const CodingLabPlaygroundPage: React.FC = () => {
           open={showUpdateModal}
           manifest={ACTIVE_CURRICULUM_RELEASE_MANIFEST}
           progress={hubData.progress}
-          isDark={isDark}
+          isDark={effectiveDark}
           onAction={(action, suggestedId) => void handleReleaseModalAction(action, suggestedId)}
         />
       )}

@@ -1,6 +1,11 @@
 import React, { useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { ShieldCheck, FileSearch, Loader2, RefreshCw, CheckCircle2, AlertCircle } from 'lucide-react';
 import SEO from '../../components/ui/SEO';
+import {
+  LearningOperationsWorkspaceNav,
+  AssessmentsSubWorkspaceNav,
+} from '../../components/admin/ui/AdminWorkspacePrimitives';
 import { ReferenceLookupPanel } from '../../components/academic-reporting/ReferenceLookupPanel';
 import {
   type ReportAuthorityContext,
@@ -9,6 +14,7 @@ import {
 } from '../../lib/academic-reporting';
 
 export const ReferenceVerificationCenter: React.FC = () => {
+  const location = useLocation();
   const [authority, setAuthority] = useState<ReportAuthorityContext | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
@@ -56,6 +62,12 @@ export const ReferenceVerificationCenter: React.FC = () => {
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
+      {location.pathname.startsWith('/admin') && (
+        <div className="space-y-2.5">
+          <LearningOperationsWorkspaceNav />
+          <AssessmentsSubWorkspaceNav />
+        </div>
+      )}
       <SEO
         title="Reference Lookup & Document Verification | Jaystarbliss Studios"
         description="Search and verify official JDI reference numbers across academic performance reports, assessment attempt scripts, assessments, progress reports, and institutional documents."

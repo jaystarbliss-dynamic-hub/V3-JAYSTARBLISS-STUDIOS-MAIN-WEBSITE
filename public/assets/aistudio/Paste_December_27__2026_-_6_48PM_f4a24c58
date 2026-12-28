@@ -1,0 +1,2298 @@
+# MASTER IMPLEMENTATION PROMPT
+# JAYSTARBLISS DYNAMIC HUB — COMPLETE ADMIN PORTAL REORGANISATION, WORKSPACE INTEGRATION & UI/UX REDESIGN
+
+## PROJECT OBJECTIVE
+
+We are undertaking a comprehensive reorganisation and refinement of the entire Admin Portal of Jaystarbliss Dynamic Hub.
+
+The objective is not simply to redesign individual pages. We want to transform the Admin Portal into a coherent, professional, minimalist and well-integrated management system.
+
+At present, several administrative functions are spread across different navigation destinations, pages, drawers, modals and overlapping management interfaces. Administrators sometimes have to search through multiple sections to find related information or complete a single operational task.
+
+This is especially noticeable in:
+
+- Manage Students.
+- Faculty & Tutors.
+- Schools & Institutions.
+- Inquiries, Applications & Approvals.
+- Programmes & Curriculum.
+- Assessments & Academic Records.
+- System Management.
+
+Some modules are individually functional, but their interfaces do not always communicate with one another as parts of a single administrative system.
+
+We want to correct that.
+
+### The desired outcome
+
+An administrator should be able to:
+
+- Find the correct record quickly.
+- Open one comprehensive management workspace for an individual student, tutor or school.
+- Find related operations under logical navigation groups.
+- Complete connected administrative tasks without repeatedly navigating between unrelated pages.
+- See consistent information wherever the same underlying record appears.
+- Understand the status of an operation without opening several different screens.
+- Move between related records through meaningful links.
+- Work with a clean, professional and predictable interface.
+
+The resulting Admin Portal should feel like one carefully designed platform, not a collection of separate tools developed at different times.
+
+**Our guiding principle: simplify the administrative experience without compromising or unnecessarily changing the existing functionality.**
+
+---
+
+# PART 1 — CRITICAL IMPLEMENTATION RULES
+
+These rules apply throughout the entire project.
+
+## 1.1 Work from the current local workspace
+
+The current Google AI Studio/Vercel Studio working environment is the implementation source of truth.
+
+The Billing redesign has already been worked on locally and has not yet been pushed to GitHub.
+
+Therefore:
+
+- Inspect the current working directory.
+- Inspect the current Git status and working-tree changes.
+- Identify modified, uncommitted and untracked files.
+- Preserve all existing local changes.
+- Do not replace the working directory with an older GitHub version.
+- Do not reset, clean, checkout over or discard local changes.
+- Do not overwrite the unpublished Billing work.
+- Do not assume the remote `main` branch contains the latest code.
+
+The latest local Billing implementation is especially important and must be preserved.
+
+## 1.2 Billing is a protected module
+
+The Billing section has already undergone a redesign and should be treated as the visual benchmark for this project.
+
+Inspect its current implementation to understand:
+
+- Its visual hierarchy.
+- Page-header design.
+- Spacing.
+- Typography.
+- Surface treatments.
+- Table presentation.
+- Internal navigation.
+- Responsive behaviour.
+- Form design.
+- Information density.
+- General minimalist design direction.
+
+Use it as a reference for bringing the rest of the Admin Portal to the same level of quality.
+
+However:
+
+**Do not rebuild, refactor or replace the existing Billing functionality.**
+
+Do not modify its:
+- Billing engine.
+- Fee calculations.
+- Payment processing.
+- Payment records.
+- Programme billing rules.
+- Account billing workflows.
+- Custom agreed-fee functionality.
+- Parent-facing billing logic.
+- Tutor earnings calculations.
+- Existing billing data structures.
+
+The Billing implementation must remain intact.
+
+If the existing Billing interface contains purple text or other colours outside the Jaystarbliss brand palette, correct those particular visual styles only, without altering its functionality, layout architecture or business logic.
+
+Do not allow a global CSS or theme change to unintentionally break the completed Billing design.
+
+## 1.3 Preserve working functionality
+
+Do not assume that a long component, old page or separately routed module needs to be rewritten.
+
+Before changing a feature, understand what it does.
+
+Retain existing working functionality unless there is a clearly established reason to consolidate or improve it.
+
+When two interfaces perform overlapping operations, determine whether they share the same underlying data and business process before consolidating them.
+
+Do not delete a feature simply because it appears visually redundant.
+
+## 1.4 No unnecessary database redesign
+
+Do not create new collections for records that already exist in canonical collections.
+
+Do not duplicate:
+- Student records.
+- Tutor records.
+- School records.
+- Programme records.
+- Applications.
+- Enrolments.
+- Payment records.
+- Assignments.
+- Learning progress.
+- Account identities.
+
+Where two interfaces represent the same real-world entity, they should resolve to the same underlying record.
+
+Keep existing Firestore structures wherever possible.
+
+Any data migration must have a clearly documented reason, an impact assessment, a backup or recovery strategy and a safe, reversible implementation plan.
+
+## 1.5 No automatic deployment or Git operations
+
+Do not:
+
+- Deploy the application.
+- Push changes to GitHub.
+- Automatically commit changes.
+- Reset branches.
+- Delete existing branches.
+- Change production database contents unnecessarily.
+- Modify production environment variables without approval.
+
+Complete implementation, testing and reporting within the available working environment.
+
+---
+
+# PART 2 — FULL ADMIN PORTAL AUDIT BEFORE IMPLEMENTATION
+
+Do not begin by immediately redesigning the sidebar.
+
+First inspect the entire Admin Portal.
+
+Audit the actual current workspace, not just remembered architecture or old repository notes.
+
+### Inspect the following
+
+**Application structure**
+- Main Admin layout.
+- Main navigation and sidebar.
+- Route definitions.
+- Route aliases.
+- Protected routes.
+- Role permissions.
+- Admin page components.
+- Shared components.
+- Authentication and session handling.
+
+**Operational modules**
+- Dashboard.
+- Reports.
+- Inquiries and CRM.
+- Applications and approvals.
+- Student management.
+- Faculty and tutors.
+- Schools and institutions.
+- Programmes and courses.
+- Class schedules.
+- Learning resources.
+- Assessments and examinations.
+- Academic reporting.
+- Coding Lab.
+- Website CMS.
+- Promotions.
+- Services catalogue.
+- Portfolio.
+- Kids Zone.
+- News and blog.
+- Jaystarbliss Ecosystem.
+- Showcase submissions.
+- Notifications.
+- Email delivery.
+- Support.
+- Users and RBAC.
+- Activity logs.
+- Settings.
+- Integrations and advanced system tools.
+- Billing, for visual reference and protection only.
+
+Also discover every additional Admin route, nested tool, drawer, modal and hidden administrative destination that is not immediately visible in the main navigation.
+
+Do not ignore routes just because they are missing from the sidebar.
+
+### Build an internal feature inventory
+
+For every Admin destination, establish:
+
+| Audit item | What to establish |
+|---|---|
+| Name | Actual feature and component |
+| Route | Existing URL |
+| Function | What the module does |
+| Data source | Collections, documents and APIs |
+| Permissions | Which roles can access it |
+| Relationships | Other modules it interacts with |
+| Overlap | Whether another page performs similar operations |
+| Status | Functional, duplicated, incomplete or obsolete |
+| Recommendation | Retain, combine, reorganise or remove |
+
+Identify:
+
+1. Modules that should be grouped under one navigation heading.
+2. Modules that should become internal sections of a shared workspace.
+3. Interfaces that perform duplicate operations.
+4. Pages that repeat information already available elsewhere.
+5. Functions that should remain separate because they have different responsibilities.
+6. Old routes that can safely redirect to newer canonical routes.
+7. Features with incomplete or inconsistent integration.
+8. Places where an administrator has to repeat information unnecessarily.
+9. Visual inconsistencies.
+10. Permission or data-integrity concerns.
+
+### Audit the existing data relationships
+
+In particular, identify the canonical records used by:
+
+- Students.
+- Individual students.
+- Parents and guardians.
+- Tutors.
+- Staff.
+- Schools.
+- Programmes.
+- Applications.
+- Tutor subject approvals.
+- Programme enrolments.
+- Class assignments.
+- Resources.
+- Assessments.
+- Payments.
+
+Establish how IDs and references are shared between these records.
+
+Do not use display names or email addresses as substitute identifiers when canonical document IDs and authenticated UIDs are available.
+
+### Important existing issues to verify
+
+The previous source-level review identified several areas that deserve particular attention. Recheck them against the current local code before acting.
+
+**Student management**
+- `AdminStudents.tsx` has a main directory, a 360° inspector, a separate management modal and other individual editing interfaces.
+- Some profile information and operations overlap.
+- Different actions can require navigating between separate dialogs.
+
+**Faculty management**
+- `AdminStaff.tsx` includes directory, staff resources and school-access functionality.
+- `AdminTutorSubjects.tsx` separately manages tutor subject approvals.
+- Tutor applications and approved subject records may be read from differently named Firestore collections by different components. Previously observed names include `tutor_subject_applications` and `tutorSubjectApplications`.
+- Determine whether they are intentionally different collections, legacy collections or inconsistent references. Never merge them blindly.
+
+**School management**
+- `AdminSchools.tsx` is a very large component with multiple management responsibilities.
+- Its existing tabs include institutional details, programmes, tutor assignments, billing, exam passcodes, curriculum, enrolled students and Firestore data.
+- The raw Firestore data view should be reviewed for appropriate access restrictions.
+- The school deletion workflow should be reviewed for data integrity and protection of historical records.
+
+**Assessments**
+- The `/admin/assessments` and `/admin/examinations` paths previously appeared to resolve to the same examination component.
+- Verify this and establish one canonical route if they are genuinely duplicates.
+
+**Reports**
+- The Admin reports route exists separately from the main Dashboard and may not be available in the primary navigation.
+- Determine how to integrate it cleanly.
+
+**Settings**
+- Inspect the handling of Cloudinary credentials and secrets.
+- Sensitive API secrets must never be exposed through client-readable Firestore documents or frontend application state.
+
+These are audit targets, not instructions to assume a particular cause or delete anything.
+
+---
+
+# PART 3 — NEW ADMIN INFORMATION ARCHITECTURE
+
+Reorganise the main Admin navigation around the organisation's actual operational responsibilities.
+
+The proposed primary structure is:
+
+1. Dashboard & Reports
+2. Admissions & Partnerships
+3. Student Management
+4. Faculty & Tutors
+5. Schools & Institutions
+6. Learning Operations
+7. Website & Content
+8. Jaystarbliss Ecosystem
+9. Communications & Support
+10. System & Security
+11. Billing
+
+Billing remains a protected destination and should retain the existing completed implementation.
+
+The following sections explain how the other workspaces should be organised.
+
+---
+
+# PART 4 — DASHBOARD & REPORTS
+
+Bring the main Dashboard and Reports into one coherent administrative overview.
+
+Do not create two separate destinations containing overlapping metrics.
+
+### Internal navigation
+
+- Overview.
+- Analytics & Reports.
+- Exports, where existing export functionality is available.
+
+### A. Overview
+
+Retain the existing dashboard's useful information.
+
+Review its current metrics and quick actions.
+
+It should provide a concise administrative overview of:
+
+- Total students.
+- Active students.
+- Pending student registrations.
+- Total parents.
+- Active tutors and staff.
+- Active schools.
+- Pending applications.
+- Outstanding operational tasks.
+- Relevant upcoming schedules.
+- Important notifications.
+- Recent administrative activity.
+
+Only display metrics that can be reliably obtained from existing data.
+
+Do not invent metrics or introduce new calculations without establishing their business meaning.
+
+Avoid excessive metric cards.
+
+Use a restrained hierarchy, with the most important operational information first.
+
+### B. Analytics & Reports
+
+Bring the existing Admin Reports functionality into the Dashboard workspace.
+
+Organise its reports by relevant categories, such as:
+
+- Students and Enrolments.
+- Schools.
+- Faculty and Tutors.
+- Programmes.
+- Assessments and Academic Performance.
+- Billing summary, using existing authorised reporting integrations only.
+- Inquiries and Applications.
+- Platform Activity.
+
+These should be views into existing authoritative data, not new independently maintained datasets.
+
+Avoid duplicating the Billing engine or constructing another payment-management interface.
+
+### C. Exports
+
+Preserve existing CSV, spreadsheet or other export capabilities.
+
+Ensure:
+- Permissions are respected.
+- Sensitive fields are excluded unless authorised.
+- Exported information uses the correct canonical records.
+- Large exports are handled safely.
+
+---
+
+# PART 5 — ADMISSIONS & PARTNERSHIPS
+
+This workspace should connect Inquiries & Leads, Applications & Approvals and Agreements.
+
+The objective is to create a clearer administrative intake process.
+
+### Internal navigation
+
+1. Inquiries & Leads.
+2. Applications & Approvals.
+3. Agreements Centre.
+
+## A. Inquiries & Leads
+
+Preserve the existing CRM functionality.
+
+Retain:
+- Inquiry records.
+- Lead categories.
+- Lead statuses.
+- Follow-up notes.
+- Communication history.
+- Responsible administrator.
+- Search and filtering.
+- Email functionality.
+- Conversion functionality.
+- Lead history.
+
+Do not remove existing inquiry types or CRM fields.
+
+Improve the interface by making the main inquiry list more readable and the inquiry detail view more coherent.
+
+A selected inquiry should provide its relevant:
+- Contact information.
+- Inquiry category.
+- Original message.
+- Follow-up notes.
+- Current status.
+- Assigned administrator.
+- Communication history.
+- Related application or agreement, where one exists.
+
+### B. Applications & Approvals
+
+Consolidate the administrative presentation of existing application and approval workflows.
+
+Include the relevant application types already supported by the application:
+
+- Tutor applications.
+- Student registration applications.
+- Parent programme requests.
+- Enrolment applications.
+- Tutor subject applications.
+- Other existing approval requests.
+
+Group them with clear filters or internal sections.
+
+Do not create new approval logic where an existing approval function already works.
+
+Preserve:
+- Approval requirements.
+- Required documents.
+- Application statuses.
+- Review history.
+- Rejection explanations.
+- Existing approval permissions.
+- Existing notification behaviour.
+
+An administrator should be able to see what is awaiting review and open the relevant application without navigating through several unrelated pages.
+
+### C. Agreements Centre
+
+Retain the existing Agreement Centre.
+
+Continue supporting the existing document types, including:
+- Proposals.
+- Institutional agreements.
+- Communiqués.
+- Related documents.
+
+Keep document creation, editing, signature or review workflows intact.
+
+Integrate relevant lead, application and school references without creating duplicate records.
+
+### D. Connected workflow
+
+Where the existing system supports it, establish the following journey:
+
+Inquiry → Application or Partnership Review → Approval → Canonical Account/Institution Record.
+
+The system must reuse existing entities when a person, student, tutor or institution already exists.
+
+Do not automatically create duplicate records when converting an inquiry.
+
+Any conversion must retain a link to the original inquiry and its history.
+
+---
+
+# PART 6 — STUDENT MANAGEMENT: BUILD A COMPREHENSIVE STUDENT 360 WORKSPACE
+
+This is one of the highest-priority areas.
+
+The current Student Management experience is scattered across the main directory, inspector drawer, management modal, access-code editor, mentor assignment, resources and pathway interfaces.
+
+We want one coherent **Student 360** management experience.
+
+Do not simply place all the existing forms inside one enormous modal.
+
+Create a clean Student Directory and one reusable student detail workspace.
+
+## A. Student Directory
+
+Keep the main student page focused on finding and selecting students.
+
+Use a clean, professional table or list.
+
+The directory should support the existing student categories and classifications.
+
+Where supported by actual records, allow filters such as:
+
+- All Students.
+- School Students.
+- Parent-Enrolled Students.
+- Individual Students.
+- Active.
+- Pending.
+- Inactive.
+- Archived.
+
+Use search and relevant filters without displaying every possible filter simultaneously.
+
+Allow the administrator to search by relevant identifiers, including:
+
+- Student name.
+- Student ID.
+- Username.
+- Registered email, where available.
+- School.
+- Class.
+- Assigned tutor.
+
+Retain existing search capabilities.
+
+Selecting a student should open their Student 360 workspace.
+
+Avoid multiple overlapping inspector and management interfaces.
+
+## B. Student 360 workspace
+
+The Student 360 workspace should consolidate the existing relevant management functionality.
+
+Recommended internal sections:
+
+### 1. Overview
+
+Show a concise summary of the student.
+
+Include:
+- Student name.
+- Student ID.
+- Profile photograph, where available.
+- Student category.
+- Account status.
+- School and class, where applicable.
+- Parent or guardian summary.
+- Assigned tutor.
+- Current programme.
+- Current learning stage.
+- Relevant outstanding administrative actions.
+
+Provide a small number of contextually useful actions.
+
+Do not turn the overview into a wall of cards.
+
+### 2. Profile & Access
+
+Consolidate existing student profile and account-access tools.
+
+Include:
+- Personal details.
+- Contact information.
+- Student identifier.
+- Username.
+- Registered email.
+- Student account status.
+- Access-code management.
+- Account activation.
+- Existing access restrictions.
+- Other existing account controls.
+
+Preserve the current student access-code generation, verification and security logic.
+
+Do not replace working access-code functionality with a different password system.
+
+Do not expose access codes unnecessarily.
+
+Only authorised administrators should access sensitive credentials or regenerate them.
+
+### 3. Learning & Pathway
+
+Consolidate programme enrolment and learning pathway configuration.
+
+Include:
+- Current programmes.
+- Programme hierarchy.
+- Current learning stage.
+- Completed stages.
+- Upcoming stages.
+- Prior learning.
+- Optional learning units.
+- Excluded learning units.
+- Prerequisites.
+- Learning progress.
+
+Reuse the existing learning pathway engine and shared pathway configuration components.
+
+Do not create a second pathway engine.
+
+Do not derive billing obligations from selected learning pathway nodes.
+
+Academic pathways and financial obligations must remain distinct.
+
+Only existing authorised operations may change the learning pathway.
+
+Preserve existing progression and tutor-update rules.
+
+### 4. Tutors & Assignments
+
+Bring existing mentor/tutor assignment operations into the Student 360 workspace.
+
+Include:
+- Primary tutor.
+- Other authorised assigned tutors.
+- Tutor responsibilities.
+- Relevant programme assignments.
+- School-affiliated assignments, where applicable.
+- Assignment history, where available.
+
+Use the same canonical tutor and assignment records as the Faculty and School workspaces.
+
+Do not create student-specific copies of tutor records.
+
+Any changes must update the authoritative assignment relationship.
+
+### 5. Family & Guardians
+
+Show the student's relevant parent or guardian relationships.
+
+Include:
+- Linked parent account.
+- Guardian contact information.
+- Relationship type, where stored.
+- Family enrolment context.
+- Other existing family-link information.
+
+Preserve existing family linking and authorisation rules.
+
+Do not automatically link accounts by matching names or email addresses.
+
+### 6. Resources & Digital Access
+
+Bring relevant student resource and digital access operations together.
+
+Include existing functionality for:
+- Personal learning resources.
+- Resource distribution.
+- Relevant digital learning links.
+- Coding Lab access.
+- Other currently supported student-facing learning tools.
+
+Keep resources separate according to their intended audience and access permissions.
+
+Do not expose staff-only or school-restricted materials to students.
+
+### 7. Billing Summary
+
+This should be informational only.
+
+Show relevant billing information where available:
+
+- Current payer.
+- Programme billing status.
+- Relevant balance status.
+- A link to the student's or family's existing Billing workspace.
+
+Do not create another payment editor, fee calculator or financial-management system here.
+
+All actual fee management and payment operations must continue to use the protected Billing module.
+
+## C. Consolidate existing student interfaces
+
+Inspect and carefully consolidate the existing:
+
+- 360° Inspector.
+- Manage Scholar Workspace.
+- Profile editor.
+- Access-code editor.
+- Mentor-assignment interfaces.
+- Resource-dispatch interfaces.
+- Pathway-configuration interfaces.
+
+Remove duplicate forms only after confirming that their functionality exists in the new workspace.
+
+Every existing important operation must remain available.
+
+Use internal sections, contextual forms, appropriate side panels or dedicated detail routes instead of stacking multiple unrelated modals.
+
+## D. Student record consistency
+
+Every part of the Admin Portal that refers to a student should link back to the same canonical student record.
+
+This includes:
+- School rosters.
+- Tutor assignments.
+- Applications.
+- Billing references.
+- Learning pathway records.
+- Resources.
+- Reports.
+
+Do not build separate versions of a student's profile in each module.
+
+---
+
+# PART 7 — FACULTY & TUTORS
+
+Bring Staff Management, Tutor Subjects, Staff Resources & Guides and School Access into a coherent Faculty & Tutors workspace.
+
+### Internal navigation
+
+1. Directory.
+2. Applications & Subjects.
+3. Assignments.
+4. Resources & Guides.
+5. School Access.
+
+## A. Faculty Directory
+
+Provide one organised directory for existing tutors, teaching staff and relevant faculty members.
+
+Preserve existing staff categories and account types.
+
+Support:
+- Search.
+- Relevant filtering.
+- Active/inactive status.
+- Tutor subject specialisations.
+- School affiliation.
+- Assigned student counts, where available.
+
+Do not collapse distinct staff and tutor permission models into one generic role.
+
+### B. Faculty 360
+
+Selecting a tutor or faculty member should open a comprehensive detail workspace.
+
+Recommended sections:
+
+- Overview.
+- Profile & Qualifications.
+- Subjects & Specialisations.
+- Assigned Students.
+- Schools & Affiliations.
+- Availability and Scheduling, if supported.
+- Resources & Guides.
+- Account & Access.
+- Activity or History, where supported.
+
+Show relationships using the canonical student, school and tutor records.
+
+### C. Applications & Subject Approvals
+
+Bring tutor applications and tutor-subject approval functions together in a clear review experience.
+
+Preserve:
+- Application details.
+- Subject requests.
+- Approval status.
+- Reviewer.
+- Approval history.
+- Rejection reasons.
+- Existing validation.
+- Existing notifications.
+
+Audit the differently named subject-application collections observed previously.
+
+Trace where applications are submitted, read, updated and approved.
+
+Establish the correct canonical collection or explicitly preserve distinct collections if they represent different processes.
+
+Do not copy or merge records just to make the interface easier.
+
+### D. Assignments
+
+Provide an accessible view of:
+- Tutors' assigned students.
+- School affiliations.
+- Programme responsibilities.
+- Relevant assignment history.
+
+Assignment changes must update the same canonical relationships used by Student 360 and School 360.
+
+### E. Resources & Guides
+
+Retain the existing staff resources functionality.
+
+Make staff-only material clearly distinct from student-facing resources.
+
+Preserve access controls.
+
+### F. School Access
+
+Retain the existing school access-code and staff-school relationship functionality.
+
+Do not duplicate school records or create a second code-management system.
+
+All relevant relationships should reference canonical school and staff records.
+
+---
+
+# PART 8 — SCHOOLS & INSTITUTIONS: IMPROVE SCHOOL 360
+
+Schools are distinct institutional entities and must retain their own management workspace.
+
+Do not merge school management into student management or the general faculty directory.
+
+However, all school-related records must connect to the canonical student, tutor, programme and billing records.
+
+### A. School Directory
+
+Keep a clean institutional directory.
+
+Include:
+- School name.
+- Account or approval status.
+- School administrator.
+- Relevant contact person.
+- Location, where available.
+- Active programmes.
+- Enrolled student count.
+- Assigned tutors.
+- Relevant billing status.
+
+Support search, filters and relevant administrative actions.
+
+### B. School 360 workspace
+
+Reorganise the existing school tabs into the following logical sections:
+
+1. Overview & Profile.
+2. Programmes & Curriculum.
+3. Faculty & Assignments.
+4. Enrolled Students.
+5. Assessments & Access.
+6. Resources.
+7. Institutional Billing.
+
+#### Overview & Profile
+Show institutional details, contact information, status and summary information.
+
+#### Programmes & Curriculum
+Manage existing school programmes, curriculum and related configuration.
+
+Keep global programme catalogue data separate from school-specific programme participation or arrangements.
+
+#### Faculty & Assignments
+Manage tutor affiliations and school teaching assignments.
+
+Use canonical Faculty records.
+
+#### Enrolled Students
+Display the school's student roster.
+
+Selecting a learner should open their Student 360 workspace.
+
+Do not create a separate school-only student profile editor.
+
+#### Assessments & Access
+Retain relevant exam passcodes and existing assessment access controls.
+
+Preserve school-specific permissions and examination workflows.
+
+#### Resources
+Retain relevant school curriculum links, learning resources and other existing institutional materials.
+
+#### Institutional Billing
+Provide the appropriate school financial view.
+
+Do not merge school contract data with family tuition agreements.
+
+Continue using the existing Billing infrastructure and relevant school-specific financial models.
+
+## C. Restricted Firestore diagnostics
+
+The existing raw Firestore Data feature must not remain an ordinary school-management tab.
+
+Move it into an appropriately restricted Advanced Diagnostics area.
+
+Requirements:
+- Super Administrator access only, or the most appropriate existing elevated permission.
+- Server-side authorisation for sensitive operations.
+- Read-only by default.
+- Explicitly controlled advanced actions, if retained.
+- Audit logging.
+- Safe handling of sensitive fields.
+- No accidental exposure of credentials or unrelated family/student data.
+
+Do not expose raw database documents to ordinary administrators merely because they can access a school.
+
+## D. School archival and deletion safety
+
+Audit the existing school deletion implementation.
+
+Do not replace it with another broad client-side cascade deletion.
+
+The ordinary administrative operation should be **Archive or Suspend School**, not immediate permanent deletion.
+
+Archival should:
+- Disable or restrict relevant school access according to existing policy.
+- Preserve historical records.
+- Preserve payment history and financial references.
+- Preserve student learning records.
+- Retain related audit history.
+
+If permanent deletion is retained for a justified case, it must be a separately authorised, server-side, dependency-aware operation.
+
+It must check related records and require explicit confirmation.
+
+It must not silently delete historical financial records, student history or unrelated user accounts.
+
+---
+
+# PART 9 — LEARNING OPERATIONS
+
+Bring the academic and educational operational tools together.
+
+This should become one primary Admin navigation workspace.
+
+### Internal navigation
+
+1. Programmes & Curriculum.
+2. Class Schedules.
+3. Learning Resources.
+4. Assessments & Academic Records.
+5. Coding Lab Studio.
+
+## A. Programmes & Curriculum
+
+Move the existing Programmes & Courses functionality into this workspace.
+
+Preserve the existing catalogue and hierarchy-management features.
+
+Include relevant existing tools for:
+- Programme catalogue.
+- Programme hierarchy.
+- Curriculum builder.
+- Programme proposals.
+- Tutor programme proposals.
+- Unassigned programme management.
+- Archives.
+- Other existing programme tools.
+
+Keep global catalogue definitions separate from individual student enrolments and school programme agreements.
+
+Do not duplicate programme records.
+
+Use the canonical programme identifiers and existing hierarchy structures.
+
+## B. Class Schedules
+
+Retain the current scheduling engine.
+
+Reorganise the interface under Learning Operations.
+
+Preserve existing:
+- Schedule creation.
+- Recurring schedules.
+- Class assignments.
+- Tutor relationships.
+- Student relationships.
+- School timetable operations.
+- Session records.
+- Attendance functionality.
+- Existing notifications.
+
+Do not create a second scheduling engine.
+
+Improve the interface so administrators can navigate between schedule views and the underlying student, tutor or school record.
+
+## C. Learning Resources
+
+Retain the existing Resources, Links and Exams resource-management functionality.
+
+Organise it around appropriate content and audience categories.
+
+Where supported, distinguish:
+- Student learning resources.
+- School resources.
+- Tutor resources.
+- Curriculum links.
+- Assessment links.
+- Downloadable materials.
+
+Preserve existing access permissions.
+
+Do not expose internal tutor resources through student resource listings.
+
+## D. Assessments & Academic Records
+
+Bring the following related destinations together:
+
+- Assessments.
+- Assessment History.
+- Academic Reporting.
+- Reference Lookup.
+- Relevant examination-management tools.
+
+Do not remove their individual capabilities.
+
+Organise them as internal sections of one coherent workspace.
+
+Preserve:
+- Assessment creation.
+- Scheduling, where supported.
+- Results.
+- Grading.
+- Assessment history.
+- Student academic records.
+- Reporting.
+- Existing verification or reference lookup.
+
+Audit the existing duplicate examination routes.
+
+Where two paths render the same component and represent the same function, use one canonical route and preserve the other as a safe redirect.
+
+Never delete historical assessment data as part of interface reorganisation.
+
+## E. Coding Lab Studio
+
+Retain the existing Coding Lab functionality.
+
+The current studio includes several capabilities, including relevant progress, library, builder, learning paths and submissions.
+
+Keep these distinct functions inside one organised Coding Lab Studio.
+
+Use the name **Coding Lab Studio** rather than a generic analytics label if that more accurately describes the actual tool.
+
+Preserve the existing learning records, submissions, challenges and learner progress.
+
+Do not rebuild the Coding Lab engine merely to reorganise its entry point.
+
+---
+
+# PART 10 — WEBSITE & CONTENT
+
+Retain Website & Content as a separate Admin workspace.
+
+Do not move the entire website CMS into Learning Operations.
+
+### Internal navigation
+
+1. Pages & Sections.
+2. Promotions.
+3. Services Catalogue.
+4. Portfolio Showcase.
+5. Kids Zone.
+6. News & Blog.
+
+### Pages & Sections
+Preserve the existing page-management and content-section functionality.
+
+### Promotions
+Retain:
+- Homepage Carousel.
+- First-Visit Popups.
+- Existing campaign or advertising management capabilities.
+
+### Services Catalogue
+Preserve the existing service definitions and editing functionality.
+
+### Portfolio Showcase
+Retain relevant client-work and student-work management.
+
+### Kids Zone
+Preserve its existing specific content and build-management functions.
+
+### News & Blog
+Retain:
+- News Bulletins.
+- Blog Articles.
+
+These are related content types and should remain internal sections of the same workspace.
+
+### Important rule
+
+Do not combine every content tool into one enormous editor.
+
+These modules have different data structures and purposes.
+
+Use a consistent shell and internal navigation while preserving their individual editors and functionality.
+
+---
+
+# PART 11 — JAYSTARBLISS ECOSYSTEM
+
+Bring Ecosystem Overview and Showcase Submissions under one workspace.
+
+### Internal navigation
+
+1. Overview & Integration Health.
+2. Identity-Link Requests.
+3. Showcase Review.
+
+Preserve existing:
+- Integration status.
+- Sync monitoring.
+- Identity-link requests.
+- Showcase submissions.
+- Review and publication capabilities.
+- Relevant community statistics.
+
+Keep Super Administrator restrictions on sensitive identity-link approvals.
+
+Do not grant ordinary administrators additional ecosystem permissions as a side effect of navigation changes.
+
+Showcase review should retain its existing moderation and publishing process.
+
+---
+
+# PART 12 — COMMUNICATIONS & SUPPORT
+
+Bring Notifications and Support Center under one navigation group.
+
+However, retain them as different operational systems.
+
+### Internal navigation
+
+1. Notifications & Email Delivery.
+2. Support Inbox.
+
+## A. Notifications & Email Delivery
+
+Preserve the existing Notifications capabilities:
+
+- Overview.
+- Compose.
+- Templates & Defaults.
+- Delivery Centre.
+
+Retain:
+- Notification preferences.
+- Mandatory and optional notification policies.
+- Resend integration.
+- Delivery tracking.
+- Retry functionality.
+- Idempotency handling.
+- Existing recipient logic.
+- Admin notification capabilities.
+- Existing notification audit information.
+
+Improve the presentation of delivery statuses.
+
+In particular, distinguish:
+- Queued.
+- Accepted by provider.
+- Delivered.
+- Bounced.
+- Failed.
+- Suppressed.
+
+Do not show a successful email delivery merely because an email was accepted by a provider.
+
+Preserve the existing backend notification rules.
+
+## B. Support Inbox
+
+Retain the support-ticket workflow.
+
+Organise requests by their actual statuses:
+- Open.
+- In Review or In Progress.
+- Awaiting Response, where applicable.
+- Resolved.
+- Closed.
+
+Preserve:
+- Ticket history.
+- Messages.
+- User references.
+- Assignment.
+- Resolution.
+- Reopening, where supported.
+
+Do not merge notification delivery records into support tickets.
+
+They can share visual conventions and navigation but remain different data systems.
+
+---
+
+# PART 13 — SYSTEM & SECURITY
+
+Bring the system administration tools together without weakening their permissions.
+
+### Internal navigation
+
+1. Users & RBAC.
+2. Activity Logs.
+3. Platform Settings.
+4. Advanced System Tools.
+
+## A. Users & RBAC
+
+Retain the existing role and account administration functionality.
+
+Include existing tools for:
+- User directory.
+- Role assignment.
+- Access management.
+- Account status.
+- Onboarding status.
+- Suspension.
+- Relevant security controls.
+
+This is the administrative identity and access-management area.
+
+It must not become a duplicate Student, Tutor or School profile editor.
+
+For detailed record changes, link to the relevant master workspace.
+
+Do not expose access to privileged operations simply because someone can open this page.
+
+## B. Activity Logs
+
+Keep audit logs distinct.
+
+Preserve:
+- Administrative actions.
+- Authentication events.
+- Relevant system events.
+- Existing filters.
+- Search.
+- Actor information.
+- Timestamps.
+- Record references.
+
+Where possible, audit entries should link to the relevant canonical record.
+
+Do not merge system audit history into notifications or support tickets.
+
+## C. Platform Settings
+
+Retain useful current settings.
+
+Organise the interface around:
+- General.
+- Communications.
+- Branding and Appearance.
+- Integrations.
+- Other existing legitimate configuration categories.
+
+Preserve current configuration behaviour.
+
+Do not move every setting into a single unstructured form.
+
+## D. Advanced System Tools
+
+Move advanced technical maintenance tools out of ordinary Platform Settings.
+
+This may include existing tools for:
+- Database replication.
+- Outbox processing.
+- Retry management.
+- Dead-letter inspection.
+- Database reconciliation.
+- Access-index rebuilding.
+- Integration diagnostics.
+- Other operational maintenance functions.
+
+Only include capabilities that actually exist in the current application.
+
+Restrict these tools according to the existing elevated permission model.
+
+Require explicit confirmation for potentially destructive operations.
+
+Ensure sensitive operations are authorised on the server, not only hidden in the frontend.
+
+## E. Secret handling audit
+
+Review Cloudinary and other integration credential handling.
+
+API secrets and private credentials must never be:
+- Exposed in client-side state.
+- Returned to ordinary client-readable Firestore documents.
+- Displayed in frontend forms.
+- Copied into public configuration documents.
+
+If a secret must be configured, use the appropriate server-side environment variable or existing secure secret-management mechanism.
+
+Preserve working integrations while correcting any unsafe secret exposure.
+
+---
+
+# PART 14 — ADMIN NAVIGATION REDESIGN
+
+The new navigation must be much more organised and easier to use.
+
+The proposed top-level groups are:
+
+| Order | Main navigation | Internal sections |
+|---|---|---|
+| 1 | Dashboard & Reports | Overview, Analytics & Reports, Exports |
+| 2 | Admissions & Partnerships | Inquiries, Applications & Approvals, Agreements |
+| 3 | Student Management | Directory, Student 360 |
+| 4 | Faculty & Tutors | Directory, Applications & Subjects, Assignments, Resources, School Access |
+| 5 | Schools & Institutions | Directory, School 360 |
+| 6 | Learning Operations | Programmes, Schedules, Resources, Assessments, Coding Lab |
+| 7 | Website & Content | Pages, Promotions, Services, Portfolio, Kids Zone, News & Blog |
+| 8 | Jaystarbliss Ecosystem | Overview, Identity Links, Showcase |
+| 9 | Communications & Support | Notifications & Email, Support Inbox |
+| 10 | System & Security | Users & RBAC, Activity Logs, Settings, Advanced Tools |
+| 11 | Billing | Existing protected Billing workspace |
+
+### Navigation behaviour
+
+- Use collapsible groups.
+- Avoid expanding every navigation group simultaneously.
+- Keep the active group visibly expanded.
+- Preserve the active route when the sidebar collapses.
+- Remember useful expansion preferences where appropriate.
+- Do not expose inaccessible destinations to unauthorised users.
+- Keep icons consistent and use the existing Lucide icon library.
+- Avoid decorative emoji in the Admin interface.
+- Use concise labels.
+- Keep the sidebar readable on ordinary laptop screens.
+- Provide a responsive mobile navigation drawer.
+- Keep navigation usable with keyboard and screen readers.
+
+Where helpful, add subtle destination counts for pending tasks. Only use accurate, relevant counts.
+
+Do not display dozens of badges across the sidebar.
+
+### Internal workspace navigation
+
+When an administrator opens a major module, use a consistent internal navigation pattern.
+
+Do not create another independent main-sidebar item for every small feature.
+
+Related tools should become internal sections.
+
+For example:
+
+- Applications should be inside Admissions & Partnerships.
+- Subject Approvals should be inside Faculty & Tutors.
+- Assessment History should be inside Assessments & Academic Records.
+- Showcase Review should be inside Jaystarbliss Ecosystem.
+
+This makes the main navigation shorter without removing the actual tools.
+
+### Legacy route compatibility
+
+Do not abruptly break existing URLs.
+
+For routes that are moved into internal sections:
+
+- Preserve their existing functionality.
+- Preserve authorised deep links.
+- Redirect old routes to the correct canonical route where appropriate.
+- Preserve relevant record IDs and filter parameters.
+- Validate destination routes.
+- Do not allow arbitrary open redirects.
+
+Do not remove a route until every incoming reference has been identified and handled.
+
+---
+
+# PART 15 — CROSS-WORKSPACE INTEGRATION
+
+This is one of the most important parts of the project.
+
+The Admin Portal should behave as one system.
+
+The same entity should appear consistently wherever it is referenced.
+
+## A. Student integration
+
+A student selected from:
+- A school roster.
+- A tutor's assigned students.
+- An application.
+- A family relationship.
+- A learning report.
+
+should open the same canonical Student 360 workspace.
+
+## B. Tutor integration
+
+A tutor selected from:
+- Faculty Directory.
+- Student assignments.
+- School assignments.
+- Subject approvals.
+- Schedule management.
+
+should open the same canonical Faculty 360 workspace.
+
+## C. School integration
+
+A school selected from:
+- Admissions.
+- School Directory.
+- Tutor affiliations.
+- Student records.
+- Institutional billing.
+
+should open the same canonical School 360 workspace.
+
+## D. Programme integration
+
+Global programme information must come from the canonical catalogue.
+
+School-specific programme arrangements and student enrolments must continue to reference the correct programme IDs.
+
+Do not create local copies of global programme definitions simply to support different pages.
+
+## E. Contextual links
+
+Use consistent contextual navigation.
+
+Examples:
+
+- Student → Assigned Tutor.
+- Student → Parent/Guardian.
+- Student → School.
+- Student → Current Programme.
+- Tutor → Assigned Students.
+- Tutor → Affiliated Schools.
+- School → Enrolled Students.
+- School → Assigned Tutors.
+- Application → Related Person or Institution.
+- Programme → Relevant Enrolments.
+
+These links should lead to the correct authoritative entity.
+
+## F. Shared records versus duplicated interfaces
+
+A shared record can be presented in multiple workspaces without duplicating its management logic.
+
+For example, an administrator may view a student from the Schools page, but detailed student management should still use Student 360.
+
+Likewise, a tutor's assignment may be viewed from a student's profile or a school's page, but the change should update the same authoritative relationship.
+
+**We want shared access to canonical records, not multiple independent copies of the same business function.**
+
+---
+
+# PART 16 — GLOBAL DESIGN SYSTEM
+
+The visual redesign is extremely important.
+
+The quality of the newly redesigned Billing section should be the benchmark for the rest of the Admin Portal.
+
+The other modules should feel as though they belong to the same carefully designed product.
+
+## A. Brand palette
+
+Use only the existing Jaystarbliss brand colours and neutral variations.
+
+| Purpose | Colour |
+|---|---|
+| Primary Navy | `#14284B` |
+| Brand Crimson | `#B91C1C` |
+| Soft White | `#F8FAFC` |
+| Slate Neutrals | Existing appropriate slate shades |
+
+Do not introduce purple, violet, indigo, fuchsia, bright teal, decorative green or unrelated accent colours.
+
+Do not give every feature category a different bright colour.
+
+### Colour usage
+
+**Navy**
+- Primary structure.
+- Major headings.
+- Important navigation.
+- Secondary emphasis.
+- Consistent dark-mode surfaces where appropriate.
+
+**Crimson**
+- Primary calls to action.
+- Active navigation emphasis.
+- Important attention states.
+- Destructive action emphasis.
+- Selected brand accents.
+
+**Soft White and slate neutrals**
+- Page backgrounds.
+- Tables.
+- Panels.
+- Borders.
+- Ordinary text.
+- Secondary information.
+- Muted interface elements.
+
+Status information should be communicated mainly through concise labels, icons, typography and restrained surfaces.
+
+Do not create a rainbow of badges.
+
+For example, "Active", "Pending", "Suspended" and "Archived" do not need four completely unrelated bright colours.
+
+Use a consistent visual language, with crimson reserved for important warnings or destructive states.
+
+### Purple text correction
+
+Search the entire Admin styling and component system for:
+- Purple text.
+- Violet labels.
+- Indigo accents.
+- Purple role badges.
+- Purple section headings.
+- Purple icon backgrounds.
+- Purple focus and active states.
+
+Correct any use that falls outside the brand palette.
+
+Pay particular attention to:
+- Faculty and Tutor interfaces.
+- Subject and specialisation labels.
+- Role badges.
+- Assignment panels.
+- Billing name labels.
+
+Check shared component variants as well as inline class names.
+
+Do not solve this with an indiscriminate search-and-replace that damages unrelated styling.
+
+Inspect the visual purpose of each style and replace it with the appropriate brand or neutral token.
+
+## B. Typography
+
+Use a consistent typography scale throughout the Admin Portal.
+
+Prioritise:
+- Readability.
+- Clear heading hierarchy.
+- Compact but comfortable data presentation.
+- Consistent labels.
+- Proper line height.
+- Legible secondary text.
+
+Avoid excessive font-size variation.
+
+Large page titles should be used sparingly.
+
+Use weight and spacing to establish hierarchy instead of making every section heading large.
+
+## C. Page composition
+
+Use a common Admin page shell.
+
+A typical page should contain:
+
+1. Breadcrumb or relevant workspace context.
+2. Page title.
+3. One concise explanatory sentence, where necessary.
+4. Primary action, when appropriate.
+5. Internal navigation or tabs.
+6. Search/filter toolbar, if needed.
+7. Main content area.
+
+Do not force every page to show all these elements when they are unnecessary.
+
+### Page headers
+
+Page headers should be:
+- Clear.
+- Compact.
+- Consistent.
+- Functional.
+
+Avoid oversized title banners that consume valuable space.
+
+Avoid unnecessary decorative illustrations.
+
+## D. Cards and surfaces
+
+Use cards only when they represent meaningful groups of information.
+
+Do not wrap every individual value in a separate card.
+
+Prefer:
+- Clean grouped sections.
+- Well-structured tables.
+- Subtle borders.
+- Neutral backgrounds.
+- Clear dividers.
+- Controlled spacing.
+
+Avoid:
+- Excessive card grids.
+- Multiple nested cards.
+- Overly rounded containers.
+- Large empty cards.
+- Heavy shadows.
+- Gradients on every section.
+- Rainbow visual treatments.
+
+The purpose is to make information easier to scan, not to decorate every item.
+
+## E. Tables and directories
+
+Use a consistent data-table design.
+
+Where appropriate, include:
+- Search.
+- Filters.
+- Sortable headers.
+- Pagination.
+- Record counts.
+- Clear empty states.
+- Row actions.
+- Responsive handling.
+
+Avoid showing every available field in the directory.
+
+Show the information needed to identify and manage a record.
+
+Detailed information should be available inside the corresponding 360 workspace.
+
+## F. Forms
+
+All forms should follow the same design language.
+
+Use:
+- Clear field labels.
+- Logical grouping.
+- Short explanatory text where genuinely helpful.
+- Consistent validation.
+- Clear error messages.
+- Appropriate save and cancel actions.
+- Proper loading and success feedback.
+
+Avoid overly long forms when they can be divided into logical sections.
+
+Do not use multiple nested modals.
+
+Prefer inline editing, dedicated panels or focused dialogs depending on the complexity of the action.
+
+## G. Dark mode
+
+Preserve the existing light/dark mode system.
+
+Every redesigned module must support both modes.
+
+Check:
+- Text contrast.
+- Borders.
+- Inputs.
+- Hover states.
+- Focus states.
+- Tables.
+- Badges.
+- Drawers.
+- Modal backgrounds.
+- Menus.
+- Disabled controls.
+
+Do not create a new dark-mode system.
+
+Reuse existing theme mechanisms.
+
+---
+
+# PART 17 — REUSABLE ADMIN COMPONENTS
+
+Before building individual redesigned pages, inspect the existing shared component library.
+
+Reuse existing components where they already work.
+
+Where genuine duplication exists, consolidate common presentation patterns into reusable components.
+
+Potential shared components include:
+
+- AdminPageHeader.
+- AdminWorkspaceShell.
+- AdminWorkspaceTabs.
+- AdminSidebarGroup.
+- AdminSearchFilterBar.
+- AdminDataTable.
+- AdminStatusLabel.
+- AdminEmptyState.
+- AdminLoadingState.
+- AdminErrorState.
+- AdminEntityLink.
+- AdminEntityDrawer.
+- AdminConfirmDialog.
+- AdminActivityTimeline.
+- AdminSectionHeader.
+- AdminFormSection.
+- AdminActionMenu.
+
+These are suggested responsibilities, not mandatory filenames.
+
+Do not create a separate component for every trivial visual element.
+
+Use shared components where they meaningfully reduce duplication and enforce consistent presentation.
+
+### Consistency requirements
+
+If two pages use the same kind of status label, the same component or token should govern it.
+
+If several workspaces use the same table pattern, they should not all implement separate, visually inconsistent tables.
+
+If multiple record types use the same basic detail-view layout, use a shared shell while keeping each record's actual fields and operations distinct.
+
+Avoid creating a large generic component that becomes difficult to configure.
+
+---
+
+# PART 18 — RESPONSIVE DESIGN AND INTERACTION
+
+Every redesigned Admin module must work on desktop, tablet and mobile.
+
+Prioritise desktop usability, since many administrative operations are performed on computers, but do not neglect mobile.
+
+### Desktop
+
+- Efficient use of available screen width.
+- Clear navigation and workspace hierarchy.
+- Properly aligned tables.
+- No unnecessary horizontal scrolling.
+- Appropriate detail-panel width.
+- Comfortable content density.
+
+### Tablet
+
+- Adaptive sidebar.
+- Appropriately sized tables.
+- Usable forms.
+- Clear section navigation.
+
+### Mobile
+
+- Collapsible or drawer-based navigation.
+- Responsive tables or appropriate list alternatives.
+- Touch-friendly controls.
+- Modals that fit the screen.
+- Forms without horizontal overflow.
+- Clearly visible primary actions.
+
+### Interactive behaviour
+
+Implement appropriate:
+- Loading indicators.
+- Skeletons, where useful.
+- Empty states.
+- Error states.
+- Save feedback.
+- Confirmation dialogs.
+- Disabled states.
+- Hover and focus states.
+- Keyboard interaction.
+- Accessible labels.
+
+A button must retain a real working action.
+
+Do not create decorative buttons that do nothing.
+
+Do not remove functionality because it is difficult to fit into the new design.
+
+---
+
+# PART 19 — PERMISSIONS AND SECURITY
+
+The navigation redesign must not weaken the existing security model.
+
+Audit all roles that can access the Admin Portal.
+
+Preserve existing restrictions for:
+- Super Administrators.
+- Academic Administrators.
+- Finance-related administrators.
+- School administrators, where applicable.
+- Other existing staff roles.
+
+Do not assume a user has permission merely because a menu item is visible.
+
+All important operations must be authorised through the appropriate backend functions and Firestore security rules.
+
+### Specific requirements
+
+- Maintain school-level data separation.
+- Maintain student and parent privacy.
+- Protect tutor-student relationships.
+- Protect financial records.
+- Restrict identity-link operations.
+- Restrict database maintenance tools.
+- Protect administrative account management.
+- Protect API credentials and secrets.
+
+When moving a feature into another workspace, carry over the same or stricter permissions.
+
+Do not accidentally grant broader access because multiple modules now share a page shell.
+
+Review client-side and server-side permissions together.
+
+---
+
+# PART 20 — DATA INTEGRITY AND BACKWARD COMPATIBILITY
+
+This project should primarily reorganise existing interfaces and reuse existing functionality.
+
+Do not introduce unnecessary changes to data models.
+
+### Maintain existing records
+
+Preserve:
+- Student records.
+- Tutor records.
+- Staff records.
+- School records.
+- Parent and guardian links.
+- Programme records.
+- Enrolments.
+- Learning progression.
+- Assessments.
+- Attendance.
+- Assignments.
+- Application history.
+- Payment history.
+- Notification history.
+- Support history.
+- Activity logs.
+
+### Canonical data rules
+
+A student must not have different independent profile records merely because they appear in multiple modules.
+
+A tutor must not have separate competing profiles for faculty, school and student-management interfaces.
+
+A school's programme relationship must not be independently recreated in different workspaces.
+
+Ensure changes are reflected through existing canonical records and backend workflows.
+
+### Safe migration
+
+If a migration is genuinely necessary:
+
+1. Explain why.
+2. Identify the affected collections.
+3. Identify the expected impact.
+4. Check for duplicate or inconsistent records.
+5. Create a backup or recovery strategy.
+6. Make the migration safe and repeatable.
+7. Preserve historical relationships.
+8. Test against a non-production dataset.
+9. Document the migration.
+
+Do not silently rename collections.
+
+Do not merge the similarly named tutor subject application collections without tracing the complete submission and approval workflow.
+
+---
+
+# PART 21 — TESTING AND REGRESSION VERIFICATION
+
+The redesigned Admin Portal must be tested as an integrated system.
+
+It is not enough for individual pages to look correct.
+
+## A. Navigation testing
+
+Verify:
+- Every primary navigation group opens correctly.
+- Every internal section works.
+- Active navigation is accurate.
+- Collapsed navigation works.
+- Mobile navigation works.
+- Existing routes remain accessible.
+- Old route aliases redirect safely.
+- Restricted links are hidden or blocked appropriately.
+
+## B. Student Management testing
+
+Verify:
+- Student directory search.
+- Filters.
+- Student 360 opening.
+- Profile editing.
+- Access-code management.
+- Pathway configuration.
+- Tutor assignment.
+- Parent and guardian linking.
+- Resource management.
+- Relevant account actions.
+- Student record consistency when opened from Schools and Faculty.
+
+Confirm that existing student authentication and access-code workflows remain unchanged.
+
+## C. Faculty testing
+
+Verify:
+- Faculty directory.
+- Profile management.
+- Tutor subject applications.
+- Subject approvals.
+- Assignment management.
+- Staff resources.
+- School access management.
+- Cross-linking to student and school records.
+
+Confirm that subject applications are not duplicated or lost.
+
+## D. School testing
+
+Verify:
+- School directory.
+- School 360.
+- Programme management.
+- Tutor assignments.
+- Student roster.
+- Exam access.
+- Resources.
+- Institutional billing links.
+- Archive/suspension behaviour.
+- Elevated diagnostics permissions.
+
+Do not test permanent deletion on live production data.
+
+## E. Learning Operations testing
+
+Verify:
+- Programme catalogue.
+- Programme hierarchy.
+- Curriculum tools.
+- Class schedules.
+- Resource management.
+- Assessments.
+- Assessment history.
+- Academic reporting.
+- Reference lookup.
+- Coding Lab functionality.
+
+## F. Admissions testing
+
+Verify:
+- Inquiries.
+- Lead management.
+- Applications.
+- Approvals.
+- Agreement creation and editing.
+- Conversion to canonical entities.
+- Notification behaviour.
+
+## G. Communication testing
+
+Verify:
+- Notification creation.
+- Templates.
+- Delivery tracking.
+- Existing retry functionality.
+- Support ticket creation.
+- Ticket status changes.
+- Response history.
+
+## H. System testing
+
+Verify:
+- User roles.
+- Protected actions.
+- Activity logs.
+- Settings.
+- Advanced system tools.
+- Secret handling.
+- Admin permissions.
+
+## I. Billing regression test
+
+Although Billing is protected from redesign, check that the wider changes have not broken its integration with:
+- Navigation.
+- Shared theme tokens.
+- Authentication.
+- Account records.
+- Student and school links.
+- Access controls.
+
+Do not alter its financial calculations or existing functionality.
+
+## J. Visual quality assurance
+
+Inspect each redesigned workspace in:
+- Desktop light mode.
+- Desktop dark mode.
+- Mobile light mode.
+- Mobile dark mode.
+
+Look for:
+- Purple or unrelated accent colours.
+- Inconsistent headings.
+- Excessive cards.
+- Poor table density.
+- Unnecessary whitespace.
+- Inconsistent spacing.
+- Misaligned controls.
+- Mobile overflow.
+- Inconsistent buttons.
+- Duplicate navigation.
+- Confusing active states.
+- Unreadable secondary text.
+
+Do not consider the project complete merely because the build succeeds.
+
+---
+
+# PART 22 — IMPLEMENTATION ORDER
+
+Implement the project progressively to reduce regressions.
+
+Do not attempt a risky total rewrite of the entire Admin Portal.
+
+### PHASE 1 — Inspect and establish the foundation
+
+- Audit the current local working tree.
+- Identify unpublished changes.
+- Protect Billing.
+- Audit routes and navigation.
+- Map components and data sources.
+- Document role permissions.
+- Identify duplicated interfaces.
+- Establish canonical record relationships.
+
+### PHASE 2 — Navigation and shared design foundation
+
+- Implement the reorganised primary sidebar.
+- Implement collapsible navigation groups.
+- Establish the shared workspace layout.
+- Standardise the brand colour tokens.
+- Standardise typography.
+- Standardise buttons, tables and forms.
+- Preserve the Billing visual implementation.
+
+### PHASE 3 — Student Management
+
+- Redesign Student Directory.
+- Implement Student 360.
+- Integrate existing profile and access functions.
+- Integrate existing pathway configuration.
+- Integrate tutor and guardian relationships.
+- Consolidate overlapping interfaces.
+- Verify all existing student operations.
+
+### PHASE 4 — Faculty & Tutors
+
+- Reorganise Staff Directory.
+- Integrate Tutor Subjects.
+- Integrate Applications & Subject Approvals.
+- Integrate Assignments.
+- Integrate Resources and School Access.
+- Implement Faculty 360.
+- Verify data-source consistency.
+
+### PHASE 5 — Schools & Institutions
+
+- Reorganise School Directory.
+- Implement School 360.
+- Integrate student and faculty relationships.
+- Restrict diagnostics.
+- Improve archival and deletion safety.
+- Verify institutional billing remains connected.
+
+### PHASE 6 — Admissions & Partnerships
+
+- Integrate inquiries.
+- Integrate applications.
+- Integrate approval workflows.
+- Integrate Agreements Centre.
+- Improve conversion between stages.
+- Preserve canonical records and history.
+
+### PHASE 7 — Learning Operations
+
+- Organise Programmes & Curriculum.
+- Organise Class Schedules.
+- Organise Learning Resources.
+- Integrate Assessments & Academic Records.
+- Reorganise Coding Lab Studio.
+- Preserve all existing academic logic.
+
+### PHASE 8 — Remaining Admin workspaces
+
+- Reorganise Dashboard & Reports.
+- Reorganise Website & Content.
+- Reorganise Jaystarbliss Ecosystem.
+- Reorganise Communications & Support.
+- Reorganise System & Security.
+
+### PHASE 9 — Cross-workspace integration
+
+- Add appropriate entity links.
+- Use canonical detail workspaces.
+- Remove redundant duplicate editors.
+- Verify data consistency.
+- Verify route compatibility.
+- Verify permissions.
+
+### PHASE 10 — Full quality assurance
+
+- Run existing tests.
+- Add focused tests for changed workflows.
+- Run type checking and build.
+- Inspect browser console.
+- Inspect backend errors.
+- Test all primary workflows.
+- Test desktop and mobile.
+- Check light and dark modes.
+- Confirm Billing has not regressed.
+
+---
+
+# PART 23 — DELIVERY REQUIREMENTS
+
+At completion, provide a structured implementation report.
+
+The report should contain:
+
+### 1. Navigation changes
+
+Show the final Admin navigation hierarchy.
+
+Identify which old destinations were grouped, redirected, retained or removed.
+
+### 2. Workspace changes
+
+Explain what changed in:
+- Student Management.
+- Faculty & Tutors.
+- Schools & Institutions.
+- Admissions & Partnerships.
+- Learning Operations.
+- Dashboard & Reports.
+- Website & Content.
+- Jaystarbliss Ecosystem.
+- Communications & Support.
+- System & Security.
+
+### 3. Component changes
+
+List major components created, reused, consolidated or retired.
+
+### 4. Data and backend changes
+
+Identify:
+- Firestore queries changed.
+- Backend functions changed.
+- Collections affected.
+- Data-model changes, if any.
+- Migrations, if any.
+- Security rules changed.
+
+State clearly if there were no data migrations.
+
+### 5. Existing functionality preserved
+
+Explain how existing features and workflows were retained.
+
+### 6. Testing results
+
+Report:
+- TypeScript checks.
+- Build results.
+- Test results.
+- Route checks.
+- Permission checks.
+- Visual checks.
+- Any known issues.
+
+Do not claim a test passed if it was not actually run.
+
+### 7. Remaining actions
+
+List any external Firebase configuration, environment variables or manual actions still required.
+
+Be honest about anything that could not be completed.
+
+---
+
+# PART 24 — FINAL ACCEPTANCE CRITERIA
+
+The project is considered complete only when the following conditions are met.
+
+## Organisation
+
+- The Admin Portal has a shorter and more logical primary navigation.
+- Related features are grouped into appropriate workspaces.
+- Unnecessary duplicate destinations are removed or redirected.
+- No genuinely distinct business function is accidentally lost.
+- Every important existing Admin route is accounted for.
+
+## Student Management
+
+- One comprehensive Student 360 workspace exists.
+- The old overlapping student inspectors and management forms no longer require unnecessary navigation between separate interfaces.
+- Student profile, access, learning, assignments and guardian information are organised coherently.
+- All existing student functions still work.
+
+## Faculty & Tutors
+
+- Faculty Directory and tutor-subject management are integrated.
+- Subject approval works correctly.
+- Existing staff resources and school-access tools remain available.
+- Faculty 360 uses canonical tutor records.
+
+## Schools
+
+- School 360 is organised and connected to Students and Faculty.
+- School management remains distinct from individual student management.
+- Sensitive diagnostics are properly restricted.
+- School archival and deletion handling protect related records.
+
+## Learning Operations
+
+- Programmes, schedules, resources, assessments and Coding Lab are grouped logically.
+- Existing academic functionality remains unchanged.
+- Duplicate assessment routes are resolved safely.
+
+## Cross-workspace integration
+
+- Student records resolve consistently across the Admin Portal.
+- Tutor records resolve consistently.
+- School records resolve consistently.
+- No unnecessary duplicate entity-management system is introduced.
+
+## Design
+
+- The entire Admin Portal has a consistent visual design.
+- The Billing section's quality is used as the benchmark.
+- Purple and unrelated accent colours are removed or replaced appropriately.
+- The established Jaystarbliss palette is used.
+- Forms, tables, dashboards and internal tabs are consistent.
+- The interface is clean, modern, minimalist and professional.
+- Light and dark modes work.
+- Desktop and mobile layouts work.
+
+## Preservation
+
+- Existing Firebase identities are untouched.
+- Existing business logic is preserved unless a specific defect requires correction.
+- Existing Firestore records remain intact.
+- Permissions are not weakened.
+- Historical information is not deleted.
+- Billing functionality and unpublished Billing changes remain intact.
+- No unnecessary dependencies are introduced.
+- No automatic deployment or Git push takes place.
+
+---
+
+# FINAL DESIGN AND IMPLEMENTATION DIRECTIVE
+
+The aim is not to make every Admin page look different.
+
+The aim is to make every Admin page feel like it belongs to one carefully designed administrative platform.
+
+Use the existing Billing redesign as the reference for quality, restraint, consistency and clarity.
+
+Think carefully about how the organisation actually operates:
+
+- Students are managed as individual learners.
+- Tutors and staff are managed as faculty.
+- Schools are managed as institutions.
+- Applications and inquiries are handled as an intake process.
+- Programmes, schedules, resources and assessments are part of learning operations.
+- Communications and support are related but distinct.
+- System security and maintenance are central administrative responsibilities.
+- Billing remains its own authoritative financial workspace.
+
+Bring these responsibilities together through thoughtful navigation and connected record management.
+
+Do not simply move buttons around.
+
+Do not flatten everything into one large page.
+
+Do not duplicate existing functions.
+
+Do not redesign something that already works merely for the sake of changing it.
+
+Where functionality is already correct, preserve it and improve the way administrators access and interact with it.
+
+Where two interfaces perform overlapping tasks, consolidate their presentation while preserving the underlying business rules.
+
+Where the underlying data is inconsistent, investigate it before making changes.
+
+Where a feature requires a security-sensitive operation, preserve or strengthen its authorisation.
+
+**The finished Admin Portal should feel simpler to use, more connected, more professional and significantly easier to manage, without losing the depth of functionality that already exists.**
+
+The most important measure of success is this:
+
+**An administrator should spend less time searching for the right place to perform an operation, less time repeating information, and more time actually managing the organisation.**
+
+Audit carefully. Preserve working functionality. Integrate intelligently. Design consistently. Test every important workflow before declaring the upgrade complete.

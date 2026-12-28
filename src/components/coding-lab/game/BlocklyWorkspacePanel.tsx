@@ -1111,9 +1111,10 @@ export const BlocklyWorkspacePanel: React.FC<BlocklyWorkspacePanelProps> = ({
       zoom: {
         controls: typeof window === 'undefined' ? true : window.innerWidth >= 640,
         wheel: false,
-        startScale: typeof window !== 'undefined' && window.innerWidth < 640 ? 0.34 : 0.92,
+        pinch: true,
+        startScale: typeof window !== 'undefined' && window.innerWidth < 640 ? 0.44 : 0.92,
         maxScale: 1.4,
-        minScale: 0.24,
+        minScale: 0.28,
       },
       grid: {
         spacing: 22,
@@ -1278,6 +1279,21 @@ export const BlocklyWorkspacePanel: React.FC<BlocklyWorkspacePanelProps> = ({
       if (raf) window.cancelAnimationFrame(raf);
     };
   }, [activeCategory, readOnly, isNarrowScreen, mobileToolboxOpen]);
+
+  // Sync Blockly zoom scale cleanly when crossing between phone (<640px) and desktop (>=640px)
+  useEffect(() => {
+    const ws = workspaceRef.current;
+    if (!ws) return;
+    try {
+      const targetScale = isNarrowScreen ? 0.44 : 0.92;
+      if (Math.abs(ws.scale - targetScale) > 0.01) {
+        ws.setScale(targetScale);
+        Blockly.svgResize(ws);
+      }
+    } catch {
+      // Ignore transient scale sync errors
+    }
+  }, [isNarrowScreen]);
 
   // Trigger clean Blockly SVG resize whenever mobile split/blocks visibility changes
   useEffect(() => {

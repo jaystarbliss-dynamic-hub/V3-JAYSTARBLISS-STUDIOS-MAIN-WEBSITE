@@ -1622,11 +1622,346 @@ const HologramLibraryLandmark: React.FC<{
   </g>
 );
 
+const BIOME_SECTION_H = 520;
+
+interface BiomeSectionSliceProps {
+  worldNumber: number;
+  idx: number;
+  vbW: number;
+  xScale: number;
+  isDark: boolean;
+}
+
 /**
- * Rich, living, Pixar/Nintendo-inspired floating sky-island world scenery rendered behind the
- * winding sandstone path & 3D pedestal level marks.
- * Virtualized by viewport window (visibleStartY..visibleEndY) so only ~3-5 scenery slices mount at once
- * (eliminating browser animation lag while preserving all 10 distinct realms, animated waterfalls & rich variety!).
+ * Independently memoized 520px scenery slice with a fixed local viewBox (`0 0 vbW 520`).
+ * Because its viewBox and DOM never mutate as adjacent batches mount/unmount during fast
+ * scrolling, the browser keeps each slice's GPU raster cache warm with zero flicker or lag.
+ */
+const BiomeSectionSlice: React.FC<BiomeSectionSliceProps> = React.memo(
+  ({ worldNumber, idx, vbW, xScale, isDark }) => {
+    const palette = getWorldBiomePalette(worldNumber);
+    const topPx = idx * BIOME_SECTION_H;
+    const uid = `w${worldNumber}-s${idx}`;
+    const flip = idx % 2 === 0;
+    const variant = (idx % 3) as 0 | 1 | 2;
+    const landmarkX = Math.round((flip ? 155 : 845) * xScale);
+    const secondaryX = Math.round((flip ? 845 : 155) * xScale);
+    const centerCliffX = Math.round((flip ? 515 : 485) * xScale);
+    const centerCliffRx = Math.round(Math.min(360, 275 * Math.min(1.3, xScale)));
+
+    const isDaytimeSkyWorld = worldNumber <= 7;
+    const isNightCosmosWorld = worldNumber >= 8;
+    const allowShootingStars = worldNumber >= 9;
+
+    return (
+      <svg
+        className="absolute left-0 right-0 w-full pointer-events-none select-none overflow-visible"
+        style={{
+          top: topPx,
+          height: BIOME_SECTION_H,
+          contain: 'layout style',
+        }}
+        viewBox={`0 0 ${vbW} ${BIOME_SECTION_H}`}
+        preserveAspectRatio="xMidYMin slice"
+        aria-hidden="true"
+      >
+        {/* Twinkling Starfield ONLY in Evening/Night/Space Worlds (Worlds 8–10); Shooting Stars ONLY in Deep Space (Worlds 9–10) */}
+        {isNightCosmosWorld && (
+          <g opacity={worldNumber >= 9 ? 0.94 : 0.62}>
+            {[
+              [72, 42, 2.8],
+              [188, 108, 2.2],
+              [318, 56, 3.2],
+              [482, 128, 2.4],
+              [654, 62, 3.2],
+              [810, 98, 2.6],
+              [930, 52, 3.3],
+              [146, 300, 2.6],
+              [378, 360, 3.0],
+              [692, 326, 2.4],
+              [878, 280, 3.1],
+            ].map(([sx, sy, sr], sIdx) => (
+              <circle
+                key={sIdx}
+                cx={Math.round(sx * xScale)}
+                cy={sy}
+                r={sr}
+                className={sIdx % 3 === 0 ? 'jb-star-twinkle' : undefined}
+                style={sIdx % 3 === 0 ? { animationDelay: `${(sIdx * 0.65) % 4}s` } : undefined}
+                fill={sIdx % 3 === 0 ? '#BAE6FD' : sIdx % 3 === 1 ? '#F5D0FE' : '#FFFFFF'}
+              />
+            ))}
+            {allowShootingStars && idx % 3 === 0 && (
+              <ShootingStarStreak
+                x={Math.round((idx % 6 === 0 ? 840 : 620) * xScale)}
+                y={110}
+                delaySec={(worldNumber * 1.3 + idx * 2.1) % 7}
+                uid={`w${worldNumber}-s${idx}`}
+              />
+            )}
+          </g>
+        )}
+
+        {/* Gently Drifting Soft Cloud Banks behind islands */}
+        <g className={flip ? 'jb-cloud-drift-a' : 'jb-cloud-drift-b'}>
+          <CloudBank
+            x={Math.round((flip ? 140 : 860) * xScale)}
+            y={92}
+            scale={1.18}
+            tint={palette.cloudTint}
+            opacity={isNightCosmosWorld ? 0.18 : 0.86}
+          />
+        </g>
+        <g className={flip ? 'jb-cloud-drift-b' : 'jb-cloud-drift-a'}>
+          <CloudBank
+            x={Math.round((flip ? 870 : 120) * xScale)}
+            y={370}
+            scale={1.26}
+            tint={palette.cloudTint}
+            opacity={isNightCosmosWorld ? 0.2 : 0.88}
+          />
+        </g>
+
+        {/* Soaring Birds: Frequent in World 2 (Skybound Rescue), gentle occasional flocks in other sunny worlds */}
+        {(worldNumber === 2 ||
+          (isDaytimeSkyWorld && worldNumber !== 3 && worldNumber !== 4 && idx % 2 === 0)) && (
+          <SoaringBirdFlock
+            y={worldNumber === 2 ? 120 : 155}
+            direction={flip ? 'right' : 'left'}
+            delaySec={(worldNumber * 2.7 + idx * 3.8) % 16}
+            tint={isDark ? '#BAE6FD' : '#1E3A8A'}
+          />
+        )}
+
+        {/* Central Floating Pathway Cliff Island Supporting the Winding Road */}
+        <FloatingCliffIsland
+          cx={centerCliffX}
+          cy={275}
+          rx={centerCliffRx}
+          depth={118}
+          palette={palette}
+          uid={`mid-${uid}`}
+        />
+
+        {/* =============================================================== */}
+        {/* DISTINCTIVE WORLD-BY-WORLD LANDMARKS (3 VARIATIONS PER WORLD!)  */}
+        {/* =============================================================== */}
+
+        {/* WORLD 1: Explorer's Launchpad — Launchpad + Animated Waterfall | Windmill Meadow | Pine Falls */}
+        {worldNumber === 1 &&
+          (variant === 0 ? (
+            <g>
+              <FloatingCliffIsland
+                cx={landmarkX}
+                cy={215}
+                rx={150}
+                depth={122}
+                palette={palette}
+                uid={`w1-pad-${uid}`}
+                withWaterfall
+              />
+              <RocketLaunchpadLandmark x={landmarkX + (flip ? 14 : -14)} y={162} scale={0.84} />
+              <StorybookTree x={Math.round((flip ? 44 : 950) * xScale)} y={148} scale={0.88} variant="broad" />
+            </g>
+          ) : variant === 1 ? (
+            <g className="jb-island-bob" style={{ animationDelay: '0.6s' }}>
+              <WindmillMeadowLandmark
+                x={landmarkX}
+                y={218}
+                scale={0.94}
+                palette={palette}
+                uid={uid}
+              />
+            </g>
+          ) : (
+            <g className="jb-island-bob" style={{ animationDelay: '1.1s' }}>
+              <FloatingCliffIsland
+                cx={landmarkX}
+                cy={225}
+                rx={136}
+                depth={108}
+                palette={palette}
+                uid={`w1-isle-${uid}`}
+                withWaterfall
+              />
+              <StorybookTree x={landmarkX - 42} y={174} scale={0.96} variant="broad" />
+              <StorybookTree x={landmarkX + 36} y={186} scale={0.86} variant="pine" />
+            </g>
+          ))}
+
+        {/* WORLD 2: Skybound Rescue — Bird Nest Sanctuary + Waterfall | Sky Aviary Tower | Twin Canopy Falls */}
+        {worldNumber === 2 &&
+          (variant === 0 ? (
+            <g className="jb-island-bob" style={{ animationDelay: '0.4s' }}>
+              <SkyboundNestSanctuaryLandmark x={landmarkX} y={218} scale={0.94} palette={palette} uid={uid} />
+            </g>
+          ) : variant === 1 ? (
+            <g className="jb-island-bob" style={{ animationDelay: '0.9s' }}>
+              <SkyAviaryTowerLandmark x={landmarkX} y={218} scale={0.94} palette={palette} uid={uid} />
+            </g>
+          ) : (
+            <g>
+              <SkyboundNestSanctuaryLandmark x={landmarkX} y={224} scale={0.84} palette={palette} uid={`${uid}-b`} />
+              <CloudBank x={secondaryX} y={190} scale={0.88} tint={palette.cloudTint} opacity={0.92} />
+            </g>
+          ))}
+
+        {/* WORLD 3: Rocket Frontier — Twin-Gantry Launch | Orbital Space Dock | Observatory Relay */}
+        {worldNumber === 3 &&
+          (variant === 0 ? (
+            <g className="jb-island-bob" style={{ animationDelay: '0.5s' }}>
+              <RocketFrontierLaunchLandmark x={landmarkX} y={218} scale={0.92} palette={palette} uid={uid} />
+            </g>
+          ) : variant === 1 ? (
+            <g className="jb-island-bob" style={{ animationDelay: '1.0s' }}>
+              <OrbitalSpaceDockLandmark x={landmarkX} y={220} scale={0.94} palette={palette} uid={uid} />
+            </g>
+          ) : (
+            <g className="jb-island-bob" style={{ animationDelay: '0.7s' }}>
+              <ObservatoryLandmark x={landmarkX} y={215} scale={0.9} uid={`w3-${uid}`} />
+            </g>
+          ))}
+
+        {/* WORLD 4: Pattern Planet — 3 Distinct Patterned Planets */}
+        {worldNumber === 4 && (
+          <g className="jb-island-bob" style={{ animationDelay: `${variant * 0.7}s` }}>
+            <PatternPlanetSystemLandmark
+              x={landmarkX}
+              y={205}
+              scale={0.95}
+              uid={uid}
+              variant={variant}
+            />
+          </g>
+        )}
+
+        {/* WORLD 5: Builder's Bay */}
+        {worldNumber === 5 &&
+          (variant === 0 ? (
+            <g className="jb-island-bob" style={{ animationDelay: '0.6s' }}>
+              <BuildersBayCraneLandmark x={landmarkX} y={220} scale={0.92} palette={palette} uid={uid} />
+            </g>
+          ) : variant === 1 ? (
+            <g className="jb-island-bob" style={{ animationDelay: '1.0s' }}>
+              <HarborBridgeWorkshopLandmark x={landmarkX} y={220} scale={0.94} palette={palette} uid={uid} />
+            </g>
+          ) : (
+            <g className="jb-island-bob" style={{ animationDelay: '0.4s' }}>
+              <WindmillMeadowLandmark x={landmarkX} y={218} scale={0.92} palette={palette} uid={`w5-${uid}`} />
+            </g>
+          ))}
+
+        {/* WORLD 6: Logic Wilds */}
+        {worldNumber === 6 &&
+          (variant === 0 ? (
+            <g className="jb-island-bob" style={{ animationDelay: '0.5s' }}>
+              <LogicWildsSafariLandmark x={landmarkX} y={218} scale={0.92} palette={palette} uid={uid} />
+            </g>
+          ) : variant === 1 ? (
+            <g className="jb-island-bob" style={{ animationDelay: '0.9s' }}>
+              <WildsRiverArchLandmark x={landmarkX} y={218} scale={0.94} palette={palette} uid={uid} />
+            </g>
+          ) : (
+            <g className="jb-island-bob" style={{ animationDelay: '1.2s' }}>
+              <FloatingCliffIsland cx={landmarkX} cy={225} rx={132} depth={112} palette={palette} uid={`w6-f-${uid}`} withWaterfall />
+              <StorybookTree x={landmarkX - 38} y={170} scale={0.95} variant="broad" />
+              <StorybookTree x={landmarkX + 44} y={184} scale={0.82} variant="pine" />
+            </g>
+          ))}
+
+        {/* WORLD 7: Factory Frontier */}
+        {worldNumber === 7 &&
+          (variant === 0 ? (
+            <g className="jb-island-bob" style={{ animationDelay: '0.6s' }}>
+              <FloatingFactoryLandmark x={landmarkX} y={225} scale={0.96} palette={palette} uid={uid} />
+            </g>
+          ) : variant === 1 ? (
+            <g className="jb-island-bob" style={{ animationDelay: '1.0s' }}>
+              <RoboticFoundryLandmark x={landmarkX} y={222} scale={0.94} palette={palette} uid={uid} />
+            </g>
+          ) : (
+            <g className="jb-island-bob" style={{ animationDelay: '0.4s' }}>
+              <OrbitalSpaceDockLandmark x={landmarkX} y={222} scale={0.92} palette={palette} uid={`w7-${uid}`} />
+            </g>
+          ))}
+
+        {/* WORLD 8: Function City */}
+        {worldNumber === 8 &&
+          (variant === 0 ? (
+            <g className="jb-island-bob" style={{ animationDelay: '0.6s' }}>
+              <FunctionCitySkylineLandmark x={landmarkX} y={222} scale={0.94} palette={palette} uid={uid} />
+            </g>
+          ) : variant === 1 ? (
+            <g className="jb-island-bob" style={{ animationDelay: '1.0s' }}>
+              <HologramLibraryLandmark x={landmarkX} y={222} scale={0.94} palette={palette} uid={uid} />
+            </g>
+          ) : (
+            <g className="jb-island-bob" style={{ animationDelay: '0.4s' }}>
+              <ObservatoryLandmark x={landmarkX} y={216} scale={0.9} uid={`w8-${uid}`} />
+            </g>
+          ))}
+
+        {/* WORLD 9: Debugging District */}
+        {worldNumber === 9 &&
+          (variant === 0 ? (
+            <g className="jb-island-bob" style={{ animationDelay: '0.6s' }}>
+              <DebuggingDistrictCyberLandmark x={landmarkX} y={228} scale={0.94} palette={palette} uid={uid} />
+            </g>
+          ) : variant === 1 ? (
+            <g className="jb-island-bob" style={{ animationDelay: '1.0s' }}>
+              <ObservatoryLandmark x={landmarkX} y={216} scale={0.92} uid={`w9-${uid}`} />
+            </g>
+          ) : (
+            <g className="jb-island-bob" style={{ animationDelay: '0.4s' }}>
+              <HologramLibraryLandmark x={landmarkX} y={224} scale={0.92} palette={palette} uid={`w9h-${uid}`} />
+            </g>
+          ))}
+
+        {/* WORLD 10: Creator Universe */}
+        {worldNumber >= 10 &&
+          (variant === 0 ? (
+            <g className="jb-island-bob" style={{ animationDelay: '0.6s' }}>
+              <CreatorArcadeCosmosLandmark x={landmarkX} y={235} scale={0.94} palette={palette} uid={uid} />
+            </g>
+          ) : variant === 1 ? (
+            <g>
+              <CosmicGalaxyAndPlanet x={Math.round((flip ? 690 : 310) * xScale)} y={155} uid={uid} />
+              <CreatorArcadeCosmosLandmark x={landmarkX} y={265} scale={0.82} palette={palette} uid={`${uid}-c`} />
+            </g>
+          ) : (
+            <g className="jb-island-bob" style={{ animationDelay: '0.8s' }}>
+              <PatternPlanetSystemLandmark x={landmarkX} y={215} scale={0.94} uid={`w10-${uid}`} variant={2} />
+            </g>
+          ))}
+
+        {/* Soft Opposite-Side Foliage Accent (Only in Natural Daylight Biomes 1, 2, 5, 6) */}
+        {(worldNumber === 1 || worldNumber === 2 || worldNumber === 5 || worldNumber === 6) && (
+          <>
+            <StorybookTree
+              x={Math.round((flip ? 275 : 735) * xScale)}
+              y={224}
+              scale={0.72}
+              variant="pine"
+            />
+            <StorybookTree
+              x={Math.round((flip ? 745 : 265) * xScale)}
+              y={240}
+              scale={0.78}
+              variant="broad"
+            />
+          </>
+        )}
+      </svg>
+    );
+  }
+);
+
+BiomeSectionSlice.displayName = 'BiomeSectionSlice';
+
+/**
+ * Rich, living floating sky-island world scenery rendered behind the winding sandstone path.
+ * Renders independent memoized 520px SVG tile batches aligned to the scroll batch window so
+ * fast scrolling streams in pre-rendered batches ahead of the user with zero raster thrashing.
  */
 export const WorldBiomeScenerySVG: React.FC<{
   worldNumber: number;
@@ -1637,361 +1972,40 @@ export const WorldBiomeScenerySVG: React.FC<{
   visibleEndY?: number;
   viewportWidth?: number;
 }> = React.memo(({ worldNumber, height, isDark, visibleStartY, visibleEndY, viewportWidth = 1000 }) => {
-  const palette = getWorldBiomePalette(worldNumber);
-  const SECTION_H = 520;
-  const totalSections = Math.max(2, Math.ceil(height / SECTION_H));
+  const totalSections = Math.max(2, Math.ceil(height / BIOME_SECTION_H));
   const minIdx =
     typeof visibleStartY === 'number'
-      ? Math.max(0, Math.floor((visibleStartY - 420) / SECTION_H))
+      ? Math.max(0, Math.floor((visibleStartY - BIOME_SECTION_H) / BIOME_SECTION_H))
       : 0;
   const maxIdx =
     typeof visibleEndY === 'number'
-      ? Math.min(totalSections - 1, Math.ceil((visibleEndY + 420) / SECTION_H))
+      ? Math.min(totalSections - 1, Math.ceil((visibleEndY + BIOME_SECTION_H) / BIOME_SECTION_H))
       : totalSections - 1;
 
   if (maxIdx < minIdx) return null;
+
+  // Quantize viewBox width to 32px steps so minor viewport resizes never invalidate cached tiles
+  const vbW = Math.ceil(Math.max(1000, Math.round(viewportWidth)) / 32) * 32;
+  const xScale = vbW / 1000;
 
   const sections: number[] = [];
   for (let i = minIdx; i <= maxIdx; i += 1) {
     sections.push(i);
   }
 
-  // Keep SVG vertical scale strictly 1:1 with CSS pixels on ALL screen widths:
-  // On mobile/tablet (<=1000px), vbW=1000 with slice gives scale=max(w/1000, 1)=1.0.
-  // On PC/widescreen (>1000px), vbW=viewportWidth gives scaleX=1.0 AND scaleY=1.0,
-  // preventing the Y-axis magnification that pushed bottom landmarks off-screen!
-  const vbW = Math.max(1000, Math.round(viewportWidth));
-  const xScale = vbW / 1000;
-  const sliceTop = minIdx * SECTION_H;
-  const sliceHeight = Math.max(SECTION_H, (maxIdx - minIdx + 1) * SECTION_H);
-
-  const isDaytimeSkyWorld = worldNumber <= 7;
-  const isNightCosmosWorld = worldNumber >= 8;
-  const allowShootingStars = worldNumber >= 9; // Strictly night/deep-space realms — NEVER daytime!
-
   return (
-    <svg
-      className="absolute left-0 right-0 w-full pointer-events-none select-none overflow-visible"
-      style={{ top: sliceTop, height: sliceHeight }}
-      viewBox={`0 ${sliceTop} ${vbW} ${sliceHeight}`}
-      preserveAspectRatio="xMidYMin slice"
-      aria-hidden="true"
-    >
-      {/* Twinkling Starfield ONLY in Evening/Night/Space Worlds (Worlds 8–10); Shooting Stars ONLY in Deep Space (Worlds 9–10) */}
-      {isNightCosmosWorld &&
-        sections.map((idx) => {
-          const y = idx * SECTION_H;
-          return (
-            <g key={`stars-${idx}`} opacity={worldNumber >= 9 ? 0.94 : 0.62}>
-              {[
-                [72, 42, 2.8],
-                [188, 108, 2.2],
-                [318, 56, 3.2],
-                [482, 128, 2.4],
-                [654, 62, 3.2],
-                [810, 98, 2.6],
-                [930, 52, 3.3],
-                [146, 300, 2.6],
-                [378, 360, 3.0],
-                [692, 326, 2.4],
-                [878, 280, 3.1],
-              ].map(([sx, sy, sr], sIdx) => (
-                <circle
-                  key={sIdx}
-                  cx={Math.round(sx * xScale)}
-                  cy={y + sy}
-                  r={sr}
-                  className={sIdx % 3 === 0 ? 'jb-star-twinkle' : undefined}
-                  style={sIdx % 3 === 0 ? { animationDelay: `${(sIdx * 0.65) % 4}s` } : undefined}
-                  fill={sIdx % 3 === 0 ? '#BAE6FD' : sIdx % 3 === 1 ? '#F5D0FE' : '#FFFFFF'}
-                />
-              ))}
-              {allowShootingStars && idx % 3 === 0 && (
-                <ShootingStarStreak
-                  x={Math.round((idx % 6 === 0 ? 840 : 620) * xScale)}
-                  y={y + 110}
-                  delaySec={(worldNumber * 1.3 + idx * 2.1) % 7}
-                  uid={`w${worldNumber}-s${idx}`}
-                />
-              )}
-            </g>
-          );
-        })}
-
-      {/* Virtualized Volumetric Floating Sky-Islands, Animated Waterfalls, Clouds & 3 Distinct Landmarks per World */}
-      {sections.map((idx) => {
-        const y = idx * SECTION_H;
-        const uid = `w${worldNumber}-s${idx}`;
-        const flip = idx % 2 === 0;
-        const variant = (idx % 3) as 0 | 1 | 2;
-        const landmarkX = Math.round((flip ? 155 : 845) * xScale);
-        const secondaryX = Math.round((flip ? 845 : 155) * xScale);
-        const centerCliffX = Math.round((flip ? 515 : 485) * xScale);
-        const centerCliffRx = Math.round(Math.min(360, 275 * Math.min(1.3, xScale)));
-
-        return (
-          <g key={uid}>
-            {/* Gently Drifting Soft Cloud Banks behind islands */}
-            <g className={flip ? 'jb-cloud-drift-a' : 'jb-cloud-drift-b'}>
-              <CloudBank
-                x={Math.round((flip ? 140 : 860) * xScale)}
-                y={y + 92}
-                scale={1.18}
-                tint={palette.cloudTint}
-                opacity={isNightCosmosWorld ? 0.18 : 0.86}
-              />
-            </g>
-            <g className={flip ? 'jb-cloud-drift-b' : 'jb-cloud-drift-a'}>
-              <CloudBank
-                x={Math.round((flip ? 870 : 120) * xScale)}
-                y={y + 370}
-                scale={1.26}
-                tint={palette.cloudTint}
-                opacity={isNightCosmosWorld ? 0.2 : 0.88}
-              />
-            </g>
-
-            {/* Soaring Birds: Frequent in World 2 (Skybound Rescue), gentle occasional flocks in other sunny worlds */}
-            {((worldNumber === 2) || (isDaytimeSkyWorld && worldNumber !== 3 && worldNumber !== 4 && idx % 2 === 0)) && (
-              <SoaringBirdFlock
-                y={y + (worldNumber === 2 ? 120 : 155)}
-                direction={flip ? 'right' : 'left'}
-                delaySec={(worldNumber * 2.7 + idx * 3.8) % 16}
-                tint={isDark ? '#BAE6FD' : '#1E3A8A'}
-              />
-            )}
-
-            {/* Central Floating Pathway Cliff Island Supporting the Winding Road */}
-            <FloatingCliffIsland
-              cx={centerCliffX}
-              cy={y + 275}
-              rx={centerCliffRx}
-              depth={118}
-              palette={palette}
-              uid={`mid-${uid}`}
-            />
-
-            {/* =============================================================== */}
-            {/* DISTINCTIVE WORLD-BY-WORLD LANDMARKS (3 VARIATIONS PER WORLD!)  */}
-            {/* =============================================================== */}
-
-            {/* WORLD 1: Explorer's Launchpad — Launchpad + Animated Waterfall | Windmill Meadow | Pine Falls */}
-            {worldNumber === 1 && (
-              variant === 0 ? (
-                <g>
-                  <FloatingCliffIsland
-                    cx={landmarkX}
-                    cy={y + 215}
-                    rx={150}
-                    depth={122}
-                    palette={palette}
-                    uid={`w1-pad-${uid}`}
-                    withWaterfall
-                  />
-                  <RocketLaunchpadLandmark x={landmarkX + (flip ? 14 : -14)} y={y + 162} scale={0.84} />
-                  <StorybookTree x={Math.round((flip ? 44 : 950) * xScale)} y={y + 148} scale={0.88} variant="broad" />
-                </g>
-              ) : variant === 1 ? (
-                <g className="jb-island-bob" style={{ animationDelay: '0.6s' }}>
-                  <WindmillMeadowLandmark
-                    x={landmarkX}
-                    y={y + 218}
-                    scale={0.94}
-                    palette={palette}
-                    uid={uid}
-                  />
-                </g>
-              ) : (
-                <g className="jb-island-bob" style={{ animationDelay: '1.1s' }}>
-                  <FloatingCliffIsland
-                    cx={landmarkX}
-                    cy={y + 225}
-                    rx={136}
-                    depth={108}
-                    palette={palette}
-                    uid={`w1-isle-${uid}`}
-                    withWaterfall
-                  />
-                  <StorybookTree x={landmarkX - 42} y={y + 174} scale={0.96} variant="broad" />
-                  <StorybookTree x={landmarkX + 36} y={y + 186} scale={0.86} variant="pine" />
-                </g>
-              )
-            )}
-
-            {/* WORLD 2: Skybound Rescue — Bird Nest Sanctuary + Waterfall | Sky Aviary Tower | Twin Canopy Falls */}
-            {worldNumber === 2 && (
-              variant === 0 ? (
-                <g className="jb-island-bob" style={{ animationDelay: '0.4s' }}>
-                  <SkyboundNestSanctuaryLandmark x={landmarkX} y={y + 218} scale={0.94} palette={palette} uid={uid} />
-                </g>
-              ) : variant === 1 ? (
-                <g className="jb-island-bob" style={{ animationDelay: '0.9s' }}>
-                  <SkyAviaryTowerLandmark x={landmarkX} y={y + 218} scale={0.94} palette={palette} uid={uid} />
-                </g>
-              ) : (
-                <g>
-                  <SkyboundNestSanctuaryLandmark x={landmarkX} y={y + 224} scale={0.84} palette={palette} uid={`${uid}-b`} />
-                  <CloudBank x={secondaryX} y={y + 190} scale={0.88} tint={palette.cloudTint} opacity={0.92} />
-                </g>
-              )
-            )}
-
-            {/* WORLD 3: Rocket Frontier — Twin-Gantry Launch | Orbital Space Dock | Observatory Relay */}
-            {worldNumber === 3 && (
-              variant === 0 ? (
-                <g className="jb-island-bob" style={{ animationDelay: '0.5s' }}>
-                  <RocketFrontierLaunchLandmark x={landmarkX} y={y + 218} scale={0.92} palette={palette} uid={uid} />
-                </g>
-              ) : variant === 1 ? (
-                <g className="jb-island-bob" style={{ animationDelay: '1.0s' }}>
-                  <OrbitalSpaceDockLandmark x={landmarkX} y={y + 220} scale={0.94} palette={palette} uid={uid} />
-                </g>
-              ) : (
-                <g className="jb-island-bob" style={{ animationDelay: '0.7s' }}>
-                  <ObservatoryLandmark x={landmarkX} y={y + 215} scale={0.9} uid={`w3-${uid}`} />
-                </g>
-              )
-            )}
-
-            {/* WORLD 4: Pattern Planet — 3 Distinct Patterned Planets (Polka/Striped, Checker/ZigZag, Concentric Spiral!) */}
-            {worldNumber === 4 && (
-              <g className="jb-island-bob" style={{ animationDelay: `${variant * 0.7}s` }}>
-                <PatternPlanetSystemLandmark
-                  x={landmarkX}
-                  y={y + 205}
-                  scale={0.95}
-                  uid={uid}
-                  variant={variant}
-                />
-              </g>
-            )}
-
-            {/* WORLD 5: Builder's Bay — Construction Crane & Lighthouse | Suspension Bridge Workshop | Windmill Pier */}
-            {worldNumber === 5 && (
-              variant === 0 ? (
-                <g className="jb-island-bob" style={{ animationDelay: '0.6s' }}>
-                  <BuildersBayCraneLandmark x={landmarkX} y={y + 220} scale={0.92} palette={palette} uid={uid} />
-                </g>
-              ) : variant === 1 ? (
-                <g className="jb-island-bob" style={{ animationDelay: '1.0s' }}>
-                  <HarborBridgeWorkshopLandmark x={landmarkX} y={y + 220} scale={0.94} palette={palette} uid={uid} />
-                </g>
-              ) : (
-                <g className="jb-island-bob" style={{ animationDelay: '0.4s' }}>
-                  <WindmillMeadowLandmark x={landmarkX} y={y + 218} scale={0.92} palette={palette} uid={`w5-${uid}`} />
-                </g>
-              )
-            )}
-
-            {/* WORLD 6: Logic Wilds — Safari Giraffe & Acacia | Ancient Stone River-Arch + Falls | Canopy Aviary Falls */}
-            {worldNumber === 6 && (
-              variant === 0 ? (
-                <g className="jb-island-bob" style={{ animationDelay: '0.5s' }}>
-                  <LogicWildsSafariLandmark x={landmarkX} y={y + 218} scale={0.92} palette={palette} uid={uid} />
-                </g>
-              ) : variant === 1 ? (
-                <g className="jb-island-bob" style={{ animationDelay: '0.9s' }}>
-                  <WildsRiverArchLandmark x={landmarkX} y={y + 218} scale={0.94} palette={palette} uid={uid} />
-                </g>
-              ) : (
-                <g className="jb-island-bob" style={{ animationDelay: '1.2s' }}>
-                  <FloatingCliffIsland cx={landmarkX} cy={y + 225} rx={132} depth={112} palette={palette} uid={`w6-f-${uid}`} withWaterfall />
-                  <StorybookTree x={landmarkX - 38} y={y + 170} scale={0.95} variant="broad" />
-                  <StorybookTree x={landmarkX + 44} y={y + 184} scale={0.82} variant="pine" />
-                </g>
-              )
-            )}
-
-            {/* WORLD 7: Factory Frontier — Striped Smokestack Gear Factory | Robotic Sorting Foundry | Orbital Power Dock */}
-            {worldNumber === 7 && (
-              variant === 0 ? (
-                <g className="jb-island-bob" style={{ animationDelay: '0.6s' }}>
-                  <FloatingFactoryLandmark x={landmarkX} y={y + 225} scale={0.96} palette={palette} uid={uid} />
-                </g>
-              ) : variant === 1 ? (
-                <g className="jb-island-bob" style={{ animationDelay: '1.0s' }}>
-                  <RoboticFoundryLandmark x={landmarkX} y={y + 222} scale={0.94} palette={palette} uid={uid} />
-                </g>
-              ) : (
-                <g className="jb-island-bob" style={{ animationDelay: '0.4s' }}>
-                  <OrbitalSpaceDockLandmark x={landmarkX} y={y + 222} scale={0.92} palette={palette} uid={`w7-${uid}`} />
-                </g>
-              )
-            )}
-
-            {/* WORLD 8: Function City — Skyscraper Monorail Plaza | Hologram Civic Dome Library | Orbital Hub */}
-            {worldNumber === 8 && (
-              variant === 0 ? (
-                <g className="jb-island-bob" style={{ animationDelay: '0.6s' }}>
-                  <FunctionCitySkylineLandmark x={landmarkX} y={y + 222} scale={0.94} palette={palette} uid={uid} />
-                </g>
-              ) : variant === 1 ? (
-                <g className="jb-island-bob" style={{ animationDelay: '1.0s' }}>
-                  <HologramLibraryLandmark x={landmarkX} y={y + 222} scale={0.94} palette={palette} uid={uid} />
-                </g>
-              ) : (
-                <g className="jb-island-bob" style={{ animationDelay: '0.4s' }}>
-                  <ObservatoryLandmark x={landmarkX} y={y + 216} scale={0.9} uid={`w8-${uid}`} />
-                </g>
-              )
-            )}
-
-            {/* WORLD 9: Debugging District — Cyber Magnifier Monolith | Space Observatory | Hologram Scanner Dome */}
-            {worldNumber === 9 && (
-              variant === 0 ? (
-                <g className="jb-island-bob" style={{ animationDelay: '0.6s' }}>
-                  <DebuggingDistrictCyberLandmark x={landmarkX} y={y + 228} scale={0.94} palette={palette} uid={uid} />
-                </g>
-              ) : variant === 1 ? (
-                <g className="jb-island-bob" style={{ animationDelay: '1.0s' }}>
-                  <ObservatoryLandmark x={landmarkX} y={y + 216} scale={0.92} uid={`w9-${uid}`} />
-                </g>
-              ) : (
-                <g className="jb-island-bob" style={{ animationDelay: '0.4s' }}>
-                  <HologramLibraryLandmark x={landmarkX} y={y + 224} scale={0.92} palette={palette} uid={`w9h-${uid}`} />
-                </g>
-              )
-            )}
-
-            {/* WORLD 10: Creator Universe — Arcade Cabinet & Gamepad | Spiral Galaxy & Terracotta Planet | Cosmic Prism Worlds */}
-            {worldNumber >= 10 && (
-              variant === 0 ? (
-                <g className="jb-island-bob" style={{ animationDelay: '0.6s' }}>
-                  <CreatorArcadeCosmosLandmark x={landmarkX} y={y + 235} scale={0.94} palette={palette} uid={uid} />
-                </g>
-              ) : variant === 1 ? (
-                <g>
-                  <CosmicGalaxyAndPlanet x={Math.round((flip ? 690 : 310) * xScale)} y={y + 155} uid={uid} />
-                  <CreatorArcadeCosmosLandmark x={landmarkX} y={y + 265} scale={0.82} palette={palette} uid={`${uid}-c`} />
-                </g>
-              ) : (
-                <g className="jb-island-bob" style={{ animationDelay: '0.8s' }}>
-                  <PatternPlanetSystemLandmark x={landmarkX} y={y + 215} scale={0.94} uid={`w10-${uid}`} variant={2} />
-                </g>
-              )
-            )}
-
-            {/* Soft Opposite-Side Foliage Accent (Only in Natural Daylight Biomes 1, 2, 5, 6) */}
-            {(worldNumber === 1 || worldNumber === 2 || worldNumber === 5 || worldNumber === 6) && (
-              <>
-                <StorybookTree
-                  x={Math.round((flip ? 275 : 735) * xScale)}
-                  y={y + 224}
-                  scale={0.72}
-                  variant="pine"
-                />
-                <StorybookTree
-                  x={Math.round((flip ? 745 : 265) * xScale)}
-                  y={y + 240}
-                  scale={0.78}
-                  variant="broad"
-                />
-              </>
-            )}
-          </g>
-        );
-      })}
-    </svg>
+    <div className="absolute inset-0 pointer-events-none select-none overflow-visible" aria-hidden="true">
+      {sections.map((idx) => (
+        <BiomeSectionSlice
+          key={`w${worldNumber}-slice-${idx}`}
+          worldNumber={worldNumber}
+          idx={idx}
+          vbW={vbW}
+          xScale={xScale}
+          isDark={isDark}
+        />
+      ))}
+    </div>
   );
 });
 

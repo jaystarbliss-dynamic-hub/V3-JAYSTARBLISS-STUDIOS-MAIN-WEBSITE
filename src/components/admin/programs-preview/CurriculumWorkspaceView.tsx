@@ -372,7 +372,7 @@ export const CurriculumWorkspaceView: React.FC<CurriculumWorkspaceViewProps> = (
                           size={16}
                           className="text-slate-400 shrink-0 cursor-grab"
                         />
-                        <span className="w-7 h-7 rounded-full bg-indigo-50 dark:bg-indigo-950/35 text-indigo-800 dark:text-indigo-300 border border-indigo-100 dark:border-indigo-900/50 font-extrabold text-xs flex items-center justify-center shrink-0 tabular-nums">
+                        <span className="w-7 h-7 rounded-full bg-[#14284B]/10 dark:bg-slate-800 text-[#14284B] dark:text-slate-200 border border-[#14284B]/20 dark:border-slate-700 font-extrabold text-xs flex items-center justify-center shrink-0 tabular-nums">
                           {idx + 1}
                         </span>
 
@@ -414,7 +414,7 @@ export const CurriculumWorkspaceView: React.FC<CurriculumWorkspaceViewProps> = (
                         ) : (
                           <div className="min-w-0 flex-1 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 pr-2">
                             <div>
-                              <div className="font-bold text-xs sm:text-sm text-indigo-950 dark:text-indigo-200 truncate">
+                              <div className="font-bold text-xs sm:text-sm text-[#14284B] dark:text-white truncate">
                                 {meta.shortTitle}
                               </div>
                               <div className="text-[11px] text-slate-500 dark:text-slate-400 sm:hidden">

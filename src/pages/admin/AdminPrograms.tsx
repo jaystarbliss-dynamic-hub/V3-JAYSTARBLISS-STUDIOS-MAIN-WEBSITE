@@ -16,6 +16,7 @@ import type {
   PreviewProposalRecord,
 } from '../../components/admin/programs-preview/types';
 import { ProgramsCoursesPreviewPage } from './ProgramsCoursesPreviewPage';
+import { LearningOperationsWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 
 function toPreviewProgramRecord(id: string, raw: Record<string, any>): PreviewProgramRecord {
   const base = normalizeProgramRecord(id, raw);
@@ -222,17 +223,20 @@ export const AdminPrograms: React.FC = () => {
   );
 
   return (
-    <ProgramsCoursesPreviewPage
-      embeddedInAdminLayout={true}
-      externalPrograms={livePrograms}
-      externalProposals={liveProposals}
-      isLoading={programsLoading || proposalsLoading}
-      loadError={programsError || proposalsError}
-      onRetryLoad={handleRetry}
-      onPersistProgram={handlePersistProgram}
-      onPersistProposal={handlePersistProposal}
-      onPersistBatchPrograms={handlePersistBatchPrograms}
-    />
+    <div className="space-y-4">
+      <LearningOperationsWorkspaceNav />
+      <ProgramsCoursesPreviewPage
+        embeddedInAdminLayout={true}
+        externalPrograms={livePrograms}
+        externalProposals={liveProposals}
+        isLoading={programsLoading || proposalsLoading}
+        loadError={programsError || proposalsError}
+        onRetryLoad={handleRetry}
+        onPersistProgram={handlePersistProgram}
+        onPersistProposal={handlePersistProposal}
+        onPersistBatchPrograms={handlePersistBatchPrograms}
+      />
+    </div>
   );
 };
 

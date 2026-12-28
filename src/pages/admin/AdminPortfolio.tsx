@@ -4,6 +4,7 @@ import { getAllClientDatabases } from '../../lib/firebase';
 import { Plus, Trash2, Edit3, ExternalLink, Gamepad2, Briefcase } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { getExternalMainWebsiteUrl } from '../../utils/pwa';
+import { WebsiteContentWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 
 const AdminPortfolio: React.FC = () => {
   const [projects, setProjects] = useState<any[]>([]);
@@ -90,25 +91,27 @@ const AdminPortfolio: React.FC = () => {
   });
 
   return (
-    <div className="space-y-8">
-      <div className="flex items-center justify-end">
-        <div className="flex items-center gap-3">
-          <a
-            href={getExternalMainWebsiteUrl('/portfolio')}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center gap-1.5 px-4 py-2 bg-slate-100 dark:bg-slate-800 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium hover:bg-slate-200 transition-colors"
-          >
-            <ExternalLink size={15} /> View Live Showcase
-          </a>
-          <Link
-            to="/admin/portfolio/new"
-            className="flex items-center gap-2 bg-brand-red text-white px-4 py-2 rounded-lg text-sm font-bold hover:bg-red-700 shadow-md shadow-brand-red/20 transition-all"
-          >
-            <Plus size={16} /> Add Project / Game
-          </Link>
-        </div>
-      </div>
+    <div className="space-y-6">
+      <WebsiteContentWorkspaceNav
+        actions={
+          <>
+            <a
+              href={getExternalMainWebsiteUrl('/portfolio')}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-lg text-xs font-semibold hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+            >
+              <ExternalLink size={14} /> View Live Showcase
+            </a>
+            <Link
+              to="/admin/portfolio/new"
+              className="flex items-center gap-1.5 bg-[#B91C1C] text-white px-3.5 py-2 rounded-lg text-xs font-bold hover:bg-red-800 transition-all"
+            >
+              <Plus size={15} /> Add Project / Game
+            </Link>
+          </>
+        }
+      />
 
       {/* Filter Tabs */}
       <div className="flex items-center gap-2 border-b border-gray-200 dark:border-slate-800 pb-3">
@@ -202,7 +205,7 @@ const AdminPortfolio: React.FC = () => {
                           </div>
                           <div className="flex flex-wrap items-center gap-2 mt-0.5">
                             {p.embedUrl && (
-                              <span className="text-[11px] text-purple-600 dark:text-purple-400 font-mono">
+                              <span className="text-[11px] text-[#14284B] dark:text-slate-300 font-mono">
                                 On-page preview active
                               </span>
                             )}

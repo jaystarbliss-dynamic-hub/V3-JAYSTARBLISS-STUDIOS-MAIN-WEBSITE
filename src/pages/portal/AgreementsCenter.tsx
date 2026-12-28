@@ -56,6 +56,7 @@ import {
   type DocumentFolderRecord,
   type DocumentWizardCompletionPayload,
 } from '../../components/documents/DocumentCreationWizard';
+import { AdmissionsWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 
 interface AgreementsCenterProps {
   role?: 'admin' | 'staff' | 'parent' | 'school' | 'student';
@@ -1057,6 +1058,7 @@ const AgreementsCenter: React.FC<AgreementsCenterProps> = ({ role = 'staff' }) =
 
   return (
     <div className="space-y-6">
+      {isAdmin && <AdmissionsWorkspaceNav />}
       {/* Top Action & Filter Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
         <div>

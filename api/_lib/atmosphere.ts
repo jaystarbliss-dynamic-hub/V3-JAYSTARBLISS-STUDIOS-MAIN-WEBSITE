@@ -14,6 +14,7 @@ export type AtmosphereEventId =
 
 export type AtmosphereIntensity = 'subtle' | 'standard' | 'expressive';
 export type AtmosphereDeviceTier = 'low' | 'medium' | 'high';
+export type AtmosphereDefaultAppearance = 'auto' | 'light' | 'dark';
 
 export interface AtmosphereCoverageConfig {
   publicWebsite: boolean;
@@ -32,6 +33,8 @@ export interface AtmosphereScheduleEntry {
   season: AtmosphereSeasonId;
   event: AtmosphereEventId;
   intensity: AtmosphereIntensity;
+  /** Optional explicit default colour theme override for this scheduled window ('auto' uses season/event default) */
+  defaultAppearance?: AtmosphereDefaultAppearance;
   /** ISO date-time or YYYY-MM-DD in Africa/Lagos timezone */
   startAt: string;
   /** ISO date-time or YYYY-MM-DD in Africa/Lagos timezone */
@@ -46,6 +49,12 @@ export interface AtmosphereConfig {
   activeSeason: AtmosphereSeasonId;
   activeEvent: AtmosphereEventId;
   intensity: AtmosphereIntensity;
+  /** Optional explicit default colour theme override ('auto' uses configured/recommended season & event defaults) */
+  defaultAppearance?: AtmosphereDefaultAppearance;
+  /** Optional admin overrides for each season's recommended default appearance */
+  seasonDefaultAppearances?: Partial<Record<AtmosphereSeasonId, AtmosphereDefaultAppearance>>;
+  /** Optional admin overrides for each event's recommended default appearance */
+  eventDefaultAppearances?: Partial<Record<AtmosphereEventId, AtmosphereDefaultAppearance>>;
   timezone: 'Africa/Lagos';
   coverage: AtmosphereCoverageConfig;
   schedules: AtmosphereScheduleEntry[];
@@ -58,6 +67,8 @@ export interface ResolvedAtmosphereState {
   season: AtmosphereSeasonId;
   event: AtmosphereEventId;
   intensity: AtmosphereIntensity;
+  /** Recommended default site-wide appearance for users on Automatic mode ('auto' falls back to device preference) */
+  recommendedAppearance: AtmosphereDefaultAppearance;
   source: 'disabled' | 'emergency_disable' | 'manual' | 'schedule';
   matchedScheduleId: string | null;
   matchedScheduleLabel: string | null;
@@ -81,31 +92,127 @@ export interface AtmosphereRenderBudgets {
 export const ATMOSPHERE_SEASONS: Array<{
   id: AtmosphereSeasonId;
   label: string;
+  defaultAppearance: AtmosphereDefaultAppearance;
+  appearanceReason: string;
   description: string;
 }> = [
-  { id: 'none', label: 'None (Normal)', description: 'Standard Jaystarbliss appearance with no seasonal overlay.' },
-  { id: 'winter', label: 'Winter', description: 'Soft falling snow, heading & card snow crests, rolling snowballs, and gentle melting drifts.' },
-  { id: 'spring', label: 'Spring', description: 'Animated sprouting stems, unfolding leaves, blooming garden flowers, drifting petals, and butterflies.' },
-  { id: 'summer', label: 'Summer', description: 'Warm sunlit rays, swaying summer grass & shrubs, gentle shimmer, and a procedural 3D beach ball.' },
-  { id: 'autumn', label: 'Autumn', description: 'Drifting Canadian maple leaves in burnt orange, copper, and burgundy with soft amber twilight.' },
+  {
+    id: 'none',
+    label: 'None (Normal)',
+    defaultAppearance: 'auto',
+    appearanceReason: 'Follows each visitor’s device colour theme when no seasonal atmosphere is active.',
+    description: 'Standard Jaystarbliss appearance with no seasonal overlay.',
+  },
+  {
+    id: 'winter',
+    label: 'Winter',
+    defaultAppearance: 'dark',
+    appearanceReason: 'White falling snow, snow crests, and drifting flakes stand out crisply against a dark surface.',
+    description: 'Soft falling snow, heading & card snow crests, rolling snowballs, and gentle melting drifts.',
+  },
+  {
+    id: 'spring',
+    label: 'Spring',
+    defaultAppearance: 'light',
+    appearanceReason: 'A bright, airy appearance complements sprouting foliage, pastel blossoms, and butterflies.',
+    description: 'Animated sprouting stems, unfolding leaves, blooming garden flowers, drifting petals, and butterflies.',
+  },
+  {
+    id: 'summer',
+    label: 'Summer',
+    defaultAppearance: 'light',
+    appearanceReason: 'Warm sunlit rays and summer greenery feel vibrant and crisp in Light Mode.',
+    description: 'Warm sunlit rays, swaying summer grass & shrubs, gentle shimmer, and a procedural 3D beach ball.',
+  },
+  {
+    id: 'autumn',
+    label: 'Autumn',
+    defaultAppearance: 'dark',
+    appearanceReason: 'Deep evening surfaces highlight warm amber twilight, copper, and burgundy maple leaves.',
+    description: 'Drifting Canadian maple leaves in burnt orange, copper, and burgundy with soft amber twilight.',
+  },
 ];
 
 export const ATMOSPHERE_EVENTS: Array<{
   id: AtmosphereEventId;
   label: string;
+  defaultAppearance: AtmosphereDefaultAppearance;
+  appearanceReason: string;
   lunarVariable?: boolean;
   description: string;
 }> = [
-  { id: 'none', label: 'None', description: 'No special event visual motifs.' },
-  { id: 'christmas', label: 'Christmas', description: 'Pine sprigs, ornaments, bells, and warm fairy light twinkles.' },
-  { id: 'new_year', label: 'New Year', description: 'Festive sparkles, distant fireworks bursts, and celebratory ribbons.' },
-  { id: 'valentines_day', label: "Valentine's Day", description: 'Soft rose petals, delicate heart motes, and blush silk ribbons.' },
-  { id: 'easter', label: 'Easter', description: 'White lilies, spring blossoms, fluttering butterflies, and pastel egg accents.' },
-  { id: 'ramadan_kareem', label: 'Ramadan Kareem', lunarVariable: true, description: 'Swinging glowing lanterns, crescents, twinkling stars, and geometric arch accents (schedule dates manually each lunar year).' },
-  { id: 'eid_mubarak', label: 'Eid Mubarak', lunarVariable: true, description: 'Celebratory golden lanterns, crescents, sparkles, and geometric arch accents (schedule dates manually each lunar year).' },
-  { id: 'mothers_day', label: "Mother's Day", description: 'Blooming roses, carnations, peonies, and soft drifting petals.' },
-  { id: 'fathers_day', label: "Father's Day", description: 'Clean paper gliders, minimalist compass motifs, and crisp geometric lines.' },
-  { id: 'boys_day', label: "Boys' Day", description: 'Colourful paper planes, kites, playful toy rockets, and bright stars.' },
+  {
+    id: 'none',
+    label: 'None',
+    defaultAppearance: 'auto',
+    appearanceReason: 'Defers to the active season or device theme.',
+    description: 'No special event visual motifs.',
+  },
+  {
+    id: 'christmas',
+    label: 'Christmas',
+    defaultAppearance: 'dark',
+    appearanceReason: 'White falling snow, pine accents, and glowing fairy lights shine vividly against a dark backdrop.',
+    description: 'Pine sprigs, ornaments, bells, and warm fairy light twinkles.',
+  },
+  {
+    id: 'new_year',
+    label: 'New Year',
+    defaultAppearance: 'dark',
+    appearanceReason: 'A night-sky dark appearance complements fireworks bursts and festive sparkles.',
+    description: 'Festive sparkles, distant fireworks bursts, and celebratory ribbons.',
+  },
+  {
+    id: 'valentines_day',
+    label: "Valentine's Day",
+    defaultAppearance: 'light',
+    appearanceReason: 'A warm, bright appearance complements rose petals, soft heart motes, and blush silk ribbons.',
+    description: 'Soft rose petals, delicate heart motes, and blush silk ribbons.',
+  },
+  {
+    id: 'easter',
+    label: 'Easter',
+    defaultAppearance: 'light',
+    appearanceReason: 'A brighter, softer appearance complements white lilies, spring blossoms, and pastel accents.',
+    description: 'White lilies, spring blossoms, fluttering butterflies, and pastel egg accents.',
+  },
+  {
+    id: 'ramadan_kareem',
+    label: 'Ramadan Kareem',
+    defaultAppearance: 'dark',
+    appearanceReason: 'A deeper evening appearance complements glowing lanterns, crescents, and twinkling stars.',
+    lunarVariable: true,
+    description: 'Swinging glowing lanterns, crescents, twinkling stars, and geometric arch accents (schedule dates manually each lunar year).',
+  },
+  {
+    id: 'eid_mubarak',
+    label: 'Eid Mubarak',
+    defaultAppearance: 'light',
+    appearanceReason: 'A bright, celebratory daylight appearance complements festive golden accents and crescents.',
+    lunarVariable: true,
+    description: 'Celebratory golden lanterns, crescents, sparkles, and geometric arch accents (schedule dates manually each lunar year).',
+  },
+  {
+    id: 'mothers_day',
+    label: "Mother's Day",
+    defaultAppearance: 'light',
+    appearanceReason: 'A soft, bright appearance complements blooming roses, carnations, peonies, and drifting petals.',
+    description: 'Blooming roses, carnations, peonies, and soft drifting petals.',
+  },
+  {
+    id: 'fathers_day',
+    label: "Father's Day",
+    defaultAppearance: 'light',
+    appearanceReason: 'A crisp, clean light canvas complements paper gliders, compass motifs, and geometric lines.',
+    description: 'Clean paper gliders, minimalist compass motifs, and crisp geometric lines.',
+  },
+  {
+    id: 'boys_day',
+    label: "Boys' Day",
+    defaultAppearance: 'light',
+    appearanceReason: 'A bright, energetic daylight appearance complements colourful kites, paper planes, and stars.',
+    description: 'Colourful paper planes, kites, playful toy rockets, and bright stars.',
+  },
 ];
 
 const VALID_SEASONS = new Set<AtmosphereSeasonId>(['none', 'winter', 'spring', 'summer', 'autumn']);
@@ -122,6 +229,78 @@ const VALID_EVENTS = new Set<AtmosphereEventId>([
   'boys_day',
 ]);
 const VALID_INTENSITIES = new Set<AtmosphereIntensity>(['subtle', 'standard', 'expressive']);
+const VALID_APPEARANCES = new Set<AtmosphereDefaultAppearance>(['auto', 'light', 'dark']);
+
+export function getBuiltinSeasonAppearance(season: AtmosphereSeasonId): AtmosphereDefaultAppearance {
+  return ATMOSPHERE_SEASONS.find((s) => s.id === season)?.defaultAppearance || 'auto';
+}
+
+export function getBuiltinEventAppearance(event: AtmosphereEventId): AtmosphereDefaultAppearance {
+  return ATMOSPHERE_EVENTS.find((e) => e.id === event)?.defaultAppearance || 'auto';
+}
+
+export function getConfiguredSeasonAppearance(
+  season: AtmosphereSeasonId,
+  config?: Pick<AtmosphereConfig, 'seasonDefaultAppearances'> | null
+): AtmosphereDefaultAppearance {
+  if (season === 'none') return 'auto';
+  const override = config?.seasonDefaultAppearances?.[season];
+  if (override && VALID_APPEARANCES.has(override)) {
+    return override;
+  }
+  return getBuiltinSeasonAppearance(season);
+}
+
+export function getConfiguredEventAppearance(
+  event: AtmosphereEventId,
+  config?: Pick<AtmosphereConfig, 'eventDefaultAppearances'> | null
+): AtmosphereDefaultAppearance {
+  if (event === 'none') return 'auto';
+  const override = config?.eventDefaultAppearances?.[event];
+  if (override && VALID_APPEARANCES.has(override)) {
+    return override;
+  }
+  return getBuiltinEventAppearance(event);
+}
+
+export function resolveAtmosphereRecommendedAppearance(params: {
+  active: boolean;
+  season: AtmosphereSeasonId;
+  event: AtmosphereEventId;
+  override?: AtmosphereDefaultAppearance;
+  config?: Pick<AtmosphereConfig, 'seasonDefaultAppearances' | 'eventDefaultAppearances'> | null;
+}): AtmosphereDefaultAppearance {
+  if (!params.active) return 'auto';
+  if (params.override === 'light' || params.override === 'dark') {
+    return params.override;
+  }
+  if (params.event !== 'none') {
+    const eventAppearance = getConfiguredEventAppearance(params.event, params.config);
+    if (eventAppearance === 'light' || eventAppearance === 'dark') {
+      return eventAppearance;
+    }
+  }
+  if (params.season !== 'none') {
+    const seasonAppearance = getConfiguredSeasonAppearance(params.season, params.config);
+    if (seasonAppearance === 'light' || seasonAppearance === 'dark') {
+      return seasonAppearance;
+    }
+  }
+  return 'auto';
+}
+
+export function getActiveAtmosphereThemeLabel(resolved: Pick<ResolvedAtmosphereState, 'active' | 'season' | 'event' | 'matchedScheduleLabel'>): string | null {
+  if (!resolved.active) return null;
+  if (resolved.event !== 'none') {
+    const ev = ATMOSPHERE_EVENTS.find((e) => e.id === resolved.event);
+    if (ev) return ev.label;
+  }
+  if (resolved.season !== 'none') {
+    const sn = ATMOSPHERE_SEASONS.find((s) => s.id === resolved.season);
+    if (sn) return sn.label;
+  }
+  return resolved.matchedScheduleLabel || null;
+}
 
 export const DEFAULT_ATMOSPHERE_CONFIG: AtmosphereConfig = {
   enabled: false,
@@ -130,6 +309,9 @@ export const DEFAULT_ATMOSPHERE_CONFIG: AtmosphereConfig = {
   activeSeason: 'none',
   activeEvent: 'none',
   intensity: 'subtle',
+  defaultAppearance: 'auto',
+  seasonDefaultAppearances: {},
+  eventDefaultAppearances: {},
   timezone: 'Africa/Lagos',
   coverage: {
     publicWebsite: true,
@@ -157,6 +339,27 @@ export function sanitizeAtmosphereConfig(raw: unknown, updatedBy?: string): Atmo
   const intensity: AtmosphereIntensity = VALID_INTENSITIES.has(input.intensity)
     ? input.intensity
     : 'subtle';
+  const defaultAppearance: AtmosphereDefaultAppearance = VALID_APPEARANCES.has(input.defaultAppearance)
+    ? input.defaultAppearance
+    : 'auto';
+
+  const seasonDefaultAppearances: Partial<Record<AtmosphereSeasonId, AtmosphereDefaultAppearance>> = {};
+  if (input.seasonDefaultAppearances && typeof input.seasonDefaultAppearances === 'object') {
+    for (const [k, v] of Object.entries(input.seasonDefaultAppearances)) {
+      if (k !== 'none' && VALID_SEASONS.has(k as AtmosphereSeasonId) && VALID_APPEARANCES.has(v as AtmosphereDefaultAppearance)) {
+        seasonDefaultAppearances[k as AtmosphereSeasonId] = v as AtmosphereDefaultAppearance;
+      }
+    }
+  }
+
+  const eventDefaultAppearances: Partial<Record<AtmosphereEventId, AtmosphereDefaultAppearance>> = {};
+  if (input.eventDefaultAppearances && typeof input.eventDefaultAppearances === 'object') {
+    for (const [k, v] of Object.entries(input.eventDefaultAppearances)) {
+      if (k !== 'none' && VALID_EVENTS.has(k as AtmosphereEventId) && VALID_APPEARANCES.has(v as AtmosphereDefaultAppearance)) {
+        eventDefaultAppearances[k as AtmosphereEventId] = v as AtmosphereDefaultAppearance;
+      }
+    }
+  }
 
   const rawSchedules = Array.isArray(input.schedules) ? input.schedules.slice(0, 30) : [];
   const schedules: AtmosphereScheduleEntry[] = rawSchedules
@@ -168,6 +371,7 @@ export function sanitizeAtmosphereConfig(raw: unknown, updatedBy?: string): Atmo
       season: VALID_SEASONS.has(s.season) ? s.season : 'none',
       event: VALID_EVENTS.has(s.event) ? s.event : 'none',
       intensity: VALID_INTENSITIES.has(s.intensity) ? s.intensity : 'subtle',
+      ...(VALID_APPEARANCES.has(s.defaultAppearance) ? { defaultAppearance: s.defaultAppearance as AtmosphereDefaultAppearance } : {}),
       startAt: String(s.startAt || '').trim().slice(0, 40),
       endAt: String(s.endAt || '').trim().slice(0, 40),
       priority: Number.isFinite(Number(s.priority)) ? Math.max(0, Math.min(100, Math.round(Number(s.priority)))) : 10,
@@ -181,6 +385,9 @@ export function sanitizeAtmosphereConfig(raw: unknown, updatedBy?: string): Atmo
     activeSeason,
     activeEvent,
     intensity,
+    defaultAppearance,
+    seasonDefaultAppearances,
+    eventDefaultAppearances,
     timezone: 'Africa/Lagos',
     coverage: {
       publicWebsite: rawCoverage.publicWebsite !== false,
@@ -266,6 +473,7 @@ export function resolveEffectiveAtmosphere(
       season: 'none',
       event: 'none',
       intensity: config.intensity,
+      recommendedAppearance: 'auto',
       source: 'emergency_disable',
       matchedScheduleId: null,
       matchedScheduleLabel: null,
@@ -278,6 +486,7 @@ export function resolveEffectiveAtmosphere(
       season: 'none',
       event: 'none',
       intensity: config.intensity,
+      recommendedAppearance: 'auto',
       source: 'disabled',
       matchedScheduleId: null,
       matchedScheduleLabel: null,
@@ -291,6 +500,13 @@ export function resolveEffectiveAtmosphere(
       season: config.activeSeason,
       event: config.activeEvent,
       intensity: config.intensity,
+      recommendedAppearance: resolveAtmosphereRecommendedAppearance({
+        active: true,
+        season: config.activeSeason,
+        event: config.activeEvent,
+        override: config.defaultAppearance,
+        config,
+      }),
       source: 'manual',
       matchedScheduleId: null,
       matchedScheduleLabel: null,
@@ -325,6 +541,13 @@ export function resolveEffectiveAtmosphere(
       season: winner.season,
       event: winner.event,
       intensity: winner.intensity,
+      recommendedAppearance: resolveAtmosphereRecommendedAppearance({
+        active: true,
+        season: winner.season,
+        event: winner.event,
+        override: winner.defaultAppearance,
+        config,
+      }),
       source: 'schedule',
       matchedScheduleId: winner.id,
       matchedScheduleLabel: winner.label,
@@ -337,6 +560,13 @@ export function resolveEffectiveAtmosphere(
       season: config.activeSeason,
       event: config.activeEvent,
       intensity: config.intensity,
+      recommendedAppearance: resolveAtmosphereRecommendedAppearance({
+        active: true,
+        season: config.activeSeason,
+        event: config.activeEvent,
+        override: config.defaultAppearance,
+        config,
+      }),
       source: 'manual',
       matchedScheduleId: null,
       matchedScheduleLabel: null,
@@ -348,6 +578,7 @@ export function resolveEffectiveAtmosphere(
     season: 'none',
     event: 'none',
     intensity: config.intensity,
+    recommendedAppearance: 'auto',
     source: 'disabled',
     matchedScheduleId: null,
     matchedScheduleLabel: null,

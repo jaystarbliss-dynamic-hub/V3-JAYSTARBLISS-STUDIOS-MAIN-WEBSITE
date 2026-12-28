@@ -27,10 +27,18 @@ export const handler: Handler = async (event) => {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(400, { error: 'Enter a valid school administrator email.' });
     const existingSchool = await adminDb.collection('schools').where('name', '==', name).limit(1).get();
     if (!existingSchool.empty) return json(409, { error: 'A school with this name is already onboarded.' });
+    const emailKey = encodeURIComponent(email).replace(/\./g, '%2E');
+    const [existingRegSnap, existingUserSnap] = await Promise.all([
+      adminDb.collection('emailRegistry').doc(emailKey).get(),
+      adminDb.collection('users').where('email', '==', email).limit(1).get(),
+    ]);
+    if (existingRegSnap.exists || !existingUserSnap.empty) {
+      return json(409, { error: 'This email address is already registered. Duplicate emails are not allowed.' });
+    }
 
     const password = temporaryPassword(); let authUser;
     try { authUser = await adminAuth.createUser({ email, password, displayName: contactName, emailVerified: false }); }
-    catch (error: any) { if (error?.code === 'auth/email-already-exists') return json(409, { error: 'That administrator email already belongs to a Firebase account.' }); throw error; }
+    catch (error: any) { if (error?.code === 'auth/email-already-exists') return json(409, { error: 'This email address is already registered. Duplicate emails are not allowed.' }); throw error; }
 
     const schoolRef = adminDb.collection('schools').doc(); const code = requestedCode || schoolCode(name); const now = new Date();
     const tempPasswordExpiresAt = new Date(now.getTime() + 72 * 60 * 60 * 1000);
@@ -38,6 +46,7 @@ export const handler: Handler = async (event) => {
       await adminDb.runTransaction(async transaction => {
         transaction.set(schoolRef, { name, schoolCode: code, contactName, contactEmail: email, adminUid: authUser.uid, phone: phone || null, address: address || null, state: state || null, notes: notes || null, status: 'ACTIVE', onboardingStatus: 'APPROVED', createdBy: decoded.uid, createdAt: now, updatedAt: now });
         transaction.set(adminDb.collection('users').doc(authUser.uid), { uid: authUser.uid, name: contactName, fullName: contactName, email, role: 'SCHOOL', schoolId: schoolRef.id, schoolName: name, schoolCode: code, accountStatus: 'ACTIVE', forcePasswordReset: true, tempPasswordSingleUse: true, tempPasswordIssuedAt: now, tempPasswordExpiresAt, onboardingStatus: 'APPROVED', onboardingTourEligible: true, createdBy: decoded.uid, createdAt: now, updatedAt: now });
+        transaction.set(adminDb.collection('emailRegistry').doc(emailKey), { email, ownerId: authUser.uid, role: 'SCHOOL', claimedAt: now }, { merge: true });
         transaction.set(adminDb.collection('schoolOnboarding').doc(schoolRef.id), { schoolId: schoolRef.id, schoolName: name, administratorId: authUser.uid, administratorEmail: email, status: 'APPROVED', tempPasswordIssuedAt: now, tempPasswordExpiresAt, approvedBy: decoded.uid, createdBy: decoded.uid, createdAt: now, updatedAt: now });
         transaction.set(adminDb.collection('activityLogs').doc(), { type: 'school_onboarded', action: 'SCHOOL_ONBOARDED', message: `School ${name} was onboarded by an administrator.`, actorId: decoded.uid, userId: authUser.uid, userEmail: email, userType: 'SCHOOL', schoolId: schoolRef.id, schoolName: name, timestamp: now, details: { schoolCode: code, contactName, phone, address, state, status: 'ACTIVE', tempPasswordExpiresAt: tempPasswordExpiresAt.toISOString() } });
       });

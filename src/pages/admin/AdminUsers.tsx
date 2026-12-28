@@ -15,6 +15,7 @@ import {
   useRowActionMenu,
   type RowActionItem,
 } from '../../components/ui/RowActionMenu';
+import { SystemSecurityWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 
 const ROLE_OPTIONS = [
   ['USER', 'User (Default)'],
@@ -548,6 +549,7 @@ const AdminUsers: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      <SystemSecurityWorkspaceNav />
       {/* Onboarding Invite Modal */}
       {showInviteModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-labelledby="invite-user-title">

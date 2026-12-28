@@ -644,6 +644,7 @@ export function resolveProgrammeContractFee(
   const r = record && typeof record === "object" ? record : {};
   const fb = fallbackRecord && typeof fallbackRecord === "object" ? fallbackRecord : {};
   return resolvePositiveAmount(
+    r.parentAgreedFee,
     r.agreedFee,
     r.approvedFee,
     r.tuitionFee,
@@ -659,6 +660,7 @@ export function resolveProgrammeContractFee(
     r.price,
     r.billing?.baseAmount,
     r.billing?.amount,
+    fb.parentAgreedFee,
     fb.agreedFee,
     fb.approvedFee,
     fb.tuitionFee,

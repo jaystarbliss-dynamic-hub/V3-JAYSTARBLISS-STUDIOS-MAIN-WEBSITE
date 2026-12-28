@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { doc, getDoc, setDoc, collection, getDocs, query, limit, serverTimestamp } from 'firebase/firestore';
+import { useSearchParams } from 'react-router-dom';
+import { doc, getDoc, setDoc, deleteField, collection, getDocs, query, limit, serverTimestamp } from 'firebase/firestore';
 import {
   db,
   auth,
@@ -56,8 +57,10 @@ import { PasswordResetEmailTemplate } from '../../components/email/PasswordReset
 import { logBannerDiagnostic } from '../../lib/bannerDiagnostics';
 import { MARQUEE_BANNER_CACHE_KEY } from '../../components/ui/MarqueeBanner';
 import AdminAtmosphereSettingsPanel from '../../components/admin/AdminAtmosphereSettingsPanel';
+import AccountSignInMethods from '../../components/portal/AccountSignInMethods';
+import { SystemSecurityWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 
-type SettingsTab = 'general' | 'communications' | 'homepage' | 'atmosphere' | 'integrations';
+type SettingsTab = 'general' | 'communications' | 'homepage' | 'atmosphere' | 'integrations' | 'advanced';
 
 interface CustomChannel {
   id: string;
@@ -88,9 +91,22 @@ type ChannelEditTarget =
     };
 
 const AdminSettings: React.FC = () => {
-  const { theme, toggleTheme, isHighContrast, toggleHighContrast } = useTheme();
-  const [activeTab, setActiveTab] = useState<SettingsTab>('general');
+  const { themePreference, setTheme, isHighContrast, toggleHighContrast } = useTheme();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTabParam = searchParams.get('tab');
+  const [activeTab, setActiveTab] = useState<SettingsTab>(
+    initialTabParam === 'advanced' ? 'advanced' : 'general'
+  );
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const tabParam = searchParams.get('tab');
+    if (tabParam === 'advanced') {
+      setActiveTab('advanced');
+    } else if (activeTab === 'advanced') {
+      setActiveTab('general');
+    }
+  }, [searchParams]);
   const [saving, setSaving] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [message, setMessage] = useState({ type: '', text: '' });
@@ -148,8 +164,6 @@ const AdminSettings: React.FC = () => {
     instagram: string;
     cloudinaryCloudName: string;
     cloudinaryUploadPreset: string;
-    cloudinaryApiKey: string;
-    cloudinaryApiSecret: string;
     customChannels: CustomChannel[];
   }>({
     companyName: 'Jaystarbliss Studios',
@@ -170,8 +184,6 @@ const AdminSettings: React.FC = () => {
     instagram: '',
     cloudinaryCloudName: 'jaystarbliss',
     cloudinaryUploadPreset: 'jaystarbliss_cms',
-    cloudinaryApiKey: '',
-    cloudinaryApiSecret: '',
     customChannels: []
   });
 
@@ -195,11 +207,18 @@ const AdminSettings: React.FC = () => {
         const docSnap = await getDoc(docRef);
 
         if (docSnap.exists()) {
-          const data = docSnap.data();
+          const rawData = docSnap.data() || {};
+          const {
+            cloudinaryApiSecret: _discardSecret,
+            cloudinaryApiKey: _discardKey,
+            ...safeGlobalData
+          } = rawData;
           setSettings(prev => ({
             ...prev,
-            ...data,
-            customChannels: Array.isArray(data.customChannels) ? data.customChannels : prev.customChannels
+            ...safeGlobalData,
+            customChannels: Array.isArray(safeGlobalData.customChannels)
+              ? safeGlobalData.customChannels
+              : prev.customChannels
           }));
         }
 
@@ -215,7 +234,7 @@ const AdminSettings: React.FC = () => {
           setTestEmailRecipient(auth.currentUser.email);
         }
 
-        // Also check if cloudinary specific settings exist
+        // Load public Cloudinary configuration only (never load private secrets into client state)
         const cloudRef = doc(db, 'settings', 'cloudinary');
         const cloudSnap = await getDoc(cloudRef);
         if (cloudSnap.exists()) {
@@ -223,9 +242,7 @@ const AdminSettings: React.FC = () => {
           setSettings(prev => ({
             ...prev,
             cloudinaryCloudName: cData.cloudName || prev.cloudinaryCloudName,
-            cloudinaryUploadPreset: cData.uploadPreset || prev.cloudinaryUploadPreset,
-            cloudinaryApiKey: cData.apiKey || prev.cloudinaryApiKey,
-            cloudinaryApiSecret: cData.apiSecret || prev.cloudinaryApiSecret
+            cloudinaryUploadPreset: cData.uploadPreset || prev.cloudinaryUploadPreset
           }));
         }
       } catch (error) {
@@ -269,15 +286,16 @@ const AdminSettings: React.FC = () => {
       const user = auth.currentUser;
       const settingsRef = doc(db, 'settings', 'global');
 
-      await setDoc(
-        settingsRef,
-        {
-          ...settings,
-          updatedAt: serverTimestamp(),
-          updatedBy: user?.uid || 'unknown'
-        },
-        { merge: true }
-      );
+      const safeGlobalPayload: Record<string, unknown> = {
+        ...settings,
+        // Scrub any legacy private Cloudinary credentials from publicly readable settings docs
+        cloudinaryApiSecret: deleteField(),
+        cloudinaryApiKey: deleteField(),
+        updatedAt: serverTimestamp(),
+        updatedBy: user?.uid || 'unknown'
+      };
+
+      await setDoc(settingsRef, safeGlobalPayload, { merge: true });
 
       // Save Banner configuration to settings/banner
       const bannerRef = doc(db, 'settings', 'banner');
@@ -306,13 +324,15 @@ const AdminSettings: React.FC = () => {
         cacheCleared: true
       });
 
-      // Save public Cloudinary configuration (API secret is managed strictly server-side via environment variables)
+      // Save public Cloudinary configuration only; scrub any legacy secret fields
       const cloudinaryRef = doc(db, 'settings', 'cloudinary');
       await setDoc(
         cloudinaryRef,
         {
           cloudName: settings.cloudinaryCloudName || 'jaystarbliss',
           uploadPreset: settings.cloudinaryUploadPreset || 'jaystarbliss_cms',
+          apiSecret: deleteField(),
+          apiKey: deleteField(),
           updatedAt: serverTimestamp()
         },
         { merge: true }
@@ -839,16 +859,22 @@ const AdminSettings: React.FC = () => {
 
   return (
     <div className="max-w-6xl mx-auto pb-12 space-y-6">
+      <SystemSecurityWorkspaceNav />
+
       {/* Top Header Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-white tracking-tight">Settings</h1>
+          <h1 className="text-2xl font-bold text-[#14284B] dark:text-white tracking-tight">
+            {activeTab === 'advanced' ? 'Advanced System Tools' : 'Platform Settings'}
+          </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            Manage your platform settings and configuration.
+            {activeTab === 'advanced'
+              ? 'Super-Admin database replication, outbox recovery, access-directory maintenance, and failover controls.'
+              : 'Manage general platform configuration, communications, homepage messaging, atmosphere, and media storage.'}
           </p>
         </div>
 
-        {activeTab !== 'atmosphere' && (
+        {activeTab !== 'atmosphere' && activeTab !== 'advanced' && (
           <div className="flex items-center gap-3">
             {hasUnsavedChanges && (
               <span className="text-xs font-medium text-amber-600 dark:text-amber-400 whitespace-nowrap">
@@ -859,7 +885,7 @@ const AdminSettings: React.FC = () => {
               type="button"
               onClick={() => handleSaveAll()}
               disabled={saving}
-              className="inline-flex items-center gap-2 bg-brand-red hover:bg-red-700 disabled:opacity-60 text-white px-4 py-2.5 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+              className="inline-flex items-center gap-2 bg-[#B91C1C] hover:bg-red-800 disabled:opacity-60 text-white px-4 py-2.5 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
             >
               {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
               <span>{saving ? 'Saving...' : 'Save changes'}</span>
@@ -896,30 +922,37 @@ const AdminSettings: React.FC = () => {
         </div>
       )}
 
-      {/* Horizontal Navigation Tabs */}
-      <div className="border-b border-slate-200 dark:border-slate-800 overflow-x-auto">
-        <nav className="flex items-center gap-6 -mb-px" aria-label="Settings sections">
-          {tabs.map(tab => {
-            const Icon = tab.icon;
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-2 py-3 px-0.5 border-b-2 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  isActive
-                    ? 'border-brand-red text-brand-red dark:text-red-400'
-                    : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700'
-                }`}
-              >
-                <Icon size={16} className={isActive ? 'text-brand-red dark:text-red-400' : 'text-slate-400 dark:text-slate-500'} />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-      </div>
+      {/* Horizontal Navigation Tabs (Ordinary Platform Settings only) */}
+      {activeTab !== 'advanced' && (
+        <div className="border-b border-slate-200 dark:border-slate-800 overflow-x-auto">
+          <nav className="flex items-center gap-6 -mb-px" aria-label="Settings sections">
+            {tabs.map(tab => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(tab.id);
+                    if (searchParams.get('tab') === 'advanced') {
+                      setSearchParams({}, { replace: true });
+                    }
+                  }}
+                  className={`inline-flex items-center gap-2 py-3 px-0.5 border-b-2 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isActive
+                      ? 'border-[#B91C1C] text-[#14284B] dark:text-white'
+                      : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700'
+                  }`}
+                >
+                  <Icon size={16} className={isActive ? 'text-[#B91C1C]' : 'text-slate-400 dark:text-slate-500'} />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+      )}
 
       {/* Tab Content */}
       <form onSubmit={handleSaveAll} className="space-y-4">
@@ -951,11 +984,22 @@ const AdminSettings: React.FC = () => {
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => {
-                          if (theme === 'dark') toggleTheme();
-                        }}
+                        onClick={() => setTheme('system')}
                         className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                          theme === 'light'
+                          themePreference === 'system'
+                            ? 'border-brand-red bg-brand-red/5 text-brand-red dark:text-red-400'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <Monitor size={14} />
+                        <span>Automatic</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setTheme('light')}
+                        className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          themePreference === 'light'
                             ? 'border-brand-red bg-brand-red/5 text-brand-red dark:text-red-400'
                             : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
                         }`}
@@ -966,11 +1010,9 @@ const AdminSettings: React.FC = () => {
 
                       <button
                         type="button"
-                        onClick={() => {
-                          if (theme === 'light') toggleTheme();
-                        }}
+                        onClick={() => setTheme('dark')}
                         className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                          theme === 'dark'
+                          themePreference === 'dark'
                             ? 'border-brand-red bg-brand-red/10 text-red-400'
                             : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
                         }`}
@@ -1678,10 +1720,23 @@ const AdminSettings: React.FC = () => {
                       Cloudinary Settings &gt; Upload &gt; Upload Presets (Unsigned).
                     </p>
                   </div>
+
+                  <div className="md:col-span-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/40 px-3.5 py-2.5 flex items-start gap-2.5">
+                    <Shield size={15} className="text-[#14284B] dark:text-slate-300 shrink-0 mt-0.5" />
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      <span className="font-semibold text-[#14284B] dark:text-white">Server-side credential protection:</span>{' '}
+                      Private Cloudinary signing credentials are stored strictly in server environment variables and are never saved in browser-readable Firestore settings documents.
+                    </p>
+                  </div>
                 </div>
               </div>
             </section>
+          </div>
+        )}
 
+        {/* ================= ADVANCED SYSTEM TOOLS TAB (SUPER ADMIN ONLY) ================= */}
+        {activeTab === 'advanced' && (
+          <div className="space-y-4">
             {/* Dual-Database Failover & Incremental Outbox Replication */}
             <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 md:p-6">
               <div className="flex flex-col lg:flex-row gap-6 lg:gap-10">
@@ -2113,6 +2168,9 @@ const AdminSettings: React.FC = () => {
           </div>
         )}
       </form>
+
+      {/* Admin Personal Account & Sign-in Methods (Google Account Linking) */}
+      {activeTab === 'general' && <AccountSignInMethods roleLabel="admin" />}
 
       {/* ================= APPEARANCE & ATMOSPHERE TAB ================= */}
       {activeTab === 'atmosphere' && <AdminAtmosphereSettingsPanel />}

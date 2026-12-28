@@ -170,6 +170,31 @@ export const handler: Handler = async (event) => {
       }
     }
 
+    if (email) {
+      let existingEmailUser: any = null;
+      try {
+        existingEmailUser = await adminAuth.getUserByEmail(email);
+      } catch (e: any) {
+        if (e?.code !== 'auth/user-not-found') throw e;
+      }
+      if (existingEmailUser) {
+        return json(409, {
+          error: 'This email address is already registered. Duplicate emails are not allowed.',
+        });
+      }
+      const emailKey = encodeURIComponent(email).replace(/\./g, '%2E');
+      const [regSnap, userEmailSnap, parentEmailSnap] = await Promise.all([
+        adminDb.collection('emailRegistry').doc(emailKey).get(),
+        adminDb.collection('users').where('email', '==', email).limit(1).get(),
+        adminDb.collection('parents').where('email', '==', email).limit(1).get(),
+      ]);
+      if (regSnap.exists || !userEmailSnap.empty || !parentEmailSnap.empty) {
+        return json(409, {
+          error: 'This email address is already registered. Duplicate emails are not allowed.',
+        });
+      }
+    }
+
     const syntheticEmail = `student-${randomBytes(10).toString('hex')}@jbs-portal.local`;
     const authUser = await adminAuth.createUser({
       email: email || syntheticEmail,
@@ -178,6 +203,13 @@ export const handler: Handler = async (event) => {
       disabled: false,
     });
     createdUid = authUser.uid;
+    if (email) {
+      const emailKey = encodeURIComponent(email).replace(/\./g, '%2E');
+      await adminDb.collection('emailRegistry').doc(emailKey).set(
+        { email, ownerId: authUser.uid, role: 'STUDENT', claimedAt: new Date() },
+        { merge: true }
+      ).catch(() => undefined);
+    }
     const studentRef = adminDb.collection('individualStudents').doc();
     const now = new Date();
     const schoolName = resolvedSchool

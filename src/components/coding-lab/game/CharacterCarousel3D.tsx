@@ -17,6 +17,7 @@ import type {
   HeroStyleId,
 } from '../../../../api/_lib/coding-lab-game/types';
 import { CompanionModel3D } from './three/CharacterRig3D';
+import { getCachedPbrMaps, getContactShadowTexture } from './three/proceduralTextures';
 import {
   CODING_LAB_COMPANIONS,
   CompanionAvatarBadge,
@@ -63,6 +64,10 @@ const CompanionTurntableStage: React.FC<{
   const characterWrapRef = useRef<THREE.Group>(null);
   const transitionRef = useRef(0);
 
+  const pedestalPbr = useMemo(() => getCachedPbrMaps('marble', 2, 2, 4), []);
+  const metalPbr = useMemo(() => getCachedPbrMaps('brushed_metal', 2, 1, 4), []);
+  const contactShadowTex = useMemo(() => getContactShadowTexture(), []);
+
   useEffect(() => {
     transitionRef.current = reducedMotion ? 1 : 0;
   }, [heroId, reducedMotion]);
@@ -75,8 +80,17 @@ const CompanionTurntableStage: React.FC<{
     }
     const p = 1 - Math.pow(1 - transitionRef.current, 3);
     if (characterWrapRef.current) {
-      let s = 1.65 * (0.82 + 0.18 * p);
-      let bob = reducedMotion ? 0 : Math.sin(t * 2.2) * 0.045;
+      // Balanced framing scale so every companion (tall rockets, wide drones, mechs) fits completely at one glance
+      const heroBaseScale =
+        heroId === 'star_rocket'
+          ? 1.06
+          : heroId === 'hover_drone' || heroId === 'prism_drone'
+            ? 1.12
+            : heroId === 'builder_mech'
+              ? 1.14
+              : 1.18;
+      let s = heroBaseScale * (0.86 + 0.14 * p);
+      let bob = reducedMotion ? 0 : Math.sin(t * 2.1) * 0.032;
       let rotY = 0;
       let rotZ = 0;
 
@@ -86,18 +100,18 @@ const CompanionTurntableStage: React.FC<{
           const rp = age / 1.35;
           const env = Math.sin(rp * Math.PI);
           if (reaction.motion === 'hop' || reaction.motion === 'cheer' || reaction.motion === 'boost') {
-            bob += Math.abs(Math.sin(rp * Math.PI * 2)) * 0.34 * env;
-            s *= 1 + 0.08 * env;
+            bob += Math.abs(Math.sin(rp * Math.PI * 2)) * 0.24 * env;
+            s *= 1 + 0.05 * env;
           } else if (reaction.motion === 'spin') {
             rotY = rp * Math.PI * 2;
-            bob += 0.15 * env;
+            bob += 0.11 * env;
           } else if (reaction.motion === 'wiggle' || reaction.motion === 'beep') {
-            rotZ = Math.sin(age * 24) * 0.22 * env;
-            bob += 0.08 * env;
+            rotZ = Math.sin(age * 24) * 0.18 * env;
+            bob += 0.06 * env;
           } else if (reaction.motion === 'tilt') {
-            rotZ = 0.2 * env;
+            rotZ = 0.16 * env;
           } else if (reaction.motion === 'wave' || reaction.motion === 'salute') {
-            bob += 0.1 * env;
+            bob += 0.07 * env;
           }
         }
       }
@@ -105,10 +119,12 @@ const CompanionTurntableStage: React.FC<{
       characterWrapRef.current.scale.set(s, s, s);
       const baseLift =
         heroId === 'star_rocket'
-          ? 0.25
-          : heroId === 'prism_drone' || heroId === 'hover_drone' || heroId === 'sky_bird'
-            ? 0.2
-            : 0.1;
+          ? -0.04
+          : heroId === 'prism_drone' || heroId === 'hover_drone'
+            ? -0.14
+            : heroId === 'sky_bird'
+              ? -0.2
+              : -0.24;
       characterWrapRef.current.position.y = baseLift + bob;
       characterWrapRef.current.rotation.y = rotY;
       characterWrapRef.current.rotation.z = rotZ;
@@ -116,32 +132,47 @@ const CompanionTurntableStage: React.FC<{
   });
 
   return (
-    <group position={[0, -0.35, 0]}>
-      {/* Smooth Rounded Display Pedestal */}
-      <mesh position={[0, -0.46, 0]} receiveShadow>
-        <cylinderGeometry args={[1.05, 1.18, 0.22, 48]} />
-        <meshStandardMaterial
+    <group position={[0, -0.34, 0]}>
+      {/* Photorealistic Veined Marble & Brushed Metal Display Pedestal */}
+      <mesh position={[0, -0.38, 0]} receiveShadow>
+        <cylinderGeometry args={[0.92, 1.04, 0.18, 56]} />
+        <meshPhysicalMaterial
           color={isDark ? '#1E293B' : '#FFFFFF'}
-          roughness={0.36}
-          metalness={0.14}
+          map={isDark ? metalPbr?.map : pedestalPbr?.map}
+          bumpMap={isDark ? metalPbr?.bumpMap : pedestalPbr?.bumpMap}
+          bumpScale={0.008}
+          roughnessMap={isDark ? metalPbr?.roughnessMap : pedestalPbr?.roughnessMap}
+          roughness={isDark ? 0.34 : 0.2}
+          metalness={isDark ? 0.42 : 0.08}
+          clearcoat={0.68}
+          clearcoatRoughness={0.14}
         />
       </mesh>
-      {/* Subtle Coloured Trim Ring */}
-      <mesh position={[0, -0.355, 0]} rotation={[Math.PI / 2, 0, 0]}>
-        <torusGeometry args={[1.02, 0.032, 16, 48]} />
-        <meshStandardMaterial
+      {/* Brushed Anodized Accent Trim Ring */}
+      <mesh position={[0, -0.292, 0]} rotation={[Math.PI / 2, 0, 0]}>
+        <torusGeometry args={[0.9, 0.026, 18, 56]} />
+        <meshPhysicalMaterial
           color={pedestalColor}
-          roughness={0.28}
-          metalness={0.26}
+          bumpMap={metalPbr?.bumpMap}
+          bumpScale={0.004}
+          roughness={0.22}
+          metalness={0.65}
+          clearcoat={0.7}
         />
       </mesh>
-      {/* Soft Ground Contact Shadow Disc */}
-      <mesh position={[0, -0.34, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-        <circleGeometry args={[0.64, 36]} />
-        <meshBasicMaterial color="#0F172A" transparent opacity={isDark ? 0.36 : 0.14} />
+      {/* Soft Radial Contact Shadow Disc */}
+      <mesh position={[0, -0.285, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <planeGeometry args={[1.38, 1.38]} />
+        <meshBasicMaterial
+          map={contactShadowTex ?? undefined}
+          color="#0F172A"
+          transparent
+          opacity={isDark ? 0.72 : 0.45}
+          depthWrite={false}
+        />
       </mesh>
 
-      {/* Active 3D Companion */}
+      {/* Active Photorealistic 3D Companion */}
       <group ref={characterWrapRef}>
         <CompanionModel3D
           heroStyle={heroId}
@@ -337,19 +368,28 @@ export const CharacterCarousel3D: React.FC<CharacterCarousel3DProps> = ({
             <Canvas
               shadows={!webglStatus.software}
               dpr={webglStatus.software ? 1 : [1, 2]}
-              camera={{ position: [0, 0.65, 3.25], fov: 36 }}
-              gl={{ antialias: !webglStatus.software, alpha: true }}
+              camera={{ position: [0, 0.72, 4.35], fov: 33 }}
+              gl={{
+                antialias: !webglStatus.software,
+                alpha: true,
+                toneMapping: THREE.ACESFilmicToneMapping,
+                toneMappingExposure: 1.08,
+                outputColorSpace: THREE.SRGBColorSpace,
+              }}
             >
               <ShowcaseStudioEnv />
-              <ambientLight intensity={isDark ? 0.55 : 0.72} />
-              <hemisphereLight args={['#F0F9FF', '#CBD5E1', isDark ? 0.55 : 0.85]} />
+              <hemisphereLight args={['#F0F9FF', '#CBD5E1', isDark ? 0.55 : 0.92]} />
               <directionalLight
-                position={[3.5, 5.5, 4]}
-                intensity={1.35}
+                position={[3.8, 6.2, 4.4]}
+                intensity={1.75}
+                color="#FFF7ED"
                 castShadow={!webglStatus.software}
-                shadow-mapSize={[512, 512]}
+                shadow-mapSize={[1024, 1024]}
+                shadow-bias={-0.0004}
+                shadow-normalBias={0.02}
               />
-              <directionalLight position={[-3.5, 2.2, -3]} intensity={0.45} color="#BAE6FD" />
+              <directionalLight position={[-3.8, 2.8, -3.4]} intensity={0.72} color="#BAE6FD" />
+              <directionalLight position={[0.4, 3.2, -4.5]} intensity={0.5} color="#E0F2FE" />
 
               <CompanionTurntableStage
                 heroId={currentCompanion.id}
@@ -360,15 +400,16 @@ export const CharacterCarousel3D: React.FC<CharacterCarousel3DProps> = ({
               />
 
               <OrbitControls
+                target={[0, 0.04, 0]}
                 enablePan={false}
                 enableDamping
                 dampingFactor={0.08}
-                minDistance={2.35}
-                maxDistance={4.35}
-                minPolarAngle={Math.PI / 3.4}
+                minDistance={3.1}
+                maxDistance={5.8}
+                minPolarAngle={Math.PI / 3.6}
                 maxPolarAngle={Math.PI / 1.92}
                 autoRotate={autoRotate && !reducedMotion}
-                autoRotateSpeed={1.25}
+                autoRotateSpeed={1.2}
               />
             </Canvas>
           ) : (

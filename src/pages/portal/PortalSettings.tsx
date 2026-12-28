@@ -30,6 +30,8 @@ import {
   ArrowRight,
   Trash2,
   AlertTriangle,
+  Monitor,
+  Sparkles,
 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { auth, db } from '../../lib/firebase';
@@ -68,8 +70,18 @@ import {
 import { billingPost } from '../../lib/billing';
 import { clearAllPortalCaches } from '../../lib/portalDataCache';
 import { clearAcademicSyncMemoryCache } from '../../lib/academicSyncEngine';
+import AccountSignInMethods from '../../components/portal/AccountSignInMethods';
+import { isSyntheticLocalEmail } from '../../../api/_lib/student-google-auth-core';
 
 type SettingsTab = 'profile' | 'appearance' | 'security' | 'notifications';
+
+export interface PortalSettingsProps {
+  initialTab?: SettingsTab;
+  mode?: 'full' | 'profile-only';
+  profileTitle?: string;
+  profileSubtitle?: string;
+  settingsLinkPath?: string;
+}
 
 interface TeachingProgrammeOption {
   id: string;
@@ -78,12 +90,26 @@ interface TeachingProgrammeOption {
   fields: Array<{ id: string; title: string; parentId: string }>;
 }
 
-export const PortalSettings: React.FC = () => {
+export const PortalSettings: React.FC<PortalSettingsProps> = ({
+  initialTab = 'profile',
+  mode = 'full',
+  profileTitle,
+  profileSubtitle,
+  settingsLinkPath,
+}) => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { theme, toggleTheme, isHighContrast, toggleHighContrast } = useTheme();
+  const {
+    themePreference,
+    resolvedTheme,
+    seasonalDefaultTheme,
+    seasonalThemeLabel,
+    setTheme,
+    isHighContrast,
+    toggleHighContrast,
+  } = useTheme();
   const { toast } = useToast();
-  const [activeTab, setActiveTab] = useState<SettingsTab>('profile');
+  const [activeTab, setActiveTab] = useState<SettingsTab>(mode === 'profile-only' ? 'profile' : initialTab);
   const [role, setRole] = useState('student');
   const [fullName, setFullName] = useState('');
   const [username, setUsername] = useState('');
@@ -138,6 +164,27 @@ export const PortalSettings: React.FC = () => {
   const pathRole = location.pathname.split('/')[2] || '';
 
   useEffect(() => {
+    if (mode === 'profile-only') {
+      setActiveTab('profile');
+    } else if (location.hash === '#subjects-i-teach') {
+      setActiveTab('profile');
+    } else if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [mode, initialTab, location.hash]);
+
+  useEffect(() => {
+    if (location.hash !== '#subjects-i-teach') return;
+    const timer = window.setTimeout(() => {
+      const target = document.getElementById('subjects-i-teach');
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [location.hash, activeTab, loadingSubjects]);
+
+  useEffect(() => {
     const user = auth.currentUser;
     const resolvedRole =
       pathRole === 'staff' || pathRole === 'school' || pathRole === 'parent' || pathRole === 'student'
@@ -157,12 +204,19 @@ export const PortalSettings: React.FC = () => {
     setWhatsapp('');
     setPhotoURL('');
 
-    setEmail(
+    const initialEmailCandidate = isMasquerading
+      ? effectiveAuth.effectiveEmail || ''
+      : effectiveAuth.effectiveEmail || user?.email || '';
+    const safeInitialEmail =
+      resolvedRole === 'student' && isSyntheticLocalEmail(initialEmailCandidate)
+        ? ''
+        : initialEmailCandidate;
+    setEmail(safeInitialEmail);
+    setEmailVerified(
       isMasquerading
-        ? effectiveAuth.effectiveEmail || ''
-        : effectiveAuth.effectiveEmail || user?.email || ''
+        ? true
+        : Boolean(user?.emailVerified && (!isSyntheticLocalEmail(user?.email) || resolvedRole !== 'student'))
     );
-    setEmailVerified(isMasquerading ? true : Boolean(user?.emailVerified));
     setFullName(
       isMasquerading
         ? effectiveAuth.effectiveName || ''
@@ -192,7 +246,13 @@ export const PortalSettings: React.FC = () => {
             if (resolvedRole === 'student' && data.username) {
               setUsername(normalizeUsername(String(data.username)));
             }
-            if (data.email) setEmail(String(data.email));
+            if (data.email && !(resolvedRole === 'student' && isSyntheticLocalEmail(String(data.email)))) {
+              setEmail(String(data.email));
+            }
+            if (resolvedRole === 'student' && data.profileEmailVerified === true && data.verifiedProfileEmail) {
+              setEmail(String(data.verifiedProfileEmail));
+              setEmailVerified(true);
+            }
             if (data.phone) setPhone(String(data.phone));
             if (data.whatsapp || data.whatsappContact) {
               setWhatsapp(String(data.whatsapp || data.whatsappContact));
@@ -277,8 +337,12 @@ export const PortalSettings: React.FC = () => {
                 if (sData.username) {
                   setUsername(normalizeUsername(String(sData.username)));
                 }
-                if (sData.email) {
+                if (sData.email && !isSyntheticLocalEmail(String(sData.email))) {
                   setEmail(String(sData.email));
+                }
+                if (sData.profileEmailVerified === true && sData.verifiedProfileEmail) {
+                  setEmail(String(sData.verifiedProfileEmail));
+                  setEmailVerified(true);
                 }
                 if (sData.phone) {
                   setPhone(String(sData.phone));
@@ -748,7 +812,11 @@ export const PortalSettings: React.FC = () => {
       const cleanPhone = phone.trim();
       const cleanWhatsapp = whatsapp.trim();
       const cleanPhoto = photoURL.trim();
-      if (!cleanName || !cleanEmail) throw new Error('Full name and email are required.');
+      if (!cleanName) throw new Error('Full name is required.');
+      if (role !== 'student' && !cleanEmail) throw new Error('Full name and email are required.');
+      if (role === 'student' && cleanEmail && isSyntheticLocalEmail(cleanEmail)) {
+        throw new Error('Please enter a valid personal email address.');
+      }
       if (role === 'student' && (cleanUsername.length < 3 || cleanUsername.length > 30)) {
         throw new Error('Student username must be 3–30 characters.');
       }
@@ -791,7 +859,7 @@ export const PortalSettings: React.FC = () => {
             : {}),
         });
 
-        if (cleanEmail !== (user.email || '').toLowerCase()) {
+        if (role !== 'student' && cleanEmail && cleanEmail !== (user.email || '').toLowerCase()) {
           try {
             await updateEmail(user, cleanEmail);
           } catch (authError: any) {
@@ -838,7 +906,7 @@ export const PortalSettings: React.FC = () => {
               ...(!(role === 'student' && isSchoolOnboardedStudent) && isValidTutorPhotoUrl(cleanPhoto)
                 ? { photoURL: cleanPhoto }
                 : {}),
-              email: cleanEmail,
+              ...(role !== 'student' ? { email: cleanEmail } : {}),
               phone: cleanPhone,
               whatsapp: cleanWhatsapp,
               whatsappContact: cleanWhatsapp,
@@ -947,89 +1015,103 @@ export const PortalSettings: React.FC = () => {
     }
   };
 
+  const resolvedSettingsPath =
+    settingsLinkPath ||
+    (role === 'staff'
+      ? '/portal/staff/settings'
+      : role === 'school'
+      ? '/portal/school/settings'
+      : role === 'parent'
+      ? '/portal/parent/settings'
+      : '/portal/student/settings');
+
+  const isProfileOnly = mode === 'profile-only';
+  const headingText = isProfileOnly
+    ? profileTitle || (role === 'school' ? 'School Profile' : 'My Profile')
+    : 'Settings';
+  const subtitleText = isProfileOnly
+    ? profileSubtitle ||
+      (role === 'school'
+        ? 'Manage your school identity, contact channels, logo, and sign-in security.'
+        : 'Manage your tutor details, portrait photo, sign-in methods, and teaching subjects.')
+    : 'Manage your account and preferences';
+
   return (
     <div className="max-w-5xl mx-auto pb-12 space-y-6">
       <SEO
-        title="Account Preferences & Settings | Jaystarbliss Studios"
+        title={isProfileOnly ? `${headingText} | Jaystarbliss Studios` : 'Account Preferences & Settings | Jaystarbliss Studios'}
         description="Manage your portal profile, teaching programmes, appearance, security and notifications."
         noindex
       />
 
-      {/* Top Settings Header with subtle geometric crimson accent */}
+      {/* Top Settings / Profile Header */}
       <header className="relative overflow-hidden rounded-2xl bg-white dark:bg-[#111114] border border-slate-200/80 dark:border-zinc-800 px-6 py-6 sm:px-8 sm:py-7">
-        {/* Decorative concentric arcs matching the Settings header design */}
-        <svg
-          aria-hidden="true"
-          viewBox="0 0 420 180"
-          fill="none"
-          className="pointer-events-none select-none absolute -right-4 -top-6 h-[190px] w-[360px] sm:w-[420px] opacity-80 dark:opacity-35"
-        >
-          <path
-            d="M110 195C130 92 215 18 335 -10L430 -10L430 195H110Z"
-            fill="#FCE7F3"
-            className="dark:fill-rose-950/50"
-            fillOpacity="0.55"
-          />
-          <path
-            d="M190 195C214 115 288 52 430 22V195H190Z"
-            fill="#FBCFE8"
-            className="dark:fill-rose-900/45"
-            fillOpacity="0.6"
-          />
-          <path
-            d="M278 195C302 138 354 96 430 76V195H278Z"
-            fill="#F9A8D4"
-            className="dark:fill-rose-800/45"
-            fillOpacity="0.45"
-          />
-        </svg>
+        <div className="relative z-10 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-4 min-w-0">
+            <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-slate-100 dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 flex items-center justify-center shrink-0">
+              {isProfileOnly ? (
+                <User size={24} className="text-[#14284B] dark:text-zinc-100" strokeWidth={1.9} />
+              ) : (
+                <Settings size={24} className="text-[#B91C1C] dark:text-red-400" strokeWidth={1.9} />
+              )}
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#14284B] dark:text-zinc-100">
+                {headingText}
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-zinc-400 mt-0.5">
+                {subtitleText}
+              </p>
+            </div>
+          </div>
 
-        <div className="relative z-10 flex items-center gap-4">
-          <div className="w-13 h-13 sm:w-14 sm:h-14 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-100 dark:border-rose-900/60 flex items-center justify-center shrink-0">
-            <Settings size={26} className="text-[#991B1B] dark:text-rose-400" strokeWidth={1.9} />
-          </div>
-          <div className="min-w-0">
-            <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-zinc-100">
-              Settings
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-zinc-400 mt-0.5">
-              Manage your account and preferences
-            </p>
-          </div>
+          {isProfileOnly && (
+            <button
+              type="button"
+              onClick={() => navigate(resolvedSettingsPath)}
+              className="inline-flex items-center gap-2 self-start sm:self-auto px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-900 text-xs font-semibold text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer shrink-0"
+            >
+              <Settings size={14} className="text-[#B91C1C] dark:text-red-400" />
+              <span>Appearance, Security & Notifications</span>
+              <ArrowRight size={13} />
+            </button>
+          )}
         </div>
       </header>
 
-      {/* Horizontal Category Tab Bar */}
-      <nav
-        aria-label="Settings sections"
-        className="flex items-center gap-2.5 overflow-x-auto scrollbar-none pb-1"
-      >
-        {(
-          [
-            ['profile', 'Profile & Account', User],
-            ['appearance', 'Appearance', Palette],
-            ['security', 'Security', ShieldCheck],
-            ['notifications', 'Notifications', Bell],
-          ] as const
-        ).map(([id, label, Icon]) => {
-          const isActive = activeTab === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setActiveTab(id)}
-              className={`px-4 py-2.5 rounded-full text-xs sm:text-[13px] font-semibold whitespace-nowrap inline-flex items-center gap-2 transition-all cursor-pointer ${
-                isActive
-                  ? 'bg-[#991B1B] text-white shadow-sm'
-                  : 'bg-white dark:bg-[#111114] text-slate-700 dark:text-zinc-300 border border-slate-200/90 dark:border-zinc-800 hover:border-slate-300 dark:hover:border-zinc-700 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <Icon size={15} className={isActive ? 'text-white' : 'text-slate-500 dark:text-zinc-400'} />
-              <span>{label}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* Horizontal Category Tab Bar (hidden in profile-only mode) */}
+      {!isProfileOnly && (
+        <nav
+          aria-label="Settings sections"
+          className="flex items-center gap-1 border-b border-slate-200 dark:border-zinc-800 overflow-x-auto no-scrollbar"
+        >
+          {(
+            [
+              ['profile', 'Profile & Account', User],
+              ['appearance', 'Appearance', Palette],
+              ['security', 'Security', ShieldCheck],
+              ['notifications', 'Notifications', Bell],
+            ] as const
+          ).map(([id, label, Icon]) => {
+            const isActive = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`px-4 py-3 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-2 border-b-2 -mb-px transition-colors cursor-pointer ${
+                  isActive
+                    ? 'border-[#B91C1C] text-[#14284B] dark:text-white'
+                    : 'border-transparent text-slate-600 dark:text-zinc-400 hover:text-[#14284B] dark:hover:text-white hover:border-slate-300 dark:hover:border-zinc-700'
+                }`}
+              >
+                <Icon size={15} className={isActive ? 'text-[#B91C1C] dark:text-red-400' : 'text-slate-400 dark:text-zinc-500'} />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
 
       {/* TAB 1: PROFILE & ACCOUNT */}
       {activeTab === 'profile' && (
@@ -1074,12 +1156,21 @@ export const PortalSettings: React.FC = () => {
                         <span>Email Address</span>
                       </span>
                       <input
-                        required
+                        required={role !== 'student'}
+                        readOnly={role === 'student' && !effectiveAuth.isMasquerading}
                         type="email"
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
-                        placeholder="name@example.com"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/50 dark:bg-[#09090B] text-sm text-slate-900 dark:text-zinc-100 outline-none transition-colors focus:border-[#991B1B] focus:bg-white dark:focus:bg-[#09090B] focus:ring-2 focus:ring-[#991B1B]/15"
+                        placeholder={
+                          role === 'student'
+                            ? 'Manage & verify below in Account & Sign-in Methods'
+                            : 'name@example.com'
+                        }
+                        className={`w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-800 text-sm outline-none transition-colors ${
+                          role === 'student' && !effectiveAuth.isMasquerading
+                            ? 'bg-slate-100/80 dark:bg-zinc-900/60 text-slate-600 dark:text-zinc-400 cursor-not-allowed'
+                            : 'bg-slate-50/50 dark:bg-[#09090B] text-slate-900 dark:text-zinc-100 focus:border-[#991B1B] focus:bg-white dark:focus:bg-[#09090B] focus:ring-2 focus:ring-[#991B1B]/15'
+                        }`}
                       />
                     </label>
 
@@ -1208,33 +1299,39 @@ export const PortalSettings: React.FC = () => {
 
               {/* Bottom Verification Strip + Primary Save CTA */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
-                <div className="flex-1 rounded-xl bg-slate-50 dark:bg-zinc-900/70 border border-slate-200/70 dark:border-zinc-800 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5">
-                    {emailVerified ? (
-                      <span className="w-5 h-5 rounded-full bg-[#991B1B] text-white inline-flex items-center justify-center shrink-0">
-                        <Check size={12} strokeWidth={3} />
+                {role !== 'student' ? (
+                  <div className="flex-1 rounded-xl bg-slate-50 dark:bg-zinc-900/70 border border-slate-200/70 dark:border-zinc-800 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      {emailVerified ? (
+                        <span className="w-5 h-5 rounded-full bg-[#991B1B] text-white inline-flex items-center justify-center shrink-0">
+                          <Check size={12} strokeWidth={3} />
+                        </span>
+                      ) : (
+                        <AlertCircle size={18} className="text-[#991B1B] dark:text-rose-400 shrink-0" />
+                      )}
+                      <span className="text-xs sm:text-[13px] font-medium text-slate-700 dark:text-zinc-200">
+                        {emailVerified
+                          ? 'Your email address is verified'
+                          : 'Verify your email address to keep account recovery enabled'}
                       </span>
-                    ) : (
-                      <AlertCircle size={18} className="text-[#991B1B] dark:text-rose-400 shrink-0" />
-                    )}
-                    <span className="text-xs sm:text-[13px] font-medium text-slate-700 dark:text-zinc-200">
-                      {emailVerified
-                        ? 'Your email address is verified'
-                        : 'Verify your email address to keep account recovery enabled'}
-                    </span>
-                  </div>
+                    </div>
 
-                  {!emailVerified && (
-                    <button
-                      type="button"
-                      disabled={sendingVerification}
-                      onClick={() => void sendVerification()}
-                      className="px-3.5 py-1.5 rounded-lg bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-900 hover:bg-slate-800 dark:hover:bg-white text-xs font-semibold disabled:opacity-50 cursor-pointer transition-colors"
-                    >
-                      {sendingVerification ? 'Sending...' : 'Send Verification'}
-                    </button>
-                  )}
-                </div>
+                    {!emailVerified && (
+                      <button
+                        type="button"
+                        disabled={sendingVerification}
+                        onClick={() => void sendVerification()}
+                        className="px-3.5 py-1.5 rounded-lg bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-900 hover:bg-slate-800 dark:hover:bg-white text-xs font-semibold disabled:opacity-50 cursor-pointer transition-colors"
+                      >
+                        {sendingVerification ? 'Sending...' : 'Send Verification'}
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex-1 text-xs text-slate-500 dark:text-zinc-400">
+                    Manage your verified email address and Google sign-in connection in the section below.
+                  </div>
+                )}
 
                 <button
                   type="submit"
@@ -1256,6 +1353,17 @@ export const PortalSettings: React.FC = () => {
               </div>
             </section>
           </form>
+
+          {/* ACCOUNT & SIGN-IN METHODS (Verified Email + Google Account Linking for all roles) */}
+          {!effectiveAuth.isMasquerading && (
+            <AccountSignInMethods
+              roleLabel={role}
+              onEmailUpdated={(verifiedEmail) => {
+                setEmail(verifiedEmail);
+                setEmailVerified(true);
+              }}
+            />
+          )}
 
           {/* Standalone Change Password Bar (Directly matching the mockup) */}
           <section className="bg-white dark:bg-[#111114] rounded-2xl border border-slate-200/80 dark:border-zinc-800 px-6 py-5 sm:px-8 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -1619,28 +1727,32 @@ export const PortalSettings: React.FC = () => {
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-2xl">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-3xl">
             <button
               type="button"
-              onClick={() => {
-                if (theme === 'dark') toggleTheme();
-              }}
-              className={`p-5 rounded-2xl border text-left flex items-center justify-between gap-4 cursor-pointer transition-all ${
-                theme === 'light'
+              onClick={() => setTheme('system')}
+              className={`p-5 rounded-2xl border text-left flex items-start justify-between gap-3 cursor-pointer transition-all ${
+                themePreference === 'system'
                   ? 'border-[#991B1B] bg-rose-50/40 dark:bg-rose-950/20'
                   : 'border-slate-200 dark:border-zinc-800 hover:border-slate-300 dark:hover:border-zinc-700'
               }`}
             >
-              <div className="flex items-center gap-3.5">
-                <div className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
-                  <Sun size={18} />
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-[#991B1B] dark:text-rose-400 flex items-center justify-center shrink-0">
+                  {seasonalDefaultTheme ? <Sparkles size={18} /> : <Monitor size={18} />}
                 </div>
                 <div>
-                  <p className="text-sm font-bold text-slate-900 dark:text-zinc-100">Light Mode</p>
-                  <p className="text-xs text-slate-500 dark:text-zinc-400">Bright, crisp daylight workspace</p>
+                  <p className="text-sm font-bold text-slate-900 dark:text-zinc-100">Automatic</p>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 leading-snug">
+                    {seasonalDefaultTheme && seasonalThemeLabel
+                      ? `Following ${seasonalThemeLabel} (${seasonalDefaultTheme === 'dark' ? 'Dark' : 'Light'})`
+                      : seasonalDefaultTheme
+                      ? `Following seasonal theme (${seasonalDefaultTheme === 'dark' ? 'Dark' : 'Light'})`
+                      : `Following device setting (${resolvedTheme === 'dark' ? 'Dark' : 'Light'})`}
+                  </p>
                 </div>
               </div>
-              {theme === 'light' && (
+              {themePreference === 'system' && (
                 <span className="w-5 h-5 rounded-full bg-[#991B1B] text-white inline-flex items-center justify-center shrink-0">
                   <Check size={12} strokeWidth={3} />
                 </span>
@@ -1649,25 +1761,52 @@ export const PortalSettings: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => {
-                if (theme === 'light') toggleTheme();
-              }}
-              className={`p-5 rounded-2xl border text-left flex items-center justify-between gap-4 cursor-pointer transition-all ${
-                theme === 'dark'
+              onClick={() => setTheme('light')}
+              className={`p-5 rounded-2xl border text-left flex items-start justify-between gap-3 cursor-pointer transition-all ${
+                themePreference === 'light'
+                  ? 'border-[#991B1B] bg-rose-50/40 dark:bg-rose-950/20'
+                  : 'border-slate-200 dark:border-zinc-800 hover:border-slate-300 dark:hover:border-zinc-700'
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                  <Sun size={18} />
+                </div>
+                <div>
+                  <p className="text-sm font-bold text-slate-900 dark:text-zinc-100">Light Mode</p>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 leading-snug">
+                    Always use crisp daylight workspace
+                  </p>
+                </div>
+              </div>
+              {themePreference === 'light' && (
+                <span className="w-5 h-5 rounded-full bg-[#991B1B] text-white inline-flex items-center justify-center shrink-0">
+                  <Check size={12} strokeWidth={3} />
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTheme('dark')}
+              className={`p-5 rounded-2xl border text-left flex items-start justify-between gap-3 cursor-pointer transition-all ${
+                themePreference === 'dark'
                   ? 'border-[#991B1B] bg-rose-50/40 dark:bg-rose-950/25'
                   : 'border-slate-200 dark:border-zinc-800 hover:border-slate-300 dark:hover:border-zinc-700'
               }`}
             >
-              <div className="flex items-center gap-3.5">
+              <div className="flex items-start gap-3">
                 <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 flex items-center justify-center shrink-0">
                   <Moon size={18} />
                 </div>
                 <div>
                   <p className="text-sm font-bold text-slate-900 dark:text-zinc-100">Dark Mode</p>
-                  <p className="text-xs text-slate-500 dark:text-zinc-400">Matte low-glare dark workspace</p>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 leading-snug">
+                    Always use matte low-glare dark workspace
+                  </p>
                 </div>
               </div>
-              {theme === 'dark' && (
+              {themePreference === 'dark' && (
                 <span className="w-5 h-5 rounded-full bg-[#991B1B] text-white inline-flex items-center justify-center shrink-0">
                   <Check size={12} strokeWidth={3} />
                 </span>

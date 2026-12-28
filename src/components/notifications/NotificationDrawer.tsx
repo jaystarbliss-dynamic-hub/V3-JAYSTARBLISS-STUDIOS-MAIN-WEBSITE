@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { 
   X, Bell, CheckCheck, Clock, Search, ExternalLink, 
   ShieldAlert, BookOpen, CreditCard, ArrowLeft,
@@ -10,6 +11,12 @@ import type { AppNotification, NotificationFilter } from '../../types/notificati
 import { Timestamp } from 'firebase/firestore';
 import { useNavigate } from 'react-router-dom';
 import { useToast } from '../../contexts/ToastContext';
+
+const formatNotificationSenderName = (raw?: string): string =>
+  String(raw ?? '')
+    .replace(/jaystar\s*central/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 
 export const NotificationDrawer: React.FC = () => {
   const {
@@ -33,7 +40,23 @@ export const NotificationDrawer: React.FC = () => {
   const navigate = useNavigate();
   const { toast } = useToast();
   const drawerRef = useRef<HTMLDivElement>(null);
+  const readingPaneRef = useRef<HTMLDivElement>(null);
   const [copied, setCopied] = useState(false);
+  const [isCompactViewport, setIsCompactViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1024 : false
+  );
+
+  useEffect(() => {
+    const onResize = () => setIsCompactViewport(window.innerWidth < 1024);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    if (selectedNotification && readingPaneRef.current) {
+      readingPaneRef.current.scrollTo({ top: 0 });
+    }
+  }, [selectedNotification?.id]);
 
   // Close on escape key
   useEffect(() => {
@@ -104,7 +127,9 @@ export const NotificationDrawer: React.FC = () => {
     if (ts instanceof Timestamp) millis = ts.toMillis();
     else if (typeof ts === 'number') millis = ts;
     else if (ts instanceof Date) millis = ts.getTime();
-    else {
+    else if (typeof ts === 'object' && typeof (ts.seconds ?? ts._seconds) === 'number') {
+      millis = Number(ts.seconds ?? ts._seconds) * 1000;
+    } else {
       const parsed = new Date(ts).getTime();
       millis = isNaN(parsed) ? Date.now() : parsed;
     }
@@ -210,12 +235,15 @@ export const NotificationDrawer: React.FC = () => {
     }
   };
 
-  if (!isDrawerOpen) return null;
+  if (!isDrawerOpen || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <div
       ref={drawerRef}
-      className="notification-drawer fixed inset-0 z-50 bg-[#F8FAFC] dark:bg-[#09090B] flex flex-col overflow-hidden animate-in fade-in duration-150"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Notifications Inbox"
+      className="notification-drawer fixed inset-0 z-[9990] bg-[#F8FAFC] dark:bg-[#09090B] flex flex-col overflow-hidden"
     >
       {/* Top Page Bar */}
       <header className="min-h-14 sm:min-h-16 px-3 sm:px-8 py-2 border-b border-slate-200/80 dark:border-zinc-800 bg-white dark:bg-[#111114] flex items-center justify-between gap-2 shrink-0">
@@ -223,7 +251,7 @@ export const NotificationDrawer: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              if (selectedNotification && window.innerWidth < 1024) {
+              if (selectedNotification && isCompactViewport) {
                 selectNotification(null);
               } else {
                 closeDrawer();
@@ -232,7 +260,7 @@ export const NotificationDrawer: React.FC = () => {
             className="no-mobile-scale shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
           >
             <ArrowLeft size={15} className="shrink-0" />
-            {selectedNotification && window.innerWidth < 1024 ? (
+            {selectedNotification && isCompactViewport ? (
               <>
                 <span className="hidden sm:inline">Back to List</span>
                 <span className="sm:hidden">Back</span>
@@ -394,16 +422,24 @@ export const NotificationDrawer: React.FC = () => {
                         {item.message}
                       </p>
 
-                      <div className="flex items-center justify-between pt-0.5 text-[10px] text-slate-400 dark:text-zinc-500">
-                        <span className="truncate">
-                          {item.senderName || 'Jaystar Office'}
-                        </span>
-                        {item.priority === 'urgent' && (
-                          <span className="text-[#B91C1C] dark:text-red-400 font-bold uppercase tracking-wider">
-                            Urgent
-                          </span>
-                        )}
-                      </div>
+                      {(() => {
+                        const displaySender = formatNotificationSenderName(item.senderName);
+                        if (!displaySender && item.priority !== 'urgent') return null;
+                        return (
+                          <div className="flex items-center justify-between pt-0.5 text-[10px] text-slate-400 dark:text-zinc-500">
+                            {displaySender ? (
+                              <span className="truncate">{displaySender}</span>
+                            ) : (
+                              <span />
+                            )}
+                            {item.priority === 'urgent' && (
+                              <span className="text-[#B91C1C] dark:text-red-400 font-bold uppercase tracking-wider">
+                                Urgent
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     {!isRead && (
@@ -418,6 +454,7 @@ export const NotificationDrawer: React.FC = () => {
 
         {/* Right Column: Minimalist Reading Pane */}
         <div
+          ref={readingPaneRef}
           className={`lg:col-span-7 bg-[#F8FAFC] dark:bg-[#09090B] flex flex-col overflow-y-auto ${
             selectedNotification ? 'flex flex-1' : 'hidden lg:flex'
           }`}
@@ -474,16 +511,29 @@ export const NotificationDrawer: React.FC = () => {
                   </h2>
 
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 dark:text-zinc-400">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <User size={13} className="text-slate-400 shrink-0" />
-                      <span className="font-medium text-slate-700 dark:text-zinc-300 truncate">
-                        {selectedNotification.senderName || 'Jaystar Central'}
-                      </span>
-                      {selectedNotification.senderRole && (
-                        <span className="text-slate-400 truncate">· {selectedNotification.senderRole}</span>
-                      )}
-                    </div>
-                    <span className="hidden sm:inline">·</span>
+                    {(() => {
+                      const displaySender = formatNotificationSenderName(selectedNotification.senderName);
+                      const hasRole = Boolean(selectedNotification.senderRole);
+                      if (!displaySender && !hasRole) return null;
+                      return (
+                        <>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <User size={13} className="text-slate-400 shrink-0" />
+                            {displaySender && (
+                              <span className="font-medium text-slate-700 dark:text-zinc-300 truncate">
+                                {displaySender}
+                              </span>
+                            )}
+                            {hasRole && (
+                              <span className="text-slate-400 truncate">
+                                {displaySender ? `· ${selectedNotification.senderRole}` : selectedNotification.senderRole}
+                              </span>
+                            )}
+                          </div>
+                          <span className="hidden sm:inline">·</span>
+                        </>
+                      );
+                    })()}
                     <div className="flex items-center gap-1 shrink-0">
                       <Clock size={12} className="shrink-0" />
                       <span>{formatTimestamp(selectedNotification.timestamp, true)}</span>
@@ -524,7 +574,8 @@ export const NotificationDrawer: React.FC = () => {
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
 

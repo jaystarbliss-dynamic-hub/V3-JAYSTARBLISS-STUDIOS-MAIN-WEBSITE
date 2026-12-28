@@ -35,7 +35,6 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
     notifications,
     unreadCount,
     openDrawer,
-    selectNotification,
     markAllAsRead,
     isNotificationRead,
   } = useNotifications();
@@ -82,7 +81,14 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
     const availableHeight = Math.max(200, vh - top - 16);
     const maxListHeight = Math.min(340, Math.max(120, availableHeight - 94));
 
-    setCoords({ top, left, width, maxListHeight });
+    setCoords((prev) =>
+      prev.top === top &&
+      prev.left === left &&
+      prev.width === width &&
+      prev.maxListHeight === maxListHeight
+        ? prev
+        : { top, left, width, maxListHeight }
+    );
   }, []);
 
   useLayoutEffect(() => {
@@ -107,7 +113,13 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setIsOpen(false);
     };
-    const handleReposition = () => updatePopoverPosition();
+    const handleReposition = (e?: Event) => {
+      // Ignore scrolling inside the popover list itself so taps/clicks never get disrupted
+      if (e?.target && popoverRef.current?.contains(e.target as Node)) {
+        return;
+      }
+      updatePopoverPosition();
+    };
 
     document.addEventListener('mousedown', handleOutsideClick);
     document.addEventListener('keydown', handleKeyDown);
@@ -127,7 +139,9 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
     if (ts instanceof Timestamp) millis = ts.toMillis();
     else if (typeof ts === 'number') millis = ts;
     else if (ts instanceof Date) millis = ts.getTime();
-    else {
+    else if (typeof ts === 'object' && typeof (ts.seconds ?? ts._seconds) === 'number') {
+      millis = Number(ts.seconds ?? ts._seconds) * 1000;
+    } else {
       const parsed = new Date(ts).getTime();
       millis = isNaN(parsed) ? Date.now() : parsed;
     }
@@ -158,13 +172,14 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
     }
   };
 
-  const handleOpenItem = (item: AppNotification) => {
+  const handleOpenItem = (item: AppNotification, e?: React.MouseEvent) => {
+    e?.stopPropagation();
     setIsOpen(false);
-    selectNotification(item);
-    openDrawer(item.id);
+    openDrawer(item);
   };
 
-  const handleOpenFullInbox = () => {
+  const handleOpenFullInbox = (e?: React.MouseEvent) => {
+    e?.stopPropagation();
     setIsOpen(false);
     openDrawer();
   };
@@ -180,7 +195,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
               left: coords.left,
               width: coords.width,
             }}
-            className="fixed z-30 rounded-2xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 shadow-xl overflow-hidden animate-in fade-in slide-in-from-top-2 duration-150"
+            className="fixed z-[9980] rounded-2xl bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden"
           >
             {/* Header */}
             <div className="px-4 py-3 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between gap-2 bg-white dark:bg-[#111114]">
@@ -226,10 +241,11 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                 notifications.slice(0, 6).map((item) => {
                   const isRead = isNotificationRead(item);
                   return (
-                    <div
+                    <button
+                      type="button"
                       key={item.id}
-                      onClick={() => handleOpenItem(item)}
-                      className={`px-4 py-3 flex items-start gap-3 transition-colors cursor-pointer group ${
+                      onClick={(e) => handleOpenItem(item, e)}
+                      className={`no-mobile-scale w-full text-left px-4 py-3 flex items-start gap-3 transition-colors cursor-pointer group ${
                         !isRead
                           ? 'bg-slate-50/70 dark:bg-[#18181B]/70 hover:bg-slate-100/80 dark:hover:bg-zinc-900'
                           : 'hover:bg-slate-50 dark:hover:bg-zinc-900/50'
@@ -265,7 +281,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
                       {!isRead && (
                         <span className="w-2 h-2 rounded-full bg-[#B91C1C] shrink-0 mt-2" />
                       )}
-                    </div>
+                    </button>
                   );
                 })
               )}
@@ -278,7 +294,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
               </span>
               <button
                 type="button"
-                onClick={handleOpenFullInbox}
+                onClick={(e) => handleOpenFullInbox(e)}
                 className="no-mobile-scale shrink-0 whitespace-nowrap text-xs font-semibold text-[#B91C1C] dark:text-red-400 hover:text-red-800 flex items-center gap-1 transition-colors cursor-pointer"
               >
                 <span>Open Full Inbox</span>

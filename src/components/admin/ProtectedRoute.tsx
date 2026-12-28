@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { doc, getDoc, setDoc, deleteField, serverTimestamp, collection, query, where, limit, getDocs } from 'firebase/firestore';
@@ -7,6 +7,9 @@ import BrandLoader from '../ui/BrandLoader';
 import ChangePasswordModal from '../portal/ChangePasswordModal';
 import { reconcileParentAndChildrenAccount } from '../../lib/usernameRegistry';
 import { clearRoleSpecificSessionKeys, getActiveImpersonation } from '../../utils/impersonation';
+import { useAuth } from '../../contexts/AuthContext';
+import { LOGOUT_BROADCAST_KEY } from '../../lib/unifiedAuthService';
+import type { AuthorizedWorkspace } from '../../../api/_lib/unified-auth-core';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
@@ -22,12 +25,42 @@ const adminRoles: readonly string[] = ADMIN_ROLE_LIST;
 interface VerifiedSessionIdentity {
   uid: string;
   role: string;
+  authorizedRoles?: string[];
   mustResetPassword: boolean;
   masqueradeKey: string;
   verifiedAt: number;
 }
 
 let inMemoryVerifiedIdentity: VerifiedSessionIdentity | null = null;
+
+function extractAuthorizedRolesFromWorkspaces(workspaces: AuthorizedWorkspace[]): string[] {
+  const out = new Set<string>();
+  for (const w of workspaces) {
+    if (w.role) out.add(String(w.role).toUpperCase());
+    if (w.type === 'student') out.add('STUDENT');
+    if (w.type === 'school') out.add('SCHOOL');
+    if (w.type === 'parent') out.add('PARENT');
+    if (w.type === 'staff') {
+      out.add('STAFF');
+      out.add('TUTOR');
+    }
+  }
+  return Array.from(out);
+}
+
+function clearCachedGuardIdentities(): void {
+  inMemoryVerifiedIdentity = null;
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith('jaystar_auth_guard_v2_')) {
+        sessionStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function buildMasqueradeKey(): string {
   const imp = getActiveImpersonation();
@@ -75,26 +108,56 @@ function setCachedSessionIdentity(identity: VerifiedSessionIdentity): void {
 function checkRoleAllowedForRoute(
   role: string,
   allowedRoles: string[] | undefined,
-  pathname: string
+  pathname: string,
+  authorizedRoles?: string[]
 ): boolean {
+  const candidates = new Set<string>();
   const upperRole = String(role || '').toUpperCase();
-  if (!upperRole) return false;
+  if (upperRole) candidates.add(upperRole);
+  if (Array.isArray(authorizedRoles)) {
+    for (const extra of authorizedRoles) {
+      const u = String(extra || '').toUpperCase();
+      if (u) candidates.add(u);
+    }
+  }
+  if (candidates.size === 0) return false;
   if (allowedRoles && allowedRoles.length > 0) {
-    return allowedRoles.some((candidate) => candidate.toUpperCase() === upperRole);
+    return Array.from(candidates).some((cand) =>
+      allowedRoles.some((allowed) => allowed.toUpperCase() === cand)
+    );
   }
   if (pathname.startsWith('/admin')) {
-    return adminRoles.includes(upperRole) && isSubAdminAllowedForPath(upperRole, pathname);
+    return Array.from(candidates).some(
+      (cand) => adminRoles.includes(cand) && isSubAdminAllowedForPath(cand, pathname)
+    );
   }
   return true;
 }
 
 const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowedRoles, redirectPath = '/portal' }) => {
   const location = useLocation();
+  const { workspaces: authWorkspaces } = useAuth();
+  const authContextRoles = useMemo(
+    () => extractAuthorizedRolesFromWorkspaces(authWorkspaces),
+    [authWorkspaces]
+  );
+  const authContextRolesRef = useRef<string[]>(authContextRoles);
+  authContextRolesRef.current = authContextRoles;
+  const authContextRolesKey = authContextRoles.slice().sort().join(',');
   const rolesKey = allowedRoles ? allowedRoles.slice().sort().join(',') : '';
 
   const initialCached = auth.currentUser ? getCachedSessionIdentity(auth.currentUser.uid) : null;
+  const initialEffectiveExtraRoles =
+    initialCached?.masqueradeKey === 'self'
+      ? Array.from(new Set([...(initialCached?.authorizedRoles || []), ...authContextRoles]))
+      : [];
   const initialAllowed = initialCached
-    ? checkRoleAllowedForRoute(initialCached.role, allowedRoles, location.pathname)
+    ? checkRoleAllowedForRoute(
+        initialCached.role,
+        allowedRoles,
+        location.pathname,
+        initialEffectiveExtraRoles
+      )
     : false;
 
   const [loading, setLoading] = useState<boolean>(() => !initialCached);
@@ -106,6 +169,27 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowedRoles,
   const [blockedMessage, setBlockedMessage] = useState<string | null>(null);
   const [unauthorizedRedirect, setUnauthorizedRedirect] = useState<string>(redirectPath);
 
+  // Clear cached guard identity immediately on workspace switch or cross-tab logout
+  useEffect(() => {
+    const onScopeChanged = () => {
+      inMemoryVerifiedIdentity = null;
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === LOGOUT_BROADCAST_KEY && event.newValue) {
+        clearCachedGuardIdentities();
+        setVerifiedRole('');
+        setIsAuthorized(false);
+        setLoading(false);
+      }
+    };
+    window.addEventListener('jaystar:session-scope-changed', onScopeChanged);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('jaystar:session-scope-changed', onScopeChanged);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
   // Synchronously evaluate route & role changes when identity is already verified in this session
   useEffect(() => {
     const currentUser = auth.currentUser;
@@ -113,15 +197,27 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowedRoles,
     const cached = getCachedSessionIdentity(currentUser.uid);
     if (!cached) return;
 
-    const allowed = checkRoleAllowedForRoute(cached.role, allowedRoles, location.pathname);
+    const mergedAuthorizedRoles =
+      cached.masqueradeKey === 'self'
+        ? Array.from(new Set([...(cached.authorizedRoles || []), ...authContextRoles]))
+        : [];
+    const allowed = checkRoleAllowedForRoute(
+      cached.role,
+      allowedRoles,
+      location.pathname,
+      mergedAuthorizedRoles
+    );
     setVerifiedRole(cached.role);
     setMustResetPassword(cached.mustResetPassword);
 
     if (!allowed) {
+      const hasAnyAdminRole = [cached.role, ...mergedAuthorizedRoles].some((r) =>
+        adminRoles.includes(String(r || '').toUpperCase())
+      );
       if (
         location.pathname.startsWith('/admin') &&
         location.pathname !== '/admin' &&
-        adminRoles.includes(cached.role)
+        hasAnyAdminRole
       ) {
         setUnauthorizedRedirect('/admin');
       } else {
@@ -132,7 +228,7 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowedRoles,
       setIsAuthorized(true);
     }
     setLoading(false);
-  }, [rolesKey, location.pathname, redirectPath, verifiedRole]);
+  }, [rolesKey, authContextRolesKey, location.pathname, redirectPath, verifiedRole]);
 
   useEffect(() => {
     let mounted = true;
@@ -164,19 +260,29 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowedRoles,
         // evaluate authorization synchronously without flashing BrandLoader or unmounting PortalLayout.
         const existingIdentity = getCachedSessionIdentity(currentUser.uid);
         if (existingIdentity) {
+          const mergedRoles =
+            existingIdentity.masqueradeKey === 'self'
+              ? Array.from(
+                  new Set([...(existingIdentity.authorizedRoles || []), ...authContextRolesRef.current])
+                )
+              : [];
           const allowed = checkRoleAllowedForRoute(
             existingIdentity.role,
             allowedRoles,
-            location.pathname
+            location.pathname,
+            mergedRoles
           );
           if (mounted) {
             setVerifiedRole(existingIdentity.role);
             setMustResetPassword(existingIdentity.mustResetPassword);
             if (!allowed) {
+              const hasAnyAdminRole = [existingIdentity.role, ...mergedRoles].some((r) =>
+                adminRoles.includes(String(r || '').toUpperCase())
+              );
               if (
                 location.pathname.startsWith('/admin') &&
                 location.pathname !== '/admin' &&
-                adminRoles.includes(existingIdentity.role)
+                hasAnyAdminRole
               ) {
                 setUnauthorizedRedirect('/admin');
               } else {
@@ -763,31 +869,47 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowedRoles,
             throw new Error('Authenticated user has no authoritative portal role.');
           }
 
-          sessionStorage.setItem('userRole', role.toLowerCase());
+          const combinedAuthorizedRoles = Array.from(
+            new Set([role, ...authContextRolesRef.current])
+          );
+          const currentSessionRoleUpper = String(sessionStorage.getItem('userRole') || '')
+            .trim()
+            .toUpperCase();
+          const hasExplicitAuthorizedWorkspaceSelection =
+            Boolean(currentSessionRoleUpper) &&
+            currentSessionRoleUpper !== role &&
+            combinedAuthorizedRoles.includes(currentSessionRoleUpper);
+          const effectiveSessionRole = hasExplicitAuthorizedWorkspaceSelection
+            ? currentSessionRoleUpper
+            : role;
+
+          sessionStorage.setItem('userRole', effectiveSessionRole.toLowerCase());
           sessionStorage.setItem('userId', currentUser.uid);
           sessionStorage.setItem('userEmail', currentUser.email || String(data.email || ''));
           if (data.name) sessionStorage.setItem('userName', String(data.name));
-          if ((role === 'SCHOOL' || role === 'STUDENT') && data.schoolId) {
-            sessionStorage.setItem('schoolId', String(data.schoolId));
-          } else {
-            sessionStorage.removeItem('schoolId');
-            sessionStorage.removeItem('schoolDocId');
-            sessionStorage.removeItem('schoolName');
-          }
-          if (role === 'STUDENT') {
-            if (data.studentDocId) {
-              sessionStorage.setItem('studentDocId', String(data.studentDocId));
-              localStorage.setItem('jaystar_cached_student_doc_id', String(data.studentDocId));
+          if (!hasExplicitAuthorizedWorkspaceSelection) {
+            if ((role === 'SCHOOL' || role === 'STUDENT') && data.schoolId) {
+              sessionStorage.setItem('schoolId', String(data.schoolId));
+            } else {
+              sessionStorage.removeItem('schoolId');
+              sessionStorage.removeItem('schoolDocId');
+              sessionStorage.removeItem('schoolName');
             }
-            if (data.class) sessionStorage.setItem('studentClass', String(data.class));
-            if (data.username) sessionStorage.setItem('studentUsername', String(data.username));
-          } else {
-            sessionStorage.removeItem('studentDocId');
-            sessionStorage.removeItem('studentClass');
-            sessionStorage.removeItem('studentUsername');
-            localStorage.removeItem('jaystar_cached_student_doc_id');
+            if (role === 'STUDENT') {
+              if (data.studentDocId) {
+                sessionStorage.setItem('studentDocId', String(data.studentDocId));
+                localStorage.setItem('jaystar_cached_student_doc_id', String(data.studentDocId));
+              }
+              if (data.class) sessionStorage.setItem('studentClass', String(data.class));
+              if (data.username) sessionStorage.setItem('studentUsername', String(data.username));
+            } else {
+              sessionStorage.removeItem('studentDocId');
+              sessionStorage.removeItem('studentClass');
+              sessionStorage.removeItem('studentUsername');
+              localStorage.removeItem('jaystar_cached_student_doc_id');
+            }
           }
-          localStorage.setItem('jaystar_cached_user_role', role.toLowerCase());
+          localStorage.setItem('jaystar_cached_user_role', effectiveSessionRole.toLowerCase());
           localStorage.setItem('jaystar_cached_user_id', currentUser.uid);
           if (data.name) localStorage.setItem('jaystar_cached_user_name', String(data.name));
 
@@ -812,20 +934,29 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowedRoles,
           setCachedSessionIdentity({
             uid: currentUser.uid,
             role,
+            authorizedRoles: combinedAuthorizedRoles,
             mustResetPassword: forceReset,
             masqueradeKey: buildMasqueradeKey(),
             verifiedAt: Date.now(),
           });
 
-          const allowed = checkRoleAllowedForRoute(role, allowedRoles, location.pathname);
+          const allowed = checkRoleAllowedForRoute(
+            role,
+            allowedRoles,
+            location.pathname,
+            combinedAuthorizedRoles
+          );
           if (mounted) {
             setVerifiedRole(role);
             setMustResetPassword(forceReset);
             if (!allowed) {
+              const hasAnyAdminRole = combinedAuthorizedRoles.some((r) =>
+                adminRoles.includes(String(r || '').toUpperCase())
+              );
               if (
                 location.pathname.startsWith('/admin') &&
                 location.pathname !== '/admin' &&
-                adminRoles.includes(role)
+                hasAnyAdminRole
               ) {
                 setUnauthorizedRedirect('/admin');
               } else {
@@ -869,8 +1000,8 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowedRoles,
     const requestedFull = `${location.pathname}${location.search || ''}`;
     const shouldPreserveReturn =
       unauthorizedRedirect === '/portal' &&
-      location.pathname.startsWith('/portal/') &&
-      location.pathname !== '/portal';
+      ((location.pathname.startsWith('/portal/') && location.pathname !== '/portal') ||
+        location.pathname.startsWith('/admin'));
     const targetRedirect = shouldPreserveReturn
       ? `/portal?returnTo=${encodeURIComponent(requestedFull)}`
       : unauthorizedRedirect;

@@ -973,21 +973,63 @@ export const ContinuousAdventureMap: React.FC<ContinuousAdventureMapProps> = ({
     isVerifiedAdmin,
   ]);
 
+  // Progressive batched virtualization constants: pre-render a generous batch (~6 scenery slices
+  // above & below + extra directional lookahead when flick-scrolling fast) and only advance on
+  // coarse 1040px batch boundaries so fast scrolling feels buttery-smooth with zero blank popping.
+  const SCROLL_BATCH_STEP = 1040;
+  const BASE_BATCH_OVERSCAN = 3120;
+  const FAST_SCROLL_LOOKAHEAD = 2600;
+  const lastScrollSampleRef = useRef<{ mapOffset: number; ts: number }>({
+    mapOffset: 0,
+    ts: 0,
+  });
+
   const syncViewportWindowNow = useCallback(() => {
     const el = mapRootRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const overscan = 1150;
-    const visibleTop = Math.max(0, -rect.top - overscan);
-    const visibleBottom = Math.min(totalHeight, -rect.top + window.innerHeight + overscan);
-    setViewportWindow((prev) =>
-      Math.abs(prev.top - visibleTop) < 60 && Math.abs(prev.bottom - visibleBottom) < 60
-        ? prev
-        : { top: visibleTop, bottom: visibleBottom }
+    const viewTop = Math.max(0, -rect.top);
+    const viewBottom = Math.min(totalHeight, viewTop + window.innerHeight);
+
+    const now = performance.now();
+    const prevSample = lastScrollSampleRef.current;
+    const dtMs = Math.max(16, now - prevSample.ts);
+    const deltaPx = viewTop - prevSample.mapOffset;
+    const velocityPxPerSec = prevSample.ts > 0 ? (deltaPx / dtMs) * 1000 : 0;
+    lastScrollSampleRef.current = { mapOffset: viewTop, ts: now };
+
+    // Add directional lookahead batch when scrolling quickly up or down
+    const extraUp = velocityPxPerSec < -700 ? FAST_SCROLL_LOOKAHEAD : 0;
+    const extraDown = velocityPxPerSec > 700 ? FAST_SCROLL_LOOKAHEAD : 0;
+
+    const rawTop = Math.max(0, viewTop - BASE_BATCH_OVERSCAN - extraUp);
+    const rawBottom = Math.min(totalHeight, viewBottom + BASE_BATCH_OVERSCAN + extraDown);
+
+    // Snap batch edges cleanly to SCROLL_BATCH_STEP boundaries
+    const snappedTop = Math.max(0, Math.floor(rawTop / SCROLL_BATCH_STEP) * SCROLL_BATCH_STEP);
+    const snappedBottom = Math.min(
+      totalHeight,
+      Math.ceil(rawBottom / SCROLL_BATCH_STEP) * SCROLL_BATCH_STEP
     );
+
+    setViewportWindow((prev) => {
+      // Hysteresis: keep current pre-rendered batch untouched while the visible viewport
+      // still has >= 1560px of pre-rendered buffer on both ends
+      const safetyMargin = 1560;
+      const topCovered = prev.top <= Math.max(0, viewTop - safetyMargin - extraUp * 0.5);
+      const bottomCovered =
+        prev.bottom >= Math.min(totalHeight, viewBottom + safetyMargin + extraDown * 0.5);
+      if (topCovered && bottomCovered && Math.abs(prev.top - snappedTop) < SCROLL_BATCH_STEP * 2 && Math.abs(prev.bottom - snappedBottom) < SCROLL_BATCH_STEP * 2) {
+        return prev;
+      }
+      if (prev.top === snappedTop && prev.bottom === snappedBottom) {
+        return prev;
+      }
+      return { top: snappedTop, bottom: snappedBottom };
+    });
   }, [totalHeight]);
 
-  // Real full-page window-scroll virtualization (no nested box container!)
+  // Real full-page window-scroll virtualization with batched pre-rendering
   useEffect(() => {
     let rafId = 0;
     const updateWindow = () => {
@@ -1022,14 +1064,23 @@ export const ContinuousAdventureMap: React.FC<ContinuousAdventureMapProps> = ({
         Math.max(0, Math.round(mapY - window.innerHeight * 0.66))
       );
       const targetTop = Math.max(0, Math.round(mapTopOnPage + targetOffsetInMap));
-      const overscan = 1150;
-      if (!smooth) {
-        // Pre-seed viewportWindow immediately around the target map coordinate so islands & landmarks appear on frame 1
-        setViewportWindow({
-          top: Math.max(0, targetOffsetInMap - overscan),
-          bottom: Math.min(totalHeight, targetOffsetInMap + window.innerHeight + overscan),
-        });
-      }
+      // Pre-seed a generous snapped batch immediately around the destination so islands & landmarks appear instantaneously
+      const snappedTop = Math.max(
+        0,
+        Math.floor(Math.max(0, targetOffsetInMap - BASE_BATCH_OVERSCAN) / SCROLL_BATCH_STEP) *
+          SCROLL_BATCH_STEP
+      );
+      const snappedBottom = Math.min(
+        totalHeight,
+        Math.ceil(
+          Math.min(totalHeight, targetOffsetInMap + window.innerHeight + BASE_BATCH_OVERSCAN) /
+            SCROLL_BATCH_STEP
+        ) * SCROLL_BATCH_STEP
+      );
+      setViewportWindow({
+        top: snappedTop,
+        bottom: snappedBottom,
+      });
       window.scrollTo({
         top: targetTop,
         behavior: smooth ? 'smooth' : 'auto',

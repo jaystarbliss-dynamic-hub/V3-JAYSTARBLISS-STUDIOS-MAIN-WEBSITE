@@ -24,6 +24,7 @@ import { useTheme } from '../contexts/ThemeContext';
 import FormPrivacyNotice from '../components/legal/FormPrivacyNotice';
 import { recordLegalConsent } from '../lib/legalConsent';
 import { readPendingProgrammeSelection } from '../lib/pendingProgrammeSelection';
+import { checkEmailAvailability, claimGlobalEmail, EMAIL_DUPLICATE_MESSAGE } from '../lib/emailRegistry';
 
 interface ProgramOption {
   id: string;
@@ -250,7 +251,12 @@ export const SchoolPartnershipV2: React.FC = () => {
         .filter((p) => selectedPrograms.includes(p.id))
         .map((p) => p.title);
 
-      // Step 1: Create or authenticate the applicant's Firebase Auth account
+      // Step 1: Enforce global email uniqueness before creating a new school administrator account
+      const emailCheck = await checkEmailAvailability(normalizedEmail);
+      if (!emailCheck.available) {
+        throw new Error(emailCheck.reason || EMAIL_DUPLICATE_MESSAGE);
+      }
+
       let firebaseUser = auth.currentUser;
       if (!firebaseUser || String(firebaseUser.email || '').toLowerCase() !== normalizedEmail) {
         try {
@@ -259,14 +265,7 @@ export const SchoolPartnershipV2: React.FC = () => {
         } catch (authErr: any) {
           const authCode = String(authErr?.code || '');
           if (authCode === 'auth/email-already-in-use') {
-            try {
-              const signInCred = await signInWithEmailAndPassword(auth, normalizedEmail, form.password);
-              firebaseUser = signInCred.user;
-            } catch {
-              throw new Error(
-                'An account with this official email address already exists. If you already registered, please enter your existing account password or sign in at the School Portal.'
-              );
-            }
+            throw new Error(EMAIL_DUPLICATE_MESSAGE);
           } else if (authCode === 'auth/invalid-email') {
             throw new Error('Please enter a valid official email address.');
           } else if (authCode === 'auth/weak-password') {
@@ -281,6 +280,11 @@ export const SchoolPartnershipV2: React.FC = () => {
         throw new Error('Unable to establish an authenticated session for your school account.');
       }
 
+      await claimGlobalEmail(normalizedEmail, {
+        ownerId: firebaseUser.uid,
+        role: 'SCHOOL',
+        fullName: form.name.trim(),
+      });
       await updateProfile(firebaseUser, { displayName: form.name.trim() }).catch(() => undefined);
       await sendEmailVerification(firebaseUser).catch(() => undefined);
       const idToken = await firebaseUser.getIdToken(true);

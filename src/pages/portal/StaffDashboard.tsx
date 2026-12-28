@@ -96,10 +96,17 @@ import {
 
 type ScopeMode = 'OVERALL' | 'SCHOOL' | 'PRIVATE';
 
-const StaffDashboard: React.FC = () => {
+export interface StaffDashboardProps {
+  viewMode?: 'overview' | 'students';
+}
+
+const StaffDashboard: React.FC<StaffDashboardProps> = ({ viewMode }) => {
   const { toast } = useToast();
   const location = useLocation();
-  const isStudentsDirectoryRoute = location.pathname.endsWith('/students');
+  const isStudentsDirectoryRoute = viewMode
+    ? viewMode === 'students'
+    : location.pathname.endsWith('/students');
+  const isEmbeddedStudentsView = viewMode === 'students';
 
   const [resources, setResources] = useState<any[]>([]);
   const [students, setStudents] = useState<AcademicStudentRecord[]>([]);
@@ -914,56 +921,64 @@ const StaffDashboard: React.FC = () => {
         noindex={true}
       />
 
-      <PortalHeroBanner
-        role="staff"
-        title={tutorDisplayName}
-        actions={
-          <>
-            <button
-              type="button"
-              onClick={() => void fetchStaffData()}
-              className={PORTAL_BANNER_BTN_GLASS}
-            >
-              <RefreshCw size={12} className={loading ? 'animate-spin' : ''} /> Refresh
-            </button>
-            {!isStudentsDirectoryRoute ? (
-              <Link
-                to="/portal/staff/students"
-                className={PORTAL_BANNER_BTN_PRIMARY}
+      {!isEmbeddedStudentsView && (
+        <PortalHeroBanner
+          role="staff"
+          title={tutorDisplayName}
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={() => void fetchStaffData()}
+                className={PORTAL_BANNER_BTN_GLASS}
               >
-                <Users size={13} /> Assigned Learners ({students.length})
-              </Link>
-            ) : (
+                <RefreshCw size={12} className={loading ? 'animate-spin' : ''} /> Refresh
+              </button>
+              {!isStudentsDirectoryRoute ? (
+                <Link
+                  to="/portal/staff/students"
+                  className={PORTAL_BANNER_BTN_PRIMARY}
+                >
+                  <Users size={13} /> Teaching &amp; Learners ({students.length})
+                </Link>
+              ) : (
+                <Link
+                  to="/portal/staff"
+                  className={PORTAL_BANNER_BTN_PRIMARY}
+                >
+                  <BarChart3 size={13} /> Analytics
+                </Link>
+              )}
               <Link
-                to="/portal/staff"
-                className={PORTAL_BANNER_BTN_PRIMARY}
-              >
-                <BarChart3 size={13} /> Analytics
-              </Link>
-            )}
-            <Link
-              to="/portal/staff/assessments"
-              className={PORTAL_BANNER_BTN_LIGHT}
-            >
-              <BookOpenCheck size={13} className="text-[#B91C1C]" /> Assessments
-            </Link>
-            <Link
-              to="/coding-lab"
-              className={PORTAL_BANNER_BTN_LIGHT}
-            >
-              <Code2 size={13} className="text-sky-600" /> Enter Coding Lab
-            </Link>
-            {hasCodingStudioAccess && (
-              <Link
-                to="/portal/staff/coding-lab"
+                to="/portal/staff/classes"
                 className={PORTAL_BANNER_BTN_LIGHT}
               >
-                <Code2 size={13} className="text-emerald-600" /> Enter Coding Studio
+                <Calendar size={13} className="text-[#14284B]" /> Classes &amp; Schedule
               </Link>
-            )}
-          </>
-        }
-      />
+              <Link
+                to="/portal/staff/assessments"
+                className={PORTAL_BANNER_BTN_LIGHT}
+              >
+                <BookOpenCheck size={13} className="text-[#B91C1C]" /> Assessments
+              </Link>
+              <Link
+                to="/coding-lab"
+                className={PORTAL_BANNER_BTN_LIGHT}
+              >
+                <Code2 size={13} className="text-sky-600" /> Coding Lab
+              </Link>
+              {hasCodingStudioAccess && (
+                <Link
+                  to="/portal/staff/coding-lab"
+                  className={PORTAL_BANNER_BTN_LIGHT}
+                >
+                  <Code2 size={13} className="text-emerald-600" /> Coding Studio
+                </Link>
+              )}
+            </>
+          }
+        />
+      )}
 
       {tutorPhotoChecked && tutorApprovedForOnboarding && !isValidTutorPhotoUrl(tutorPhotoUrl) && (
         <section
@@ -1012,11 +1027,11 @@ const StaffDashboard: React.FC = () => {
                 />
               </label>
               <Link
-                to="/portal/staff/settings"
+                to="/portal/staff/profile"
                 className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition-colors"
               >
                 <ImagePlus size={14} />
-                <span>Manage in Settings</span>
+                <span>Manage in My Profile</span>
               </Link>
             </div>
           </div>
@@ -1131,9 +1146,21 @@ const StaffDashboard: React.FC = () => {
             )}
           </div>
 
-          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-            Active scope: <span className="text-slate-900 dark:text-white font-bold">{activeScopeLabel}</span>
-          </p>
+          <div className="flex items-center gap-3">
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Active scope: <span className="text-slate-900 dark:text-white font-bold">{activeScopeLabel}</span>
+            </p>
+            {isEmbeddedStudentsView && (
+              <button
+                type="button"
+                onClick={() => void fetchStaffData()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+              >
+                <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
+                <span>Refresh</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {scopeMode === 'SCHOOL' && assignedSchools.length > 1 && (

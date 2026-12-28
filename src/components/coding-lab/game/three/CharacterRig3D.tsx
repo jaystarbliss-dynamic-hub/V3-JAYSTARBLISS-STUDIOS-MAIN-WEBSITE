@@ -7,6 +7,7 @@ import type {
   HeroStyleId,
 } from '../../../../../api/_lib/coding-lab-game/types';
 import type { CompanionReactionMotion } from '../companions';
+import { getCachedPbrMaps } from './proceduralTextures';
 
 export type SpecializedHeroId =
   | 'sky_bird'
@@ -46,9 +47,73 @@ interface CompanionModel3DProps {
 }
 
 /**
- * Refined, smoothly shaded, rounded 3D character models for all 9 Coding Lab companions.
- * Uses high-segment spheres, capsules, toruses, and bevelled cylindrical silhouettes —
- * never crude low-poly cubes — shared across both gameplay and the 3D Character Carousel.
+ * Reusable photorealistic wet corneal eye assembly (sclera + deep iris + dark pupil +
+ * corneal glossy clearcoat dome + dual specular catchlights, inspired by REALISM).
+ */
+const PhotorealEye3D: React.FC<{
+  position: [number, number, number];
+  radius?: number;
+  irisColor?: string;
+  scleraColor?: string;
+  rotation?: [number, number, number];
+}> = ({
+  position,
+  radius = 0.056,
+  irisColor = '#0284C7',
+  scleraColor = '#FFFFFF',
+  rotation = [0, 0, 0],
+}) => (
+  <group position={position} rotation={rotation}>
+    {/* Outer glossy corneal dome / sclera */}
+    <mesh>
+      <sphereGeometry args={[radius, 22, 22]} />
+      <meshPhysicalMaterial
+        color={scleraColor}
+        roughness={0.08}
+        metalness={0.0}
+        clearcoat={1.0}
+        clearcoatRoughness={0.04}
+      />
+    </mesh>
+    {/* Deep coloured iris ring */}
+    <mesh position={[0, 0, radius * 0.62]} scale={[0.72, 0.72, 0.45]}>
+      <sphereGeometry args={[radius, 20, 18]} />
+      <meshPhysicalMaterial
+        color={irisColor}
+        roughness={0.18}
+        metalness={0.1}
+        clearcoat={0.9}
+        clearcoatRoughness={0.05}
+      />
+    </mesh>
+    {/* Jet-black glossy pupil */}
+    <mesh position={[0, 0, radius * 0.8]} scale={[0.46, 0.46, 0.32]}>
+      <sphereGeometry args={[radius, 18, 16]} />
+      <meshPhysicalMaterial
+        color="#050814"
+        roughness={0.04}
+        metalness={0.05}
+        clearcoat={1.0}
+        clearcoatRoughness={0.02}
+      />
+    </mesh>
+    {/* Primary & secondary bright corneal specular catchlights */}
+    <mesh position={[-radius * 0.28, radius * 0.3, radius * 0.96]}>
+      <sphereGeometry args={[radius * 0.21, 10, 10]} />
+      <meshBasicMaterial color="#FFFFFF" />
+    </mesh>
+    <mesh position={[radius * 0.24, -radius * 0.16, radius * 0.94]}>
+      <sphereGeometry args={[radius * 0.1, 8, 8]} />
+      <meshBasicMaterial color="#E0F2FE" />
+    </mesh>
+  </group>
+);
+
+/**
+ * Photorealistic PBR 3D character models for all 9 Coding Lab companions.
+ * Uses REALISM-inspired multi-channel procedural PBR maps (paired albedo + bump + roughness),
+ * MeshPhysicalMaterial clearcoat/sheen/anisotropy, wet corneal eyes, glass visors,
+ * precision joints, layered feathers, carbon-weave frames, and ribbed rubber treads.
  */
 export const CompanionModel3D: React.FC<CompanionModel3DProps> = ({
   heroStyle,
@@ -61,13 +126,27 @@ export const CompanionModel3D: React.FC<CompanionModel3DProps> = ({
   const leftWingRef = useRef<THREE.Group>(null);
   const rightWingRef = useRef<THREE.Group>(null);
   const flameRef = useRef<THREE.Mesh>(null);
+  const flameOuterRef = useRef<THREE.Mesh>(null);
   const prismRingRef = useRef<THREE.Mesh>(null);
   const prismRing2Ref = useRef<THREE.Mesh>(null);
   const craneArmRef = useRef<THREE.Group>(null);
   const headRef = useRef<THREE.Group>(null);
   const leftArmRef = useRef<THREE.Group>(null);
   const rightArmRef = useRef<THREE.Group>(null);
-  const rotorRefs = useRef<(THREE.Mesh | null)[]>([]);
+  const rotorRefs = useRef<(THREE.Group | null)[]>([]);
+  const wheelRefs = useRef<(THREE.Group | null)[]>([]);
+
+  const pbr = useMemo(
+    () => ({
+      ceramic: getCachedPbrMaps('ceramic_panel', 2, 2, 4),
+      metal: getCachedPbrMaps('brushed_metal', 2, 2, 4),
+      carbon: getCachedPbrMaps('carbon_weave', 3, 3, 4),
+      feather: getCachedPbrMaps('feather_plume', 2, 2, 4),
+      rubber: getCachedPbrMaps('rubber_tread', 2, 2, 4),
+      solar: getCachedPbrMaps('solar_cells', 2, 2, 4),
+    }),
+    []
+  );
 
   useFrame((state, rawDelta) => {
     if (reducedMotion) return;
@@ -78,799 +157,1582 @@ export const CompanionModel3D: React.FC<CompanionModel3DProps> = ({
     const reactActive = reaction && reactAge >= 0 && reactAge < 1.35;
     const reactProgress = reactActive ? reactAge / 1.35 : 0;
     const reactEnv = reactActive ? Math.sin(reactProgress * Math.PI) : 0;
-    const motion = reactActive && reaction ? reaction.motion : null;
 
-    // Gentle expressive head look-around + emotional tilt/nod/beep
-    if (headRef.current) {
-      const lookAmp = showcase ? 0.14 : 0.08;
-      let headY = Math.sin(t * 1.4) * lookAmp;
-      let headZ = Math.sin(t * 0.9) * 0.04;
-      let headX = 0;
-
-      if (motion === 'tilt') {
-        headZ = 0.42 * reactEnv;
-        headY = Math.sin(reactAge * 9) * 0.25 * reactEnv;
-      } else if (motion === 'beep' || motion === 'cheer') {
-        headX = -0.22 * Math.abs(Math.sin(reactAge * 10)) * reactEnv;
-      } else if (motion === 'wave' || motion === 'salute') {
-        headZ = -0.18 * reactEnv;
-        headY = 0.16 * reactEnv;
-      }
-
-      headRef.current.rotation.y = headY;
-      headRef.current.rotation.z = headZ;
-      headRef.current.rotation.x = headX;
-    }
-
-    // Friendly arm sway + wave / cheer / salute reactions for bipedal bots & arcade hero
-    if (leftArmRef.current && rightArmRef.current) {
-      const moving =
-        stepAction === 'move' || stepAction === 'jump' || stepAction === 'arcade_move';
-      const amp = moving ? 0.52 : showcase ? 0.14 : 0.08;
-      const spd = moving ? 10 : 2.1;
-      let leftX = Math.sin(t * spd) * amp;
-      let rightX = -Math.sin(t * spd) * amp;
-      let leftZ = 0;
-      let rightZ = 0;
-
-      if (motion === 'wave') {
-        rightX = -2.35 * reactEnv;
-        rightZ = Math.sin(reactAge * 18) * 0.42 * reactEnv;
-        leftX = 0.18 * reactEnv;
-      } else if (motion === 'cheer' || motion === 'hop') {
-        leftX = -2.4 * reactEnv;
-        rightX = -2.4 * reactEnv;
-        leftZ = -0.35 * reactEnv;
-        rightZ = 0.35 * reactEnv;
-      } else if (motion === 'salute') {
-        rightX = -2.1 * reactEnv;
-        rightZ = -0.22 * reactEnv;
-      } else if (motion === 'wiggle' || motion === 'beep') {
-        leftX = Math.sin(reactAge * 20) * 0.85 * reactEnv;
-        rightX = -Math.sin(reactAge * 20) * 0.85 * reactEnv;
-      }
-
-      leftArmRef.current.rotation.x = leftX;
-      rightArmRef.current.rotation.x = rightX;
-      leftArmRef.current.rotation.z = leftZ;
-      rightArmRef.current.rotation.z = rightZ;
-    }
-
-    // Articulated Sky Bird wings
     if (leftWingRef.current && rightWingRef.current) {
-      const excitedFlap = motion === 'hop' || motion === 'cheer' || motion === 'spin';
-      const flapSpeed = excitedFlap
-        ? 22
-        : stepAction === 'fly' || stepAction === 'swoop'
-          ? 14
-          : showcase
-            ? 4.2
-            : 6;
-      const flapAmp = excitedFlap
-        ? 0.85
-        : stepAction === 'fly' || stepAction === 'swoop'
-          ? 0.62
-          : showcase
-            ? 0.2
-            : 0.28;
-      const angle = Math.sin(t * flapSpeed) * flapAmp;
-      leftWingRef.current.rotation.z = angle;
-      rightWingRef.current.rotation.z = -angle;
+      const reactFlapBoost = reactActive ? 0.52 * reactEnv : 0;
+      const flapFreq = reactActive ? 15 : stepAction === 'fly' || stepAction === 'move' ? 11.5 : 5.2;
+      const flapAmp =
+        (stepAction === 'fly' || stepAction === 'move' ? 0.56 : 0.24) + reactFlapBoost;
+      const flap = Math.sin(t * flapFreq) * flapAmp;
+      leftWingRef.current.rotation.z = 0.24 + flap;
+      rightWingRef.current.rotation.z = -0.24 - flap;
     }
 
-    // Star Rocket plasma thruster flame
     if (flameRef.current) {
-      const boostScale =
-        motion === 'boost' || motion === 'hop'
-          ? 1.95
-          : stepAction === 'boost'
-            ? 1.55
-            : stepAction === 'thrust'
-              ? 1.25
-              : 0.92;
-      const flicker = 0.88 + Math.sin(t * 24) * 0.14;
-      flameRef.current.scale.set(1, boostScale * flicker, 1);
+      const boost = reactActive ? 1.55 : stepAction === 'move' || stepAction === 'fly' ? 1.38 : 1.0;
+      const flicker = (0.86 + Math.sin(t * 28) * 0.16) * boost;
+      flameRef.current.scale.set(1, flicker, 1);
+    }
+    if (flameOuterRef.current) {
+      const boost = reactActive ? 1.45 : stepAction === 'move' || stepAction === 'fly' ? 1.28 : 1.0;
+      const flicker = (0.9 + Math.cos(t * 22) * 0.14) * boost;
+      flameOuterRef.current.scale.set(1.04, flicker, 1.04);
     }
 
-    // Prism Drone orbiting studio rings
     if (prismRingRef.current) {
-      const ringSpeed = motion === 'spin' || motion === 'cheer' ? 9.5 : stepAction === 'stamp' ? 5.5 : 1.7;
-      prismRingRef.current.rotation.z = t * ringSpeed;
+      const speedMult = reactActive ? 3.4 : 1;
+      prismRingRef.current.rotation.z += dt * 1.45 * speedMult;
+      prismRingRef.current.rotation.x = Math.sin(t * 1.4) * 0.42;
     }
     if (prismRing2Ref.current) {
-      prismRing2Ref.current.rotation.y = -t * (motion === 'spin' ? 6.5 : 1.3);
+      const speedMult = reactActive ? 3.4 : 1;
+      prismRing2Ref.current.rotation.y -= dt * 1.9 * speedMult;
+      prismRing2Ref.current.rotation.z = Math.cos(t * 1.1) * 0.52;
     }
 
-    // Builder Mech / Factory Bot articulated boom/gripper
     if (craneArmRef.current) {
-      const armTarget =
-        motion === 'salute' || motion === 'wave' || motion === 'beep'
-          ? -0.72 * reactEnv
-          : stepAction === 'build' || stepAction === 'process' || stepAction === 'divert'
-            ? -0.42
-            : Math.sin(t * 1.8) * 0.08;
-      craneArmRef.current.rotation.x = THREE.MathUtils.lerp(
+      const target = reactActive
+        ? -0.68 * reactEnv
+        : stepAction === 'build' || stepAction === 'deliver' || stepAction === 'activate_switch'
+          ? -0.45
+          : Math.sin(t * 2.2) * 0.08;
+      craneArmRef.current.rotation.x = THREE.MathUtils.damp(
         craneArmRef.current.rotation.x,
-        armTarget,
-        dt * 9
+        target,
+        9,
+        dt
       );
     }
 
-    // Hover Drone spinning smooth rotors
-    const rotorRate = motion === 'spin' || motion === 'hop' ? 38 : 18;
-    rotorRefs.current.forEach((rotor, idx) => {
-      if (!rotor) return;
-      rotor.rotation.y += dt * (idx % 2 === 0 ? rotorRate : -rotorRate);
-    });
+    if (headRef.current && showcase) {
+      const nodBoost = reactActive && reaction?.motion === 'tilt' ? 0.34 * reactEnv : 0;
+      headRef.current.rotation.y = Math.sin(t * 1.35) * 0.16;
+      headRef.current.rotation.z = Math.sin(t * 0.9) * 0.055 + nodBoost;
+    }
+
+    if (leftArmRef.current && rightArmRef.current) {
+      const isWave =
+        reactActive &&
+        (reaction?.motion === 'wave' ||
+          reaction?.motion === 'cheer' ||
+          reaction?.motion === 'salute');
+      if (isWave) {
+        rightArmRef.current.rotation.z = -0.22 - (1.85 + Math.sin(t * 18) * 0.36) * reactEnv;
+        leftArmRef.current.rotation.z =
+          reaction?.motion === 'cheer' ? 0.22 + (1.7 + Math.cos(t * 16) * 0.28) * reactEnv : 0.2;
+      } else {
+        const swing = stepAction === 'move' ? Math.sin(t * 10) * 0.45 : Math.sin(t * 2.2) * 0.08;
+        leftArmRef.current.rotation.x = swing;
+        rightArmRef.current.rotation.x = -swing;
+        leftArmRef.current.rotation.z = THREE.MathUtils.damp(leftArmRef.current.rotation.z, 0.16, 8, dt);
+        rightArmRef.current.rotation.z = THREE.MathUtils.damp(rightArmRef.current.rotation.z, -0.16, 8, dt);
+      }
+    }
+
+    const rotorSpin = reactActive ? 34 : 20;
+    for (const r of rotorRefs.current) {
+      if (r) r.rotation.y += dt * rotorSpin;
+    }
+
+    if (stepAction === 'move' || reactActive) {
+      const wheelSpin = reactActive ? 9 : 7;
+      for (const w of wheelRefs.current) {
+        if (w) w.rotation.x += dt * wheelSpin;
+      }
+    }
   });
 
-  // 1. EXPLORER BOT — Smooth, glossy, Astro-style friendly rounded robot
-  if (heroStyle === 'explorer_bot') {
+  // =========================================================================
+  // 1. SKY BIRD — Photorealistic Sculpted Azure Songbird (Velvet Plumage Sheen,
+  //    Layered Articulated Flight Feathers, Wet Corneal Eyes, Carved Beak)
+  // =========================================================================
+  if (heroStyle === 'sky_bird') {
     return (
       <group>
-        {/* Rounded backpack */}
-        <mesh position={[0, 0.03, -0.2]} castShadow>
-          <capsuleGeometry args={[0.11, 0.14, 14, 24]} />
-          <meshStandardMaterial color="#B91C1C" roughness={0.32} metalness={0.22} />
+        {/* Sculpted aerodynamic plumage torso */}
+        <mesh position={[0, 0.42, 0]} scale={[1.02, 0.95, 1.18]} castShadow receiveShadow>
+          <sphereGeometry args={[0.255, 32, 26]} />
+          <meshPhysicalMaterial
+            color="#0EA5E9"
+            map={pbr.feather?.map}
+            bumpMap={pbr.feather?.bumpMap}
+            bumpScale={0.014}
+            roughnessMap={pbr.feather?.roughnessMap}
+            roughness={0.62}
+            metalness={0.02}
+            sheen={0.85}
+            sheenRoughness={0.42}
+            sheenColor="#BAE6FD"
+          />
         </mesh>
-        {/* Soft sculpted torso */}
-        <mesh position={[0, 0.0, 0]} castShadow>
-          <capsuleGeometry args={[0.2, 0.16, 16, 28]} />
-          <meshStandardMaterial color="#DC2626" roughness={0.28} metalness={0.18} />
+        {/* Soft warm down breast feathers */}
+        <mesh position={[0, 0.36, 0.145]} scale={[0.84, 0.78, 0.72]} castShadow>
+          <sphereGeometry args={[0.205, 28, 22]} />
+          <meshPhysicalMaterial
+            color="#FFFBF0"
+            map={pbr.feather?.map}
+            bumpMap={pbr.feather?.bumpMap}
+            bumpScale={0.01}
+            roughness={0.68}
+            sheen={0.9}
+            sheenRoughness={0.48}
+            sheenColor="#FFFFFF"
+          />
         </mesh>
-        {/* Glossy white chest plate */}
-        <mesh position={[0, 0.02, 0.12]} scale={[1.05, 0.85, 0.65]} castShadow>
-          <sphereGeometry args={[0.16, 24, 20]} />
-          <meshStandardMaterial color="#F8FAFC" roughness={0.22} metalness={0.1} />
-        </mesh>
-        {/* Warm chest emblem */}
-        <mesh position={[0, 0.02, 0.215]}>
-          <sphereGeometry args={[0.048, 20, 16]} />
-          <meshStandardMaterial
+        {/* Neck ruff feather transition */}
+        <mesh position={[0, 0.56, 0.04]} rotation={[Math.PI / 2, 0, 0]} scale={[1, 1.08, 0.75]}>
+          <torusGeometry args={[0.135, 0.042, 14, 28]} />
+          <meshPhysicalMaterial
             color="#38BDF8"
-            emissive="#0284C7"
-            emissiveIntensity={0.45}
-            roughness={0.15}
+            roughness={0.58}
+            sheen={0.85}
+            sheenColor="#E0F2FE"
           />
         </mesh>
 
-        {/* Expressive Rounded Head */}
-        <group ref={headRef} position={[0, 0.34, 0]}>
-          <mesh scale={[1.12, 0.94, 0.96]} castShadow>
-            <sphereGeometry args={[0.23, 28, 24]} />
-            <meshStandardMaterial color="#F8FAFC" roughness={0.2} metalness={0.12} />
-          </mesh>
-          {/* Red side ear-pods */}
-          <mesh position={[-0.24, 0, 0]} rotation={[0, 0, Math.PI / 2]} castShadow>
-            <cylinderGeometry args={[0.075, 0.075, 0.06, 20]} />
-            <meshStandardMaterial color="#DC2626" roughness={0.3} metalness={0.25} />
-          </mesh>
-          <mesh position={[0.24, 0, 0]} rotation={[0, 0, Math.PI / 2]} castShadow>
-            <cylinderGeometry args={[0.075, 0.075, 0.06, 20]} />
-            <meshStandardMaterial color="#DC2626" roughness={0.3} metalness={0.25} />
-          </mesh>
-          {/* Curved glass visor face */}
-          <mesh position={[0, 0.0, 0.13]} scale={[1.05, 0.68, 0.65]}>
-            <sphereGeometry args={[0.175, 24, 20]} />
-            <meshStandardMaterial color="#0F172A" roughness={0.12} metalness={0.55} />
-          </mesh>
-          {/* Friendly glowing cyan eyes + subtle sparkle */}
-          <mesh position={[-0.072, 0.015, 0.235]} scale={[1, 1.15, 0.6]}>
-            <sphereGeometry args={[0.036, 18, 16]} />
-            <meshStandardMaterial
-              color="#7DD3FC"
-              emissive="#38BDF8"
-              emissiveIntensity={0.75}
-              roughness={0.1}
+        {/* Expressive sculpted head */}
+        <group ref={headRef} position={[0, 0.71, 0.095]}>
+          <mesh castShadow receiveShadow>
+            <sphereGeometry args={[0.205, 32, 26]} />
+            <meshPhysicalMaterial
+              color="#0284C7"
+              map={pbr.feather?.map}
+              bumpMap={pbr.feather?.bumpMap}
+              bumpScale={0.012}
+              roughness={0.56}
+              sheen={0.85}
+              sheenRoughness={0.4}
+              sheenColor="#7DD3FC"
             />
           </mesh>
-          <mesh position={[0.072, 0.015, 0.235]} scale={[1, 1.15, 0.6]}>
-            <sphereGeometry args={[0.036, 18, 16]} />
-            <meshStandardMaterial
-              color="#7DD3FC"
-              emissive="#38BDF8"
-              emissiveIntensity={0.75}
-              roughness={0.1}
+          {/* Soft cream cheek mask */}
+          <mesh position={[-0.105, -0.025, 0.14]} scale={[0.9, 0.75, 0.55]}>
+            <sphereGeometry args={[0.075, 16, 14]} />
+            <meshPhysicalMaterial color="#F8FAFC" roughness={0.72} sheen={0.75} sheenColor="#FFFFFF" />
+          </mesh>
+          <mesh position={[0.105, -0.025, 0.14]} scale={[0.9, 0.75, 0.55]}>
+            <sphereGeometry args={[0.075, 16, 14]} />
+            <meshPhysicalMaterial color="#F8FAFC" roughness={0.72} sheen={0.75} sheenColor="#FFFFFF" />
+          </mesh>
+          {/* Layered sculpted crown crest plumes */}
+          <mesh position={[0, 0.205, -0.02]} rotation={[-0.3, 0, 0]} castShadow>
+            <capsuleGeometry args={[0.036, 0.11, 10, 16]} />
+            <meshPhysicalMaterial color="#38BDF8" roughness={0.48} sheen={0.9} sheenColor="#E0F2FE" />
+          </mesh>
+          <mesh position={[0, 0.17, -0.09]} rotation={[-0.65, 0, 0]} castShadow>
+            <capsuleGeometry args={[0.028, 0.095, 10, 14]} />
+            <meshPhysicalMaterial color="#0369A1" roughness={0.5} sheen={0.8} sheenColor="#BAE6FD" />
+          </mesh>
+          <mesh position={[0, 0.13, -0.14]} rotation={[-0.95, 0, 0]}>
+            <capsuleGeometry args={[0.022, 0.07, 8, 12]} />
+            <meshPhysicalMaterial color="#7DD3FC" roughness={0.5} sheen={0.8} />
+          </mesh>
+
+          {/* Glossy keratin carved upper & lower beak */}
+          <mesh position={[0, -0.006, 0.245]} rotation={[Math.PI / 2 + 0.08, 0, 0]} castShadow>
+            <coneGeometry args={[0.064, 0.175, 20]} />
+            <meshPhysicalMaterial
+              color="#F59E0B"
+              roughness={0.24}
+              metalness={0.04}
+              clearcoat={0.72}
+              clearcoatRoughness={0.18}
             />
           </mesh>
-          {/* Antenna & beacon pearl */}
-          <mesh position={[0, 0.24, -0.02]} castShadow>
-            <cylinderGeometry args={[0.016, 0.022, 0.12, 16]} />
-            <meshStandardMaterial color="#94A3B8" roughness={0.28} metalness={0.65} />
+          <mesh position={[0, -0.045, 0.215]} rotation={[Math.PI / 2 + 0.22, 0, 0]}>
+            <coneGeometry args={[0.044, 0.115, 16]} />
+            <meshPhysicalMaterial color="#D97706" roughness={0.28} clearcoat={0.5} />
           </mesh>
-          <mesh position={[0, 0.31, -0.02]}>
-            <sphereGeometry args={[0.042, 18, 16]} />
-            <meshStandardMaterial
-              color="#38BDF8"
-              emissive="#0EA5E9"
-              emissiveIntensity={0.65}
-              roughness={0.15}
-            />
+
+          {/* Realistic corneal wet eyes with deep sapphire iris & catchlights */}
+          <PhotorealEye3D position={[-0.094, 0.042, 0.155]} radius={0.052} irisColor="#0C4A6E" />
+          <PhotorealEye3D position={[0.094, 0.042, 0.155]} radius={0.052} irisColor="#0C4A6E" />
+
+          {/* Subtle warm coral blush accents */}
+          <mesh position={[-0.132, -0.032, 0.135]} scale={[1.15, 0.65, 0.5]}>
+            <sphereGeometry args={[0.026, 12, 10]} />
+            <meshStandardMaterial color="#FB7185" roughness={0.62} />
+          </mesh>
+          <mesh position={[0.132, -0.032, 0.135]} scale={[1.15, 0.65, 0.5]}>
+            <sphereGeometry args={[0.026, 12, 10]} />
+            <meshStandardMaterial color="#FB7185" roughness={0.62} />
           </mesh>
         </group>
 
-        {/* Articulated Rounded Arms */}
-        <group ref={leftArmRef} position={[-0.25, 0.08, 0]}>
-          <mesh position={[0, -0.1, 0]} castShadow>
-            <capsuleGeometry args={[0.055, 0.14, 12, 20]} />
-            <meshStandardMaterial color="#F1F5F9" roughness={0.28} metalness={0.15} />
+        {/* Articulated Left Wing with layered primary & secondary feathers */}
+        <group ref={leftWingRef} position={[-0.22, 0.46, 0.01]}>
+          <mesh position={[-0.15, 0, -0.01]} rotation={[0.08, 0.1, 0.16]} scale={[1.38, 0.34, 0.78]} castShadow>
+            <sphereGeometry args={[0.155, 22, 18]} />
+            <meshPhysicalMaterial
+              color="#0284C7"
+              map={pbr.feather?.map}
+              bumpMap={pbr.feather?.bumpMap}
+              bumpScale={0.014}
+              roughness={0.52}
+              sheen={0.85}
+              sheenColor="#BAE6FD"
+            />
           </mesh>
-          <mesh position={[0, -0.2, 0.02]} castShadow>
-            <sphereGeometry args={[0.062, 18, 16]} />
-            <meshStandardMaterial color="#DC2626" roughness={0.32} />
-          </mesh>
-        </group>
-        <group ref={rightArmRef} position={[0.25, 0.08, 0]}>
-          <mesh position={[0, -0.1, 0]} castShadow>
-            <capsuleGeometry args={[0.055, 0.14, 12, 20]} />
-            <meshStandardMaterial color="#F1F5F9" roughness={0.28} metalness={0.15} />
-          </mesh>
-          <mesh position={[0, -0.2, 0.02]} castShadow>
-            <sphereGeometry args={[0.062, 18, 16]} />
-            <meshStandardMaterial color="#DC2626" roughness={0.32} />
-          </mesh>
+          {/* Individual fanned primary flight feathers */}
+          {[0, 1, 2].map((i) => (
+            <mesh
+              key={i}
+              position={[-0.29 - i * 0.035, -0.025 - i * 0.012, -0.055 - i * 0.042]}
+              rotation={[0.08, 0.18 + i * 0.1, 1.38 + i * 0.1]}
+              castShadow
+            >
+              <capsuleGeometry args={[0.028 - i * 0.003, 0.14 - i * 0.015, 8, 12]} />
+              <meshPhysicalMaterial
+                color={i === 0 ? '#0369A1' : i === 1 ? '#0EA5E9' : '#38BDF8'}
+                roughness={0.46}
+                sheen={0.85}
+                sheenColor="#E0F2FE"
+              />
+            </mesh>
+          ))}
         </group>
 
-        {/* Rounded Boots */}
-        <mesh position={[-0.1, -0.27, 0.03]} scale={[1, 0.72, 1.35]} castShadow>
-          <sphereGeometry args={[0.092, 20, 16]} />
-          <meshStandardMaterial color="#1E293B" roughness={0.38} metalness={0.2} />
+        {/* Articulated Right Wing with layered primary & secondary feathers */}
+        <group ref={rightWingRef} position={[0.22, 0.46, 0.01]}>
+          <mesh position={[0.15, 0, -0.01]} rotation={[0.08, -0.1, -0.16]} scale={[1.38, 0.34, 0.78]} castShadow>
+            <sphereGeometry args={[0.155, 22, 18]} />
+            <meshPhysicalMaterial
+              color="#0284C7"
+              map={pbr.feather?.map}
+              bumpMap={pbr.feather?.bumpMap}
+              bumpScale={0.014}
+              roughness={0.52}
+              sheen={0.85}
+              sheenColor="#BAE6FD"
+            />
+          </mesh>
+          {[0, 1, 2].map((i) => (
+            <mesh
+              key={i}
+              position={[0.29 + i * 0.035, -0.025 - i * 0.012, -0.055 - i * 0.042]}
+              rotation={[0.08, -0.18 - i * 0.1, -1.38 - i * 0.1]}
+              castShadow
+            >
+              <capsuleGeometry args={[0.028 - i * 0.003, 0.14 - i * 0.015, 8, 12]} />
+              <meshPhysicalMaterial
+                color={i === 0 ? '#0369A1' : i === 1 ? '#0EA5E9' : '#38BDF8'}
+                roughness={0.46}
+                sheen={0.85}
+                sheenColor="#E0F2FE"
+              />
+            </mesh>
+          ))}
+        </group>
+
+        {/* Fanned layered tail plumes */}
+        {[-0.22, 0, 0.22].map((angle, i) => (
+          <mesh
+            key={i}
+            position={[angle * 0.24, 0.37, -0.3]}
+            rotation={[1.15, angle * 0.8, 0]}
+            castShadow
+          >
+            <capsuleGeometry args={[0.036, 0.16, 10, 14]} />
+            <meshPhysicalMaterial
+              color={i === 1 ? '#0369A1' : '#0284C7'}
+              roughness={0.5}
+              sheen={0.8}
+              sheenColor="#7DD3FC"
+            />
+          </mesh>
+        ))}
+
+        {/* Articulated avian legs & three-toed talons */}
+        {[-0.085, 0.085].map((lx, idx) => (
+          <group key={idx} position={[lx, 0.18, 0.02]}>
+            <mesh position={[0, -0.05, 0]} castShadow>
+              <cylinderGeometry args={[0.019, 0.016, 0.12, 12]} />
+              <meshPhysicalMaterial color="#D97706" roughness={0.48} clearcoat={0.25} />
+            </mesh>
+            {[-0.32, 0, 0.32].map((toeYaw, ti) => (
+              <mesh
+                key={ti}
+                position={[Math.sin(toeYaw) * 0.04, -0.11, 0.042]}
+                rotation={[Math.PI / 2, 0, -toeYaw]}
+              >
+                <capsuleGeometry args={[0.012, 0.055, 6, 10]} />
+                <meshPhysicalMaterial color="#F59E0B" roughness={0.42} clearcoat={0.3} />
+              </mesh>
+            ))}
+          </group>
+        ))}
+      </group>
+    );
+  }
+
+  // =========================================================================
+  // 2. STAR ROCKET — Aerospace Clearcoat Ceramic Hull, Machined Titanium
+  //    Thruster Bell, Riveted Porthole & Volumetric Plasma Plume
+  // =========================================================================
+  if (heroStyle === 'star_rocket') {
+    return (
+      <group>
+        {/* Main aerospace white ceramic fuselage with clearcoat */}
+        <mesh position={[0, 0.44, 0]} castShadow receiveShadow>
+          <cylinderGeometry args={[0.175, 0.23, 0.56, 36]} />
+          <meshPhysicalMaterial
+            color="#F8FAFC"
+            map={pbr.ceramic?.map}
+            bumpMap={pbr.ceramic?.bumpMap}
+            bumpScale={0.008}
+            roughnessMap={pbr.ceramic?.roughnessMap}
+            roughness={0.18}
+            metalness={0.08}
+            clearcoat={0.92}
+            clearcoatRoughness={0.08}
+          />
         </mesh>
-        <mesh position={[0.1, -0.27, 0.03]} scale={[1, 0.72, 1.35]} castShadow>
-          <sphereGeometry args={[0.092, 20, 16]} />
-          <meshStandardMaterial color="#1E293B" roughness={0.38} metalness={0.2} />
+        {/* Crimson anodized nose cone */}
+        <mesh position={[0, 0.89, 0]} castShadow>
+          <coneGeometry args={[0.175, 0.35, 36]} />
+          <meshPhysicalMaterial
+            color="#DC2626"
+            bumpMap={pbr.metal?.bumpMap}
+            bumpScale={0.005}
+            roughness={0.22}
+            metalness={0.28}
+            clearcoat={1.0}
+            clearcoatRoughness={0.08}
+          />
+        </mesh>
+        {/* Machined titanium tip needle */}
+        <mesh position={[0, 1.09, 0]}>
+          <cylinderGeometry args={[0.008, 0.022, 0.08, 16]} />
+          <meshPhysicalMaterial
+            color="#E2E8F0"
+            roughness={0.18}
+            metalness={0.9}
+            clearcoat={0.4}
+          />
+        </mesh>
+        {/* Precision metallic fuselage collar seams */}
+        {[0.715, 0.26, 0.165].map((yPos, idx) => (
+          <mesh key={idx} position={[0, yPos, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[idx === 0 ? 0.177 : idx === 1 ? 0.222 : 0.23, 0.014, 12, 36]} />
+            <meshPhysicalMaterial
+              color={idx === 1 ? '#1D4ED8' : '#94A3B8'}
+              roughness={0.22}
+              metalness={0.82}
+              clearcoat={0.5}
+            />
+          </mesh>
+        ))}
+
+        {/* Recessed aerospace porthole bezel + rivets + deep tinted glass */}
+        <group position={[0, 0.51, 0.195]}>
+          <mesh rotation={[0, 0, 0]} castShadow>
+            <torusGeometry args={[0.095, 0.022, 16, 32]} />
+            <meshPhysicalMaterial
+              color="#94A3B8"
+              bumpMap={pbr.metal?.bumpMap}
+              bumpScale={0.006}
+              roughness={0.22}
+              metalness={0.88}
+            />
+          </mesh>
+          {/* 6 precision steel bezel rivets */}
+          {[0, 1, 2, 3, 4, 5].map((ri) => {
+            const a = (ri * Math.PI) / 3;
+            return (
+              <mesh key={ri} position={[Math.cos(a) * 0.095, Math.sin(a) * 0.095, 0.018]}>
+                <sphereGeometry args={[0.009, 8, 8]} />
+                <meshPhysicalMaterial color="#E2E8F0" roughness={0.2} metalness={0.92} />
+              </mesh>
+            );
+          })}
+          {/* Sapphire optical cockpit glass */}
+          <mesh scale={[1, 1, 0.45]}>
+            <sphereGeometry args={[0.088, 24, 20]} />
+            <meshPhysicalMaterial
+              color="#0284C7"
+              emissive="#0369A1"
+              emissiveIntensity={0.45}
+              roughness={0.05}
+              metalness={0.18}
+              clearcoat={1.0}
+              clearcoatRoughness={0.03}
+            />
+          </mesh>
+          {/* Specular glass glint */}
+          <mesh position={[-0.028, 0.03, 0.038]}>
+            <sphereGeometry args={[0.018, 10, 10]} />
+            <meshBasicMaterial color="#E0F2FE" />
+          </mesh>
+        </group>
+
+        {/* 3 Swept aerodynamic carbon-trimmed crimson stabilizers */}
+        {[0, (Math.PI * 2) / 3, (Math.PI * 4) / 3].map((angle, i) => (
+          <group key={i} rotation={[0, angle, 0]}>
+            <mesh position={[0.255, 0.21, 0]} rotation={[0, 0, -0.36]} castShadow>
+              <boxGeometry args={[0.16, 0.25, 0.034]} />
+              <meshPhysicalMaterial
+                color="#DC2626"
+                roughness={0.24}
+                metalness={0.25}
+                clearcoat={0.88}
+                clearcoatRoughness={0.1}
+              />
+            </mesh>
+            {/* Carbon leading edge */}
+            <mesh position={[0.315, 0.22, 0]} rotation={[0, 0, -0.36]}>
+              <capsuleGeometry args={[0.018, 0.22, 8, 12]} />
+              <meshPhysicalMaterial
+                color="#1E293B"
+                map={pbr.carbon?.map}
+                bumpMap={pbr.carbon?.bumpMap}
+                bumpScale={0.008}
+                roughness={0.34}
+                metalness={0.45}
+              />
+            </mesh>
+          </group>
+        ))}
+
+        {/* Machined dark titanium De Laval thruster bell */}
+        <mesh position={[0, 0.105, 0]} castShadow>
+          <cylinderGeometry args={[0.135, 0.175, 0.13, 30]} />
+          <meshPhysicalMaterial
+            color="#334155"
+            map={pbr.metal?.map}
+            bumpMap={pbr.metal?.bumpMap}
+            bumpScale={0.01}
+            roughness={0.3}
+            metalness={0.86}
+          />
+        </mesh>
+        {/* Glowing engine cooling collar */}
+        <mesh position={[0, 0.045, 0]} rotation={[Math.PI / 2, 0, 0]}>
+          <torusGeometry args={[0.168, 0.012, 10, 28]} />
+          <meshStandardMaterial color="#38BDF8" emissive="#0EA5E9" emissiveIntensity={1.3} />
+        </mesh>
+
+        {/* Dual-layer volumetric plasma exhaust plume */}
+        <mesh ref={flameRef} position={[0, -0.075, 0]} rotation={[Math.PI, 0, 0]}>
+          <coneGeometry args={[0.095, 0.26, 20]} />
+          <meshStandardMaterial
+            color="#FEF9C3"
+            emissive="#FBBF24"
+            emissiveIntensity={2.1}
+            transparent
+            opacity={0.94}
+          />
+        </mesh>
+        <mesh ref={flameOuterRef} position={[0, -0.1, 0]} rotation={[Math.PI, 0, 0]}>
+          <coneGeometry args={[0.135, 0.34, 20]} />
+          <meshStandardMaterial
+            color="#FB923C"
+            emissive="#EA580C"
+            emissiveIntensity={1.55}
+            transparent
+            opacity={0.55}
+          />
         </mesh>
       </group>
     );
   }
 
-  // 2. SKY BIRD — Plump, expressive feathered explorer with sculpted curved wings
-  if (heroStyle === 'sky_bird') {
+  // =========================================================================
+  // 3. PRISM DRONE — Cut Refractive Crystal Core, Dual Brushed-Gold &
+  //    Obsidian Gyroscopic Gimbal Rings, Precision Emitter Nodes
+  // =========================================================================
+  if (heroStyle === 'prism_drone') {
+    return (
+      <group position={[0, 0.1, 0]}>
+        {/* Outer faceted refractive amethyst crystal core */}
+        <mesh position={[0, 0.44, 0]} castShadow>
+          <octahedronGeometry args={[0.255, 0]} />
+          <meshPhysicalMaterial
+            color="#A855F7"
+            emissive="#7C3AED"
+            emissiveIntensity={0.42}
+            roughness={0.06}
+            metalness={0.12}
+            clearcoat={1.0}
+            clearcoatRoughness={0.03}
+            reflectivity={1.0}
+          />
+        </mesh>
+        {/* Inner luminous plasma crystal heart */}
+        <mesh position={[0, 0.44, 0]}>
+          <octahedronGeometry args={[0.155, 0]} />
+          <meshStandardMaterial
+            color="#F5D0FE"
+            emissive="#E879F9"
+            emissiveIntensity={1.7}
+            roughness={0.08}
+          />
+        </mesh>
+        {/* Precision metallic equatorial collar */}
+        <mesh position={[0, 0.44, 0]} rotation={[Math.PI / 2, 0, 0]}>
+          <torusGeometry args={[0.26, 0.015, 12, 32]} />
+          <meshPhysicalMaterial
+            color="#E2E8F0"
+            bumpMap={pbr.metal?.bumpMap}
+            bumpScale={0.005}
+            roughness={0.2}
+            metalness={0.92}
+          />
+        </mesh>
+
+        {/* Outer Brushed-Gold Precision Gyro Ring */}
+        <mesh ref={prismRingRef} position={[0, 0.44, 0]} castShadow>
+          <torusGeometry args={[0.375, 0.028, 18, 48]} />
+          <meshPhysicalMaterial
+            color="#F59E0B"
+            map={pbr.metal?.map}
+            bumpMap={pbr.metal?.bumpMap}
+            bumpScale={0.008}
+            roughness={0.22}
+            metalness={0.88}
+            clearcoat={0.65}
+          />
+        </mesh>
+
+        {/* Counter-Rotating Sapphire Titanium Gyro Ring */}
+        <mesh ref={prismRing2Ref} position={[0, 0.44, 0]} castShadow>
+          <torusGeometry args={[0.32, 0.022, 16, 44]} />
+          <meshPhysicalMaterial
+            color="#38BDF8"
+            emissive="#0284C7"
+            emissiveIntensity={0.35}
+            roughness={0.16}
+            metalness={0.78}
+            clearcoat={0.8}
+          />
+        </mesh>
+
+        {/* Optical Sensor Lens Housing on Front (+Z) */}
+        <group position={[0, 0.44, 0.225]}>
+          <mesh rotation={[Math.PI / 2, 0, 0]}>
+            <cylinderGeometry args={[0.068, 0.075, 0.04, 24]} />
+            <meshPhysicalMaterial color="#1E293B" roughness={0.24} metalness={0.85} />
+          </mesh>
+          <mesh position={[0, 0, 0.022]} scale={[1, 1, 0.55]}>
+            <sphereGeometry args={[0.056, 20, 18]} />
+            <meshPhysicalMaterial
+              color="#67E8F9"
+              emissive="#22D3EE"
+              emissiveIntensity={1.65}
+              roughness={0.05}
+              clearcoat={1.0}
+            />
+          </mesh>
+        </group>
+
+        {/* 4 Floating Gravitic Emitter Pods */}
+        {[0, Math.PI / 2, Math.PI, (Math.PI * 3) / 2].map((a, idx) => (
+          <mesh key={idx} position={[Math.cos(a) * 0.42, 0.44, Math.sin(a) * 0.42]} castShadow>
+            <octahedronGeometry args={[0.042, 1]} />
+            <meshPhysicalMaterial
+              color="#E2E8F0"
+              emissive="#A855F7"
+              emissiveIntensity={0.7}
+              roughness={0.18}
+              metalness={0.75}
+            />
+          </mesh>
+        ))}
+
+        {/* Soft bottom gravitic glow disc */}
+        <mesh position={[0, 0.14, 0]} rotation={[Math.PI / 2, 0, 0]}>
+          <torusGeometry args={[0.14, 0.014, 12, 28]} />
+          <meshStandardMaterial
+            color="#C084FC"
+            emissive="#A855F7"
+            emissiveIntensity={1.6}
+            transparent
+            opacity={0.78}
+          />
+        </mesh>
+      </group>
+    );
+  }
+
+  // =========================================================================
+  // 4. BUILDER MECH — Heavy Industrial Clearcoat Yellow Chassis, Grooved
+  //    Rubber Crawler Tracks, Hydraulic Pistons & Articulated Crane Boom
+  // =========================================================================
+  if (heroStyle === 'builder_mech') {
     return (
       <group>
-        {/* Plump feathered body */}
-        <mesh scale={[1, 1.06, 1.04]} castShadow>
-          <sphereGeometry args={[0.28, 32, 24]} />
-          <meshStandardMaterial color="#38BDF8" roughness={0.44} metalness={0.04} />
+        {/* Heavy grooved rubber crawler tracks + bogie rollers */}
+        {[-0.23, 0.23].map((xPos, i) => (
+          <group key={i} position={[xPos, 0.125, 0]}>
+            <mesh rotation={[Math.PI / 2, 0, 0]} castShadow receiveShadow>
+              <capsuleGeometry args={[0.095, 0.34, 12, 20]} />
+              <meshPhysicalMaterial
+                color="#1E293B"
+                map={pbr.rubber?.map}
+                bumpMap={pbr.rubber?.bumpMap}
+                bumpScale={0.025}
+                roughnessMap={pbr.rubber?.roughnessMap}
+                roughness={0.86}
+                metalness={0.12}
+              />
+            </mesh>
+            {/* 3 Machined steel road wheels */}
+            {[-0.14, 0, 0.14].map((zW, wi) => (
+              <mesh
+                key={wi}
+                position={[xPos < 0 ? -0.088 : 0.088, 0, zW]}
+                rotation={[0, 0, Math.PI / 2]}
+              >
+                <cylinderGeometry args={[0.048, 0.048, 0.026, 16]} />
+                <meshPhysicalMaterial color="#94A3B8" roughness={0.28} metalness={0.85} />
+              </mesh>
+            ))}
+          </group>
+        ))}
+
+        {/* Reinforced steel chassis deck */}
+        <mesh position={[0, 0.16, 0]} castShadow>
+          <boxGeometry args={[0.38, 0.09, 0.44]} />
+          <meshPhysicalMaterial
+            color="#334155"
+            map={pbr.metal?.map}
+            bumpMap={pbr.metal?.bumpMap}
+            bumpScale={0.012}
+            roughness={0.42}
+            metalness={0.76}
+          />
         </mesh>
-        {/* Soft cream belly */}
-        <mesh position={[0, -0.05, 0.13]} scale={[0.96, 1.0, 0.85]} castShadow>
-          <sphereGeometry args={[0.21, 24, 20]} />
-          <meshStandardMaterial color="#F8FAFC" roughness={0.5} />
+
+        {/* Sculpted Industrial Enamel Cab Torso */}
+        <mesh position={[0, 0.39, 0]} castShadow receiveShadow>
+          <cylinderGeometry args={[0.215, 0.255, 0.36, 24]} />
+          <meshPhysicalMaterial
+            color="#F59E0B"
+            bumpMap={pbr.ceramic?.bumpMap}
+            bumpScale={0.008}
+            roughness={0.28}
+            metalness={0.18}
+            clearcoat={0.78}
+            clearcoatRoughness={0.14}
+          />
         </mesh>
-        {/* Rounded explorer ranger hat */}
-        <mesh position={[0, 0.25, 0.01]} scale={[1.06, 0.65, 1.06]} castShadow>
-          <sphereGeometry args={[0.21, 26, 18]} />
-          <meshStandardMaterial color="#D97706" roughness={0.58} />
+        {/* Hazard steel chest bumper */}
+        <mesh position={[0, 0.31, 0.22]} castShadow>
+          <boxGeometry args={[0.3, 0.09, 0.06]} />
+          <meshPhysicalMaterial color="#1E293B" roughness={0.48} metalness={0.62} />
         </mesh>
-        <mesh position={[0, 0.215, 0.03]} rotation={[0.08, 0, 0]} castShadow>
-          <cylinderGeometry args={[0.27, 0.28, 0.038, 28]} />
-          <meshStandardMaterial color="#B45309" roughness={0.62} />
-        </mesh>
-        {/* Hat ribbon band */}
-        <mesh position={[0, 0.24, 0.01]} rotation={[Math.PI / 2, 0, 0]}>
-          <torusGeometry args={[0.19, 0.022, 12, 28]} />
-          <meshStandardMaterial color="#FEF3C7" roughness={0.55} />
-        </mesh>
-        {/* Expressive glossy eyes with white catchlights */}
-        <mesh position={[-0.095, 0.085, 0.245]}>
-          <sphereGeometry args={[0.052, 20, 18]} />
-          <meshStandardMaterial color="#0F172A" roughness={0.08} metalness={0.15} />
-        </mesh>
-        <mesh position={[-0.08, 0.105, 0.288]}>
-          <sphereGeometry args={[0.016, 12, 12]} />
-          <meshBasicMaterial color="#FFFFFF" />
-        </mesh>
-        <mesh position={[0.095, 0.085, 0.245]}>
-          <sphereGeometry args={[0.052, 20, 18]} />
-          <meshStandardMaterial color="#0F172A" roughness={0.08} metalness={0.15} />
-        </mesh>
-        <mesh position={[0.11, 0.105, 0.288]}>
-          <sphereGeometry args={[0.016, 12, 12]} />
-          <meshBasicMaterial color="#FFFFFF" />
-        </mesh>
-        {/* Warm rosy cheeks */}
-        <mesh position={[-0.16, 0.02, 0.21]} scale={[1.2, 0.75, 0.5]}>
-          <sphereGeometry args={[0.038, 16, 14]} />
-          <meshStandardMaterial color="#FDA4AF" roughness={0.6} />
-        </mesh>
-        <mesh position={[0.16, 0.02, 0.21]} scale={[1.2, 0.75, 0.5]}>
-          <sphereGeometry args={[0.038, 16, 14]} />
-          <meshStandardMaterial color="#FDA4AF" roughness={0.6} />
-        </mesh>
-        {/* Rounded golden beak */}
-        <mesh position={[0, 0.02, 0.3]} rotation={[Math.PI / 2, 0, 0]} scale={[1.1, 1, 0.85]} castShadow>
-          <coneGeometry args={[0.068, 0.15, 22]} />
-          <meshStandardMaterial color="#F59E0B" roughness={0.32} />
-        </mesh>
-        {/* Smooth Sculpted Articulated Wings */}
-        <group ref={leftWingRef} position={[-0.24, 0.04, -0.02]}>
-          <mesh position={[-0.13, -0.01, 0]} scale={[1.55, 0.48, 1.05]} rotation={[0, 0.18, 0.1]} castShadow>
-            <sphereGeometry args={[0.125, 22, 18]} />
-            <meshStandardMaterial color="#0284C7" roughness={0.4} />
+        {/* Dual warm LED work headlights */}
+        {[-0.1, 0.1].map((lx, i) => (
+          <mesh key={i} position={[lx, 0.31, 0.252]} rotation={[Math.PI / 2, 0, 0]}>
+            <cylinderGeometry args={[0.024, 0.024, 0.016, 14]} />
+            <meshStandardMaterial color="#FEF08A" emissive="#FDE047" emissiveIntensity={1.7} />
           </mesh>
-        </group>
-        <group ref={rightWingRef} position={[0.24, 0.04, -0.02]}>
-          <mesh position={[0.13, -0.01, 0]} scale={[1.55, 0.48, 1.05]} rotation={[0, -0.18, -0.1]} castShadow>
-            <sphereGeometry args={[0.125, 22, 18]} />
-            <meshStandardMaterial color="#0284C7" roughness={0.4} />
-          </mesh>
-        </group>
-        {/* Rounded tail feather fan */}
-        <mesh position={[0, 0.02, -0.27]} rotation={[-0.3, 0, 0]} scale={[1.25, 0.42, 1.15]} castShadow>
-          <sphereGeometry args={[0.11, 20, 16]} />
-          <meshStandardMaterial color="#0369A1" roughness={0.42} />
-        </mesh>
-        {/* Cute orange bird feet */}
-        <mesh position={[-0.09, -0.27, 0.05]} scale={[1, 0.55, 1.5]} castShadow>
-          <sphereGeometry args={[0.055, 16, 14]} />
-          <meshStandardMaterial color="#F59E0B" roughness={0.4} />
-        </mesh>
-        <mesh position={[0.09, -0.27, 0.05]} scale={[1, 0.55, 1.5]} castShadow>
-          <sphereGeometry args={[0.055, 16, 14]} />
-          <meshStandardMaterial color="#F59E0B" roughness={0.4} />
-        </mesh>
-        {carryingItem && (
-          <mesh position={[0, -0.1, 0.36]} rotation={[0, 0, Math.PI / 2]} castShadow>
-            <capsuleGeometry args={[0.036, 0.26, 10, 16]} />
-            <meshStandardMaterial
-              color={carryingItem === 'chick' ? '#FACC15' : '#92400E'}
-              roughness={0.45}
+        ))}
+
+        {/* Dome Helmet + Tinted Polycarbonate Visor & Dual Optical Sensors */}
+        <group ref={headRef} position={[0, 0.69, 0]}>
+          <mesh castShadow>
+            <sphereGeometry args={[0.2, 28, 22]} />
+            <meshPhysicalMaterial
+              color="#FBBF24"
+              roughness={0.24}
+              metalness={0.15}
+              clearcoat={0.85}
+              clearcoatRoughness={0.1}
             />
+          </mesh>
+          {/* Steel roll-cage brim */}
+          <mesh position={[0, -0.015, 0.035]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.195, 0.022, 12, 32]} />
+            <meshPhysicalMaterial color="#334155" roughness={0.34} metalness={0.78} />
+          </mesh>
+          {/* Dark curved glass cab visor */}
+          <mesh position={[0, -0.005, 0.145]} scale={[1.25, 0.62, 0.52]}>
+            <sphereGeometry args={[0.118, 22, 16]} />
+            <meshPhysicalMaterial
+              color="#0F172A"
+              roughness={0.06}
+              metalness={0.55}
+              clearcoat={1.0}
+              clearcoatRoughness={0.03}
+            />
+          </mesh>
+          {/* Optical HUD eyes */}
+          <mesh position={[-0.056, 0.0, 0.205]}>
+            <sphereGeometry args={[0.025, 14, 14]} />
+            <meshStandardMaterial color="#38BDF8" emissive="#38BDF8" emissiveIntensity={1.85} />
+          </mesh>
+          <mesh position={[0.056, 0.0, 0.205]}>
+            <sphereGeometry args={[0.025, 14, 14]} />
+            <meshStandardMaterial color="#38BDF8" emissive="#38BDF8" emissiveIntensity={1.85} />
+          </mesh>
+          {/* Top rotating amber safety beacon */}
+          <mesh position={[0, 0.205, 0]}>
+            <cylinderGeometry args={[0.038, 0.044, 0.048, 16]} />
+            <meshPhysicalMaterial
+              color="#F97316"
+              emissive="#FB923C"
+              emissiveIntensity={1.25}
+              roughness={0.14}
+              clearcoat={1.0}
+            />
+          </mesh>
+        </group>
+
+        {/* Left Shoulder Hydraulic Stabilizer Arm */}
+        <group ref={leftArmRef} position={[-0.27, 0.47, 0]}>
+          <mesh castShadow>
+            <sphereGeometry args={[0.068, 16, 16]} />
+            <meshPhysicalMaterial color="#475569" roughness={0.28} metalness={0.82} />
+          </mesh>
+          <mesh position={[-0.03, -0.11, 0.03]} castShadow>
+            <capsuleGeometry args={[0.052, 0.14, 10, 14]} />
+            <meshPhysicalMaterial color="#F59E0B" roughness={0.28} clearcoat={0.7} />
+          </mesh>
+          {/* Chrome hydraulic piston rod */}
+          <mesh position={[-0.065, -0.09, 0.05]}>
+            <cylinderGeometry args={[0.012, 0.012, 0.14, 10]} />
+            <meshPhysicalMaterial color="#F8FAFC" roughness={0.1} metalness={0.96} />
+          </mesh>
+        </group>
+
+        {/* Articulated Heavy Crane Boom Arm (Right) */}
+        <group ref={craneArmRef} position={[0.27, 0.49, 0]}>
+          <mesh castShadow>
+            <sphereGeometry args={[0.072, 16, 16]} />
+            <meshPhysicalMaterial color="#334155" roughness={0.28} metalness={0.84} />
+          </mesh>
+          <mesh position={[0.04, 0.04, 0.14]} rotation={[0.56, 0, 0]} castShadow>
+            <capsuleGeometry args={[0.046, 0.22, 10, 14]} />
+            <meshPhysicalMaterial color="#F59E0B" roughness={0.26} clearcoat={0.75} />
+          </mesh>
+          {/* Chrome actuator cylinder */}
+          <mesh position={[0.04, 0.09, 0.1]} rotation={[0.56, 0, 0]}>
+            <cylinderGeometry args={[0.013, 0.013, 0.18, 12]} />
+            <meshPhysicalMaterial color="#F8FAFC" roughness={0.08} metalness={0.96} />
+          </mesh>
+          {/* Precision dual-jaw grapple claw */}
+          <mesh position={[0.04, 0.11, 0.285]} rotation={[0.2, 0, 0]} castShadow>
+            <torusGeometry args={[0.068, 0.02, 10, 18, Math.PI * 1.35]} />
+            <meshPhysicalMaterial color="#CBD5E1" roughness={0.22} metalness={0.88} />
+          </mesh>
+        </group>
+      </group>
+    );
+  }
+
+  // =========================================================================
+  // 5. FACTORY BOT — Brushed Cobalt & Brass Automation Droid with
+  //    Articulated Dual-Gripper Arms, Cooling Louvers & Precision Lenses
+  // =========================================================================
+  if (heroStyle === 'factory_bot') {
+    return (
+      <group>
+        {/* Precision magnetic omni-base + brushed steel skirt */}
+        <mesh position={[0, 0.1, 0]} castShadow receiveShadow>
+          <cylinderGeometry args={[0.215, 0.245, 0.15, 32]} />
+          <meshPhysicalMaterial
+            color="#334155"
+            map={pbr.metal?.map}
+            bumpMap={pbr.metal?.bumpMap}
+            bumpScale={0.01}
+            roughness={0.32}
+            metalness={0.84}
+          />
+        </mesh>
+        {/* Glowing cyan magnetic hover ring */}
+        <mesh position={[0, 0.03, 0]} rotation={[Math.PI / 2, 0, 0]}>
+          <torusGeometry args={[0.23, 0.018, 12, 32]} />
+          <meshStandardMaterial color="#38BDF8" emissive="#0284C7" emissiveIntensity={1.5} />
+        </mesh>
+
+        {/* Sculpted Clearcoat Cobalt Torso Chassis */}
+        <mesh position={[0, 0.37, 0]} castShadow receiveShadow>
+          <cylinderGeometry args={[0.21, 0.23, 0.39, 32]} />
+          <meshPhysicalMaterial
+            color="#1D4ED8"
+            bumpMap={pbr.ceramic?.bumpMap}
+            bumpScale={0.006}
+            roughness={0.22}
+            metalness={0.35}
+            clearcoat={0.9}
+            clearcoatRoughness={0.08}
+          />
+        </mesh>
+        {/* Brushed brass power core bezel & glowing telemetry gauge */}
+        <mesh position={[0, 0.37, 0.212]}>
+          <torusGeometry args={[0.072, 0.016, 12, 24]} />
+          <meshPhysicalMaterial color="#F59E0B" roughness={0.24} metalness={0.88} />
+        </mesh>
+        <mesh position={[0, 0.37, 0.205]} rotation={[Math.PI / 2, 0, 0]}>
+          <cylinderGeometry args={[0.064, 0.064, 0.02, 20]} />
+          <meshStandardMaterial color="#38BDF8" emissive="#0EA5E9" emissiveIntensity={1.5} />
+        </mesh>
+        {/* Rear battery cooling louvers */}
+        {[0.3, 0.37, 0.44].map((ly, i) => (
+          <mesh key={i} position={[0, ly, -0.215]}>
+            <boxGeometry args={[0.2, 0.024, 0.04]} />
+            <meshPhysicalMaterial color="#0F172A" roughness={0.42} metalness={0.72} />
+          </mesh>
+        ))}
+
+        {/* Articulated Precision Sensor Head */}
+        <group ref={headRef} position={[0, 0.7, 0]}>
+          <mesh scale={[1.12, 0.88, 0.96]} castShadow>
+            <sphereGeometry args={[0.195, 30, 24]} />
+            <meshPhysicalMaterial
+              color="#F8FAFC"
+              map={pbr.ceramic?.map}
+              bumpMap={pbr.ceramic?.bumpMap}
+              bumpScale={0.006}
+              roughness={0.18}
+              metalness={0.1}
+              clearcoat={0.92}
+              clearcoatRoughness={0.07}
+            />
+          </mesh>
+          {/* Brass ear telemetry pods */}
+          {[-0.22, 0.22].map((ex, i) => (
+            <mesh key={i} position={[ex, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
+              <cylinderGeometry args={[0.05, 0.05, 0.045, 16]} />
+              <meshPhysicalMaterial color="#D97706" roughness={0.26} metalness={0.84} />
+            </mesh>
+          ))}
+          {/* Curved sapphire glass visor */}
+          <mesh position={[0, 0.005, 0.135]} scale={[1.22, 0.56, 0.5]}>
+            <sphereGeometry args={[0.122, 24, 18]} />
+            <meshPhysicalMaterial
+              color="#0F172A"
+              roughness={0.05}
+              metalness={0.55}
+              clearcoat={1.0}
+              clearcoatRoughness={0.02}
+            />
+          </mesh>
+          {/* Optical LED eyes */}
+          <mesh position={[-0.058, 0.01, 0.196]}>
+            <sphereGeometry args={[0.028, 14, 14]} />
+            <meshStandardMaterial color="#38BDF8" emissive="#38BDF8" emissiveIntensity={1.9} />
+          </mesh>
+          <mesh position={[0.058, 0.01, 0.196]}>
+            <sphereGeometry args={[0.028, 14, 14]} />
+            <meshStandardMaterial color="#38BDF8" emissive="#38BDF8" emissiveIntensity={1.9} />
+          </mesh>
+          {/* Dual precision telemetry antennas */}
+          {[-0.08, 0.08].map((ax, i) => (
+            <group key={i} position={[ax, 0.18, -0.02]}>
+              <mesh>
+                <cylinderGeometry args={[0.01, 0.013, 0.11, 10]} />
+                <meshPhysicalMaterial color="#94A3B8" roughness={0.22} metalness={0.9} />
+              </mesh>
+              <mesh position={[0, 0.065, 0]}>
+                <sphereGeometry args={[0.022, 12, 12]} />
+                <meshStandardMaterial color="#F59E0B" emissive="#F59E0B" emissiveIntensity={1.4} />
+              </mesh>
+            </group>
+          ))}
+        </group>
+
+        {/* Articulated Robotic Manipulator Arms */}
+        <group ref={leftArmRef} position={[-0.255, 0.45, 0]}>
+          <mesh castShadow>
+            <sphereGeometry args={[0.058, 16, 16]} />
+            <meshPhysicalMaterial color="#F59E0B" roughness={0.24} metalness={0.84} />
+          </mesh>
+          <mesh position={[-0.025, -0.11, 0.035]} castShadow>
+            <capsuleGeometry args={[0.042, 0.13, 10, 14]} />
+            <meshPhysicalMaterial color="#CBD5E1" roughness={0.26} metalness={0.78} />
+          </mesh>
+          <mesh position={[-0.03, -0.22, 0.06]} rotation={[0.4, 0, 0]}>
+            <torusGeometry args={[0.042, 0.014, 10, 16, Math.PI * 1.4]} />
+            <meshPhysicalMaterial color="#334155" roughness={0.28} metalness={0.86} />
+          </mesh>
+        </group>
+        <group ref={rightArmRef} position={[0.255, 0.45, 0]}>
+          <mesh castShadow>
+            <sphereGeometry args={[0.058, 16, 16]} />
+            <meshPhysicalMaterial color="#F59E0B" roughness={0.24} metalness={0.84} />
+          </mesh>
+          <mesh position={[0.025, -0.11, 0.035]} castShadow>
+            <capsuleGeometry args={[0.042, 0.13, 10, 14]} />
+            <meshPhysicalMaterial color="#CBD5E1" roughness={0.26} metalness={0.78} />
+          </mesh>
+          <mesh position={[0.03, -0.22, 0.06]} rotation={[0.4, 0, 0]}>
+            <torusGeometry args={[0.042, 0.014, 10, 16, Math.PI * 1.4]} />
+            <meshPhysicalMaterial color="#334155" roughness={0.28} metalness={0.86} />
+          </mesh>
+        </group>
+
+        {/* Carried Cargo Crate visual when holding an item */}
+        {carryingItem && (
+          <mesh position={[0, 0.42, 0.36]} castShadow>
+            <boxGeometry args={[0.22, 0.22, 0.22]} />
+            <meshPhysicalMaterial color="#EA580C" roughness={0.36} clearcoat={0.4} />
           </mesh>
         )}
       </group>
     );
   }
 
-  // 3. STAR ROCKET — Sleek, retro-futuristic rounded spacecraft (upright in showcase, pitched forward in flight)
-  if (heroStyle === 'star_rocket') {
-    return (
-      <group rotation={showcase ? [0.14, 0, -0.08] : [Math.PI / 2, 0, 0]}>
-        {/* Smooth sculpted fuselage capsule */}
-        <mesh scale={[1, 1.55, 1]} castShadow>
-          <sphereGeometry args={[0.215, 32, 24]} />
-          <meshStandardMaterial color="#F8FAFC" roughness={0.2} metalness={0.28} />
-        </mesh>
-        {/* Crimson upper nose fairing */}
-        <mesh position={[0, 0.29, 0]} castShadow>
-          <coneGeometry args={[0.17, 0.26, 28]} />
-          <meshStandardMaterial color="#EF4444" roughness={0.24} metalness={0.24} />
-        </mesh>
-        {/* Rounded nose cap sphere */}
-        <mesh position={[0, 0.41, 0]}>
-          <sphereGeometry args={[0.036, 16, 14]} />
-          <meshStandardMaterial color="#EF4444" roughness={0.24} metalness={0.24} />
-        </mesh>
-        {/* Red fuselage collar ring */}
-        <mesh position={[0, 0.16, 0]} rotation={[Math.PI / 2, 0, 0]}>
-          <torusGeometry args={[0.195, 0.022, 14, 32]} />
-          <meshStandardMaterial color="#DC2626" roughness={0.28} metalness={0.25} />
-        </mesh>
-        {/* Porthole metallic bezel + glossy sky-blue window */}
-        <mesh position={[0, 0.04, 0.185]}>
-          <torusGeometry args={[0.085, 0.02, 14, 28]} />
-          <meshStandardMaterial color="#334155" roughness={0.25} metalness={0.7} />
-        </mesh>
-        <mesh position={[0, 0.04, 0.175]}>
-          <sphereGeometry args={[0.08, 22, 18]} />
-          <meshStandardMaterial
-            color="#38BDF8"
-            emissive="#0284C7"
-            emissiveIntensity={0.4}
-            roughness={0.1}
-            metalness={0.4}
-          />
-        </mesh>
-        {/* 3 Smooth Sculpted Swept Stabilizer Fins */}
-        {[0, 1, 2].map((idx) => (
-          <group key={idx} rotation={[0, (idx * Math.PI * 2) / 3, 0]}>
-            <mesh
-              position={[0.21, -0.18, 0]}
-              rotation={[0, 0, -0.36]}
-              scale={[1.1, 1.5, 0.32]}
-              castShadow
-            >
-              <sphereGeometry args={[0.1, 20, 16]} />
-              <meshStandardMaterial color="#DC2626" roughness={0.28} metalness={0.24} />
-            </mesh>
-          </group>
-        ))}
-        {/* Smooth Engine Bell Nozzle */}
-        <mesh position={[0, -0.32, 0]} castShadow>
-          <cylinderGeometry args={[0.11, 0.15, 0.13, 24]} />
-          <meshStandardMaterial color="#334155" roughness={0.32} metalness={0.72} />
-        </mesh>
-        {/* Soft Plasma Thruster Plume */}
-        <mesh ref={flameRef} position={[0, -0.48, 0]} rotation={[Math.PI, 0, 0]}>
-          <coneGeometry args={[0.11, 0.3, 24]} />
-          <meshStandardMaterial
-            color="#FDE047"
-            emissive="#F97316"
-            emissiveIntensity={1.1}
-            transparent
-            opacity={0.88}
-          />
-        </mesh>
-      </group>
-    );
-  }
-
-  // 4. PRISM DRONE — Rounded ceramic & luminous studio drone with smooth dual halo rings
-  if (heroStyle === 'prism_drone') {
-    return (
-      <group>
-        {/* Smooth rounded jewel-pink studio body */}
-        <mesh scale={[1.08, 0.92, 1.08]} castShadow>
-          <sphereGeometry args={[0.24, 32, 24]} />
-          <meshStandardMaterial color="#EC4899" roughness={0.2} metalness={0.28} />
-        </mesh>
-        {/* Top pearl dome */}
-        <mesh position={[0, 0.15, 0]} scale={[0.92, 0.65, 0.92]} castShadow>
-          <sphereGeometry args={[0.18, 24, 18]} />
-          <meshStandardMaterial color="#FDF2F8" roughness={0.22} metalness={0.12} />
-        </mesh>
-        {/* Glossy face visor & friendly eyes */}
-        <mesh position={[0, 0.01, 0.16]} scale={[1.1, 0.65, 0.65]}>
-          <sphereGeometry args={[0.15, 22, 18]} />
-          <meshStandardMaterial color="#1E1B4B" roughness={0.1} metalness={0.5} />
-        </mesh>
-        <mesh position={[-0.06, 0.02, 0.245]}>
-          <sphereGeometry args={[0.032, 16, 14]} />
-          <meshStandardMaterial color="#7DD3FC" emissive="#38BDF8" emissiveIntensity={0.7} />
-        </mesh>
-        <mesh position={[0.06, 0.02, 0.245]}>
-          <sphereGeometry args={[0.032, 16, 14]} />
-          <meshStandardMaterial color="#F9A8D4" emissive="#F472B6" emissiveIntensity={0.7} />
-        </mesh>
-        {/* Primary smooth orbiting ring */}
-        <mesh ref={prismRingRef} rotation={[Math.PI / 2, 0, 0]}>
-          <torusGeometry args={[0.35, 0.032, 16, 40]} />
-          <meshStandardMaterial
-            color="#38BDF8"
-            emissive="#0284C7"
-            emissiveIntensity={0.4}
-            roughness={0.18}
-            metalness={0.35}
-          />
-        </mesh>
-        {/* Secondary tilted accent ring */}
-        <mesh ref={prismRing2Ref} rotation={[Math.PI / 2.6, 0.4, 0]}>
-          <torusGeometry args={[0.31, 0.016, 12, 36]} />
-          <meshStandardMaterial color="#FDE047" roughness={0.22} metalness={0.4} />
-        </mesh>
-        {/* Precision golden stamp nozzle */}
-        <mesh position={[0, -0.25, 0]} castShadow>
-          <cylinderGeometry args={[0.08, 0.04, 0.14, 22]} />
-          <meshStandardMaterial color="#FACC15" roughness={0.26} metalness={0.35} />
-        </mesh>
-      </group>
-    );
-  }
-
-  // 5. BUILDER MECH — Rounded, playful Tonka-meets-Astro engineering mech with smooth tracks & crane arm
-  if (heroStyle === 'builder_mech') {
-    return (
-      <group>
-        {/* Rounded twin tread pods */}
-        {[-0.21, 0.21].map((xPos) => (
-          <group key={xPos} position={[xPos, -0.2, 0]}>
-            <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
-              <capsuleGeometry args={[0.082, 0.28, 12, 22]} />
-              <meshStandardMaterial color="#1E293B" roughness={0.62} metalness={0.22} />
-            </mesh>
-            {/* Wheel hub accents */}
-            <mesh position={[xPos < 0 ? -0.07 : 0.07, 0, -0.1]} rotation={[0, 0, Math.PI / 2]}>
-              <cylinderGeometry args={[0.048, 0.048, 0.03, 18]} />
-              <meshStandardMaterial color="#F59E0B" roughness={0.35} />
-            </mesh>
-            <mesh position={[xPos < 0 ? -0.07 : 0.07, 0, 0.1]} rotation={[0, 0, Math.PI / 2]}>
-              <cylinderGeometry args={[0.048, 0.048, 0.03, 18]} />
-              <meshStandardMaterial color="#F59E0B" roughness={0.35} />
-            </mesh>
-          </group>
-        ))}
-        {/* Smooth rounded golden-amber cab */}
-        <mesh position={[0, 0.03, 0]} scale={[1.15, 0.95, 1.05]} castShadow>
-          <sphereGeometry args={[0.23, 28, 22]} />
-          <meshStandardMaterial color="#F59E0B" roughness={0.3} metalness={0.22} />
-        </mesh>
-        {/* Rounded safety hard-hat dome */}
-        <mesh position={[0, 0.22, 0]} scale={[1.05, 0.62, 1.05]} castShadow>
-          <sphereGeometry args={[0.19, 24, 18]} />
-          <meshStandardMaterial color="#EA580C" roughness={0.32} />
-        </mesh>
-        {/* Safety beacon pearl */}
-        <mesh position={[0, 0.34, 0]}>
-          <sphereGeometry args={[0.055, 18, 16]} />
-          <meshStandardMaterial color="#FDE047" emissive="#F59E0B" emissiveIntensity={0.65} />
-        </mesh>
-        {/* Visor & expressive eyes */}
-        <mesh position={[0, 0.06, 0.16]} scale={[1.1, 0.62, 0.6]}>
-          <sphereGeometry args={[0.155, 22, 18]} />
-          <meshStandardMaterial color="#0F172A" roughness={0.14} metalness={0.5} />
-        </mesh>
-        <mesh position={[-0.065, 0.065, 0.245]}>
-          <sphereGeometry args={[0.03, 16, 14]} />
-          <meshStandardMaterial color="#7DD3FC" emissive="#38BDF8" emissiveIntensity={0.7} />
-        </mesh>
-        <mesh position={[0.065, 0.065, 0.245]}>
-          <sphereGeometry args={[0.03, 16, 14]} />
-          <meshStandardMaterial color="#7DD3FC" emissive="#38BDF8" emissiveIntensity={0.7} />
-        </mesh>
-        {/* Smooth articulated crane boom */}
-        <group ref={craneArmRef} position={[0.22, 0.14, 0.06]}>
-          <mesh position={[0.02, 0.08, 0.16]} rotation={[0.55, 0, 0]} castShadow>
-            <capsuleGeometry args={[0.044, 0.28, 12, 18]} />
-            <meshStandardMaterial color="#475569" roughness={0.32} metalness={0.58} />
-          </mesh>
-          <mesh position={[0.02, 0.02, 0.31]} rotation={[0, 0, Math.PI / 2]} castShadow>
-            <capsuleGeometry args={[0.038, 0.12, 10, 16]} />
-            <meshStandardMaterial color="#EA580C" roughness={0.32} />
-          </mesh>
-        </group>
-      </group>
-    );
-  }
-
-  // 6. FACTORY BOT — Polished cobalt-and-ceramic robotics operator with friendly glowing visor
-  if (heroStyle === 'factory_bot') {
-    return (
-      <group>
-        {/* Smooth hovering base ring */}
-        <mesh position={[0, -0.25, 0]} rotation={[Math.PI / 2, 0, 0]}>
-          <torusGeometry args={[0.18, 0.035, 14, 28]} />
-          <meshStandardMaterial color="#334155" roughness={0.3} metalness={0.6} />
-        </mesh>
-        {/* Tapered cobalt torso */}
-        <mesh position={[0, -0.04, 0]} castShadow>
-          <capsuleGeometry args={[0.2, 0.18, 16, 28]} />
-          <meshStandardMaterial color="#0284C7" roughness={0.26} metalness={0.34} />
-        </mesh>
-        {/* Chest telemetry badge */}
-        <mesh position={[0, -0.02, 0.195]} scale={[1.2, 0.7, 0.5]}>
-          <sphereGeometry args={[0.06, 18, 14]} />
-          <meshStandardMaterial color="#22D3EE" emissive="#06B6D4" emissiveIntensity={0.55} />
-        </mesh>
-        {/* Rounded ceramic head */}
-        <group ref={headRef} position={[0, 0.28, 0]}>
-          <mesh scale={[1.15, 0.88, 0.96]} castShadow>
-            <sphereGeometry args={[0.2, 28, 22]} />
-            <meshStandardMaterial color="#F8FAFC" roughness={0.2} metalness={0.14} />
-          </mesh>
-          <mesh position={[0, 0, 0.13]} scale={[1.15, 0.56, 0.55]}>
-            <sphereGeometry args={[0.15, 22, 18]} />
-            <meshStandardMaterial color="#0F172A" roughness={0.1} metalness={0.55} />
-          </mesh>
-          {/* Glowing optical scanner bar */}
-          <mesh position={[0, 0, 0.215]} rotation={[0, 0, Math.PI / 2]}>
-            <capsuleGeometry args={[0.024, 0.12, 10, 16]} />
-            <meshStandardMaterial color="#22D3EE" emissive="#06B6D4" emissiveIntensity={0.85} />
-          </mesh>
-        </group>
-        {/* Twin articulated gripper arms */}
-        <group ref={craneArmRef} position={[0.25, 0.04, 0.05]}>
-          <mesh position={[0, -0.02, 0.12]} rotation={[Math.PI / 2, 0, 0]} castShadow>
-            <capsuleGeometry args={[0.042, 0.18, 10, 18]} />
-            <meshStandardMaterial color="#F59E0B" roughness={0.32} metalness={0.35} />
-          </mesh>
-        </group>
-        <group ref={leftArmRef} position={[-0.25, 0.04, 0.03]}>
-          <mesh position={[0, -0.06, 0.06]} rotation={[0.5, 0, 0]} castShadow>
-            <capsuleGeometry args={[0.042, 0.14, 10, 18]} />
-            <meshStandardMaterial color="#F59E0B" roughness={0.32} metalness={0.35} />
-          </mesh>
-        </group>
-      </group>
-    );
-  }
-
-  // 7. ARCADE HERO — Cheerful sunlit star-crest mascot with rounded red sneakers
+  // =========================================================================
+  // 6. ARCADE HERO — Sculpted Stylized Runner with Soft Velvet Hoodie Sheen,
+  //    Corneal Wet Eyes, Acoustic Headphones & Treaded Athletic Sneakers
+  // =========================================================================
   if (heroStyle === 'arcade_hero') {
     return (
       <group>
-        {/* Warm rounded golden mascot body */}
-        <mesh position={[0, 0.04, 0]} scale={[1.04, 1.0, 1.0]} castShadow>
-          <sphereGeometry args={[0.27, 32, 24]} />
-          <meshStandardMaterial color="#FACC15" roughness={0.28} metalness={0.08} />
-        </mesh>
-        {/* Rounded playful star-tuft crown */}
-        <mesh position={[0, 0.31, 0]} castShadow>
-          <coneGeometry args={[0.1, 0.18, 22]} />
-          <meshStandardMaterial color="#F59E0B" roughness={0.32} />
-        </mesh>
-        <mesh position={[-0.1, 0.27, 0]} rotation={[0, 0, 0.45]} castShadow>
-          <coneGeometry args={[0.075, 0.14, 18]} />
-          <meshStandardMaterial color="#F59E0B" roughness={0.32} />
-        </mesh>
-        <mesh position={[0.1, 0.27, 0]} rotation={[0, 0, -0.45]} castShadow>
-          <coneGeometry args={[0.075, 0.14, 18]} />
-          <meshStandardMaterial color="#F59E0B" roughness={0.32} />
-        </mesh>
-        {/* Expressive glossy eyes with catchlights */}
-        <mesh position={[-0.09, 0.09, 0.235]}>
-          <sphereGeometry args={[0.048, 18, 16]} />
-          <meshStandardMaterial color="#0F172A" roughness={0.08} />
-        </mesh>
-        <mesh position={[-0.078, 0.106, 0.275]}>
-          <sphereGeometry args={[0.015, 10, 10]} />
-          <meshBasicMaterial color="#FFFFFF" />
-        </mesh>
-        <mesh position={[0.09, 0.09, 0.235]}>
-          <sphereGeometry args={[0.048, 18, 16]} />
-          <meshStandardMaterial color="#0F172A" roughness={0.08} />
-        </mesh>
-        <mesh position={[0.102, 0.106, 0.275]}>
-          <sphereGeometry args={[0.015, 10, 10]} />
-          <meshBasicMaterial color="#FFFFFF" />
-        </mesh>
-        {/* Rosy cheeks */}
-        <mesh position={[-0.155, 0.02, 0.205]} scale={[1.2, 0.7, 0.5]}>
-          <sphereGeometry args={[0.036, 14, 12]} />
-          <meshStandardMaterial color="#FB7185" roughness={0.55} />
-        </mesh>
-        <mesh position={[0.155, 0.02, 0.205]} scale={[1.2, 0.7, 0.5]}>
-          <sphereGeometry args={[0.036, 14, 12]} />
-          <meshStandardMaterial color="#FB7185" roughness={0.55} />
-        </mesh>
-        {/* Cute rounded arms */}
-        <group ref={leftArmRef} position={[-0.27, 0.02, 0.02]}>
-          <mesh rotation={[0, 0, 0.35]} castShadow>
-            <capsuleGeometry args={[0.052, 0.11, 10, 16]} />
-            <meshStandardMaterial color="#FACC15" roughness={0.3} />
-          </mesh>
-        </group>
-        <group ref={rightArmRef} position={[0.27, 0.02, 0.02]}>
-          <mesh rotation={[0, 0, -0.35]} castShadow>
-            <capsuleGeometry args={[0.052, 0.11, 10, 16]} />
-            <meshStandardMaterial color="#FACC15" roughness={0.3} />
-          </mesh>
-        </group>
-        {/* Rounded bouncy red sneakers with white soles */}
-        {[-0.11, 0.11].map((xPos) => (
-          <group key={xPos} position={[xPos, -0.24, 0.04]}>
-            <mesh scale={[1, 0.72, 1.45]} castShadow>
-              <sphereGeometry args={[0.082, 20, 16]} />
-              <meshStandardMaterial color="#E11D48" roughness={0.32} />
+        {/* Athletic sneakers with sculpted white midsoles & rubber treads */}
+        {[-0.1, 0.1].map((lx, i) => (
+          <group key={i} position={[lx, 0.12, 0]}>
+            {/* Jeans / jogger leg */}
+            <mesh position={[0, 0.04, 0]} castShadow>
+              <capsuleGeometry args={[0.054, 0.12, 10, 16]} />
+              <meshPhysicalMaterial
+                color="#1E3A8A"
+                roughness={0.82}
+                sheen={0.55}
+                sheenColor="#93C5FD"
+              />
             </mesh>
-            <mesh position={[0, -0.045, 0]} scale={[1.04, 0.3, 1.48]}>
-              <sphereGeometry args={[0.082, 18, 12]} />
-              <meshStandardMaterial color="#F8FAFC" roughness={0.45} />
+            {/* Red sneaker upper */}
+            <mesh position={[0, -0.062, 0.035]} scale={[1.05, 0.72, 1.48]} castShadow>
+              <sphereGeometry args={[0.072, 20, 16]} />
+              <meshPhysicalMaterial
+                color="#DC2626"
+                roughness={0.44}
+                sheen={0.5}
+                clearcoat={0.35}
+              />
+            </mesh>
+            {/* Sculpted crisp white rubber midsole */}
+            <mesh position={[0, -0.098, 0.035]} scale={[1.1, 0.34, 1.54]}>
+              <sphereGeometry args={[0.072, 18, 14]} />
+              <meshPhysicalMaterial color="#F8FAFC" roughness={0.55} />
             </mesh>
           </group>
         ))}
+
+        {/* Soft fleece hoodie torso with velvet sheen */}
+        <mesh position={[0, 0.4, 0]} scale={[1.04, 1.08, 0.92]} castShadow receiveShadow>
+          <capsuleGeometry args={[0.17, 0.18, 14, 24]} />
+          <meshPhysicalMaterial
+            color="#E11D48"
+            roughness={0.74}
+            metalness={0.0}
+            sheen={0.92}
+            sheenRoughness={0.52}
+            sheenColor="#FDA4AF"
+          />
+        </mesh>
+        {/* Hoodie collar & white drawstrings */}
+        <mesh position={[0, 0.56, 0]} rotation={[Math.PI / 2, 0, 0]}>
+          <torusGeometry args={[0.14, 0.036, 12, 24]} />
+          <meshPhysicalMaterial color="#BE123C" roughness={0.78} sheen={0.85} sheenColor="#FECDD3" />
+        </mesh>
+        {[-0.04, 0.04].map((dx, i) => (
+          <mesh key={i} position={[dx, 0.47, 0.165]}>
+            <cylinderGeometry args={[0.008, 0.008, 0.12, 8]} />
+            <meshStandardMaterial color="#F8FAFC" roughness={0.65} />
+          </mesh>
+        ))}
+        {/* Sleek tech backpack on back (-Z) */}
+        <mesh position={[0, 0.41, -0.17]} scale={[1, 1.15, 0.62]} castShadow>
+          <sphereGeometry args={[0.155, 20, 18]} />
+          <meshPhysicalMaterial
+            color="#0F172A"
+            map={pbr.carbon?.map}
+            bumpMap={pbr.carbon?.bumpMap}
+            bumpScale={0.008}
+            roughness={0.52}
+          />
+        </mesh>
+
+        {/* Expressive sculpted head with soft subsurface-style warm skin & studio headphones */}
+        <group ref={headRef} position={[0, 0.74, 0.01]}>
+          <mesh castShadow receiveShadow>
+            <sphereGeometry args={[0.195, 32, 26]} />
+            <meshPhysicalMaterial
+              color="#C68642"
+              roughness={0.54}
+              metalness={0.0}
+              clearcoat={0.14}
+              clearcoatRoughness={0.52}
+              sheen={0.35}
+              sheenColor="#FED7AA"
+            />
+          </mesh>
+          {/* Sculpted textured curly hair crown */}
+          <mesh position={[0, 0.072, -0.025]} scale={[1.05, 0.88, 1.04]} castShadow>
+            <sphereGeometry args={[0.195, 26, 22]} />
+            <meshPhysicalMaterial color="#18181B" roughness={0.76} sheen={0.45} sheenColor="#52525B" />
+          </mesh>
+          {[
+            [-0.12, 0.17, 0.06],
+            [-0.04, 0.21, 0.09],
+            [0.05, 0.21, 0.08],
+            [0.13, 0.16, 0.05],
+            [0, 0.22, -0.02],
+          ].map((pos, idx) => (
+            <mesh key={idx} position={pos as [number, number, number]} castShadow>
+              <sphereGeometry args={[0.068, 14, 14]} />
+              <meshPhysicalMaterial color="#18181B" roughness={0.74} sheen={0.4} sheenColor="#52525B" />
+            </mesh>
+          ))}
+
+          {/* Glossy studio headphones */}
+          <mesh position={[0, 0.075, 0]} rotation={[0, 0, 0]}>
+            <torusGeometry args={[0.215, 0.022, 12, 32, Math.PI]} />
+            <meshPhysicalMaterial color="#0284C7" roughness={0.22} metalness={0.35} clearcoat={0.85} />
+          </mesh>
+          {[-0.205, 0.205].map((hx, i) => (
+            <mesh key={i} position={[hx, 0.01, 0]} rotation={[0, 0, Math.PI / 2]} castShadow>
+              <cylinderGeometry args={[0.062, 0.062, 0.048, 20]} />
+              <meshPhysicalMaterial color="#0EA5E9" roughness={0.2} metalness={0.35} clearcoat={0.9} />
+            </mesh>
+          ))}
+
+          {/* Realistic corneal wet eyes */}
+          <PhotorealEye3D position={[-0.072, 0.018, 0.168]} radius={0.042} irisColor="#451A03" />
+          <PhotorealEye3D position={[0.072, 0.018, 0.168]} radius={0.042} irisColor="#451A03" />
+
+          {/* Friendly warm smile */}
+          <mesh position={[0, -0.062, 0.175]} rotation={[0.15, 0, Math.PI]}>
+            <torusGeometry args={[0.042, 0.01, 10, 18, Math.PI]} />
+            <meshStandardMaterial color="#7C2D12" roughness={0.5} />
+          </mesh>
+        </group>
+
+        {/* Articulated Hoodie Arms */}
+        <group ref={leftArmRef} position={[-0.22, 0.48, 0]}>
+          <mesh position={[-0.02, -0.1, 0.02]} castShadow>
+            <capsuleGeometry args={[0.048, 0.14, 10, 16]} />
+            <meshPhysicalMaterial color="#E11D48" roughness={0.74} sheen={0.9} sheenColor="#FDA4AF" />
+          </mesh>
+          <mesh position={[-0.02, -0.21, 0.03]}>
+            <sphereGeometry args={[0.046, 16, 14]} />
+            <meshPhysicalMaterial color="#C68642" roughness={0.55} />
+          </mesh>
+        </group>
+        <group ref={rightArmRef} position={[0.22, 0.48, 0]}>
+          <mesh position={[0.02, -0.1, 0.02]} castShadow>
+            <capsuleGeometry args={[0.048, 0.14, 10, 16]} />
+            <meshPhysicalMaterial color="#E11D48" roughness={0.74} sheen={0.9} sheenColor="#FDA4AF" />
+          </mesh>
+          <mesh position={[0.02, -0.21, 0.03]}>
+            <sphereGeometry args={[0.046, 16, 14]} />
+            <meshPhysicalMaterial color="#C68642" roughness={0.55} />
+          </mesh>
+        </group>
       </group>
     );
   }
 
-  // 8. SOLAR ROVER (autonomous_rover) — Smooth rounded 4-wheel exploration rover with sensor head
+  // =========================================================================
+  // 7. AUTONOMOUS ROVER — 6-Spoke Ribbed Off-Road Tires, Anodized Gold Body,
+  //    Crystalline Silicon Solar Deck & Stereo Gimbal Camera Mast
+  // =========================================================================
   if (heroStyle === 'autonomous_rover') {
     return (
       <group>
-        {/* Sculpted aerodynamic rover chassis */}
-        <mesh position={[0, -0.05, 0]} scale={[1.25, 0.72, 1.48]} castShadow>
-          <sphereGeometry args={[0.22, 28, 22]} />
-          <meshStandardMaterial color="#0EA5E9" roughness={0.26} metalness={0.24} />
-        </mesh>
-        {/* Top glossy solar deck */}
-        <mesh position={[0, 0.08, -0.02]} scale={[1.05, 0.22, 1.15]} castShadow>
-          <sphereGeometry args={[0.19, 24, 16]} />
-          <meshStandardMaterial color="#1E3A8A" roughness={0.2} metalness={0.55} />
-        </mesh>
-        {/* Front glowing headlights */}
-        <mesh position={[-0.12, -0.04, 0.3]}>
-          <sphereGeometry args={[0.036, 16, 14]} />
-          <meshStandardMaterial color="#FEF08A" emissive="#FACC15" emissiveIntensity={0.85} />
-        </mesh>
-        <mesh position={[0.12, -0.04, 0.3]}>
-          <sphereGeometry args={[0.036, 16, 14]} />
-          <meshStandardMaterial color="#FEF08A" emissive="#FACC15" emissiveIntensity={0.85} />
-        </mesh>
-        {/* 4 Smooth Rounded Tires with golden rims */}
+        {/* 4 Articulated Off-Road Ribbed Rubber Tires + Machined Alloy Rims */}
         {[
-          [-0.26, -0.18, 0.16],
-          [0.26, -0.18, 0.16],
-          [-0.26, -0.18, -0.16],
-          [0.26, -0.18, -0.16],
-        ].map(([wx, wy, wz], idx) => (
-          <group key={idx} position={[wx, wy, wz]} rotation={[0, 0, Math.PI / 2]}>
-            <mesh castShadow>
-              <cylinderGeometry args={[0.105, 0.105, 0.09, 24]} />
-              <meshStandardMaterial color="#1E293B" roughness={0.7} />
+          [-0.245, 0.125, 0.185],
+          [0.245, 0.125, 0.185],
+          [-0.245, 0.125, -0.185],
+          [0.245, 0.125, -0.185],
+        ].map((pos, idx) => (
+          <group
+            key={idx}
+            ref={(el) => {
+              wheelRefs.current[idx] = el;
+            }}
+            position={pos as [number, number, number]}
+          >
+            <mesh rotation={[0, 0, Math.PI / 2]} castShadow receiveShadow>
+              <cylinderGeometry args={[0.12, 0.12, 0.095, 28]} />
+              <meshPhysicalMaterial
+                color="#1E293B"
+                map={pbr.rubber?.map}
+                bumpMap={pbr.rubber?.bumpMap}
+                bumpScale={0.028}
+                roughnessMap={pbr.rubber?.roughnessMap}
+                roughness={0.88}
+                metalness={0.08}
+              />
             </mesh>
-            <mesh>
-              <cylinderGeometry args={[0.055, 0.055, 0.098, 18]} />
-              <meshStandardMaterial color="#F59E0B" roughness={0.3} metalness={0.4} />
+            {/* Machined alloy hubcap + axle bolt */}
+            <mesh rotation={[0, 0, Math.PI / 2]}>
+              <cylinderGeometry args={[0.062, 0.062, 0.102, 18]} />
+              <meshPhysicalMaterial
+                color="#CBD5E1"
+                map={pbr.metal?.map}
+                roughness={0.22}
+                metalness={0.88}
+              />
+            </mesh>
+            <mesh rotation={[0, 0, Math.PI / 2]}>
+              <cylinderGeometry args={[0.022, 0.022, 0.112, 12]} />
+              <meshPhysicalMaterial color="#F59E0B" roughness={0.24} metalness={0.85} />
             </mesh>
           </group>
         ))}
-        {/* Sensor mast & friendly rounded camera head */}
-        <mesh position={[0, 0.2, 0.04]} castShadow>
-          <cylinderGeometry args={[0.032, 0.04, 0.22, 18]} />
-          <meshStandardMaterial color="#CBD5E1" roughness={0.28} metalness={0.55} />
-        </mesh>
-        <group ref={headRef} position={[0, 0.34, 0.05]}>
-          <mesh scale={[1.3, 0.8, 0.9]} castShadow>
-            <sphereGeometry args={[0.13, 24, 18]} />
-            <meshStandardMaterial color="#F8FAFC" roughness={0.2} metalness={0.14} />
+
+        {/* Suspension rocker-bogie struts */}
+        {[-0.19, 0.19].map((sx, i) => (
+          <mesh key={i} position={[sx, 0.16, 0]} castShadow>
+            <boxGeometry args={[0.036, 0.04, 0.42]} />
+            <meshPhysicalMaterial color="#64748B" roughness={0.3} metalness={0.82} />
           </mesh>
-          <mesh position={[0, 0, 0.095]}>
-            <sphereGeometry args={[0.055, 20, 16]} />
-            <meshStandardMaterial
-              color="#38BDF8"
-              emissive="#0284C7"
-              emissiveIntensity={0.55}
-              roughness={0.1}
+        ))}
+
+        {/* Sculpted Anodized Gold Aerospace Rover Hull */}
+        <mesh position={[0, 0.26, 0]} castShadow receiveShadow>
+          <boxGeometry args={[0.42, 0.175, 0.54]} />
+          <meshPhysicalMaterial
+            color="#F59E0B"
+            bumpMap={pbr.ceramic?.bumpMap}
+            bumpScale={0.008}
+            roughness={0.24}
+            metalness={0.26}
+            clearcoat={0.88}
+            clearcoatRoughness={0.1}
+          />
+        </mesh>
+        {/* Cobalt carbon bumper & LED headlight bar */}
+        <mesh position={[0, 0.245, 0.278]} castShadow>
+          <boxGeometry args={[0.38, 0.085, 0.042]} />
+          <meshPhysicalMaterial color="#0284C7" roughness={0.24} metalness={0.42} clearcoat={0.85} />
+        </mesh>
+        {[-0.125, 0.125].map((hx, i) => (
+          <mesh key={i} position={[hx, 0.275, 0.295]}>
+            <sphereGeometry args={[0.036, 16, 14]} />
+            <meshPhysicalMaterial
+              color="#FEF9C3"
+              emissive="#FDE047"
+              emissiveIntensity={1.6}
+              roughness={0.08}
+              clearcoat={1.0}
             />
           </mesh>
+        ))}
+
+        {/* Crystalline Silicon Photorealistic Solar Panel Deck */}
+        <mesh position={[0, 0.365, -0.05]} castShadow>
+          <boxGeometry args={[0.38, 0.034, 0.36]} />
+          <meshPhysicalMaterial
+            color="#1E3A8A"
+            map={pbr.solar?.map}
+            bumpMap={pbr.solar?.bumpMap}
+            bumpScale={0.008}
+            roughnessMap={pbr.solar?.roughnessMap}
+            roughness={0.14}
+            metalness={0.55}
+            clearcoat={1.0}
+            clearcoatRoughness={0.05}
+          />
+        </mesh>
+
+        {/* Precision Titanium Camera Mast + Stereo Optical Gimbal Head */}
+        <mesh position={[0, 0.51, 0.125]} castShadow>
+          <cylinderGeometry args={[0.028, 0.038, 0.27, 18]} />
+          <meshPhysicalMaterial
+            color="#CBD5E1"
+            map={pbr.metal?.map}
+            roughness={0.22}
+            metalness={0.88}
+          />
+        </mesh>
+        <group ref={headRef} position={[0, 0.665, 0.14]}>
+          <mesh castShadow>
+            <boxGeometry args={[0.26, 0.125, 0.14]} />
+            <meshPhysicalMaterial
+              color="#F8FAFC"
+              map={pbr.ceramic?.map}
+              roughness={0.18}
+              metalness={0.12}
+              clearcoat={0.92}
+              clearcoatRoughness={0.07}
+            />
+          </mesh>
+          {/* Twin recessed camera optics */}
+          {[-0.068, 0.068].map((lx, i) => (
+            <group key={i} position={[lx, 0, 0.076]}>
+              <mesh rotation={[Math.PI / 2, 0, 0]}>
+                <cylinderGeometry args={[0.042, 0.046, 0.028, 20]} />
+                <meshPhysicalMaterial color="#1E293B" roughness={0.24} metalness={0.85} />
+              </mesh>
+              <mesh position={[0, 0, 0.015]} scale={[1, 1, 0.5]}>
+                <sphereGeometry args={[0.034, 16, 14]} />
+                <meshPhysicalMaterial
+                  color="#38BDF8"
+                  emissive="#0EA5E9"
+                  emissiveIntensity={1.65}
+                  roughness={0.04}
+                  clearcoat={1.0}
+                />
+              </mesh>
+            </group>
+          ))}
         </group>
       </group>
     );
   }
 
-  // 9. HOVER DRONE (hover_drone) — Streamlined turquoise quad-rotor scout with smooth halo guards
+  // =========================================================================
+  // 8. HOVER DRONE — Ceramic Aero-Pod, Carbon-Weave Quad Arms, Shrouded
+  //    Turbine Ducts & Precision Optical Gimbal
+  // =========================================================================
+  if (heroStyle === 'hover_drone') {
+    return (
+      <group position={[0, 0.12, 0]}>
+        {/* Sculpted Glossy White Aerospace Central Pod */}
+        <mesh position={[0, 0.34, 0]} scale={[1.08, 0.92, 1.12]} castShadow receiveShadow>
+          <sphereGeometry args={[0.215, 32, 26]} />
+          <meshPhysicalMaterial
+            color="#F8FAFC"
+            map={pbr.ceramic?.map}
+            bumpMap={pbr.ceramic?.bumpMap}
+            bumpScale={0.006}
+            roughness={0.16}
+            metalness={0.1}
+            clearcoat={0.96}
+            clearcoatRoughness={0.06}
+          />
+        </mesh>
+        {/* Anodized cobalt equatorial telemetry belt */}
+        <mesh position={[0, 0.34, 0]} rotation={[Math.PI / 2, 0, 0]}>
+          <torusGeometry args={[0.23, 0.026, 16, 36]} />
+          <meshPhysicalMaterial
+            color="#0284C7"
+            roughness={0.22}
+            metalness={0.62}
+            clearcoat={0.85}
+          />
+        </mesh>
+
+        {/* Precision Gimbal Optical Aperture Lens (+Z) */}
+        <group position={[0, 0.35, 0.21]}>
+          <mesh rotation={[Math.PI / 2, 0, 0]}>
+            <cylinderGeometry args={[0.088, 0.095, 0.045, 24]} />
+            <meshPhysicalMaterial color="#0F172A" roughness={0.22} metalness={0.86} />
+          </mesh>
+          <mesh position={[0, 0, 0.022]} scale={[1, 1, 0.55]}>
+            <sphereGeometry args={[0.072, 22, 18]} />
+            <meshPhysicalMaterial
+              color="#22D3EE"
+              emissive="#06B6D4"
+              emissiveIntensity={1.65}
+              roughness={0.04}
+              clearcoat={1.0}
+            />
+          </mesh>
+          <mesh position={[-0.022, 0.024, 0.056]}>
+            <sphereGeometry args={[0.016, 10, 10]} />
+            <meshBasicMaterial color="#FFFFFF" />
+          </mesh>
+        </group>
+
+        {/* 4 Carbon-Weave Struts + Shrouded Ducted Rotors */}
+        {[
+          [-0.29, 0.4, 0.26, -Math.PI / 4],
+          [0.29, 0.4, 0.26, Math.PI / 4],
+          [-0.29, 0.4, -0.26, Math.PI / 4],
+          [0.29, 0.4, -0.26, -Math.PI / 4],
+        ].map(([rx, ry, rz, yaw], idx) => (
+          <group key={idx}>
+            {/* Carbon arm connecting core to motor pod */}
+            <mesh
+              position={[rx * 0.52, ry - 0.03, rz * 0.52]}
+              rotation={[0, yaw, Math.PI / 2]}
+              castShadow
+            >
+              <cylinderGeometry args={[0.02, 0.024, 0.26, 12]} />
+              <meshPhysicalMaterial
+                color="#1E293B"
+                map={pbr.carbon?.map}
+                bumpMap={pbr.carbon?.bumpMap}
+                bumpScale={0.008}
+                roughness={0.34}
+                metalness={0.5}
+              />
+            </mesh>
+            {/* Shrouded rotor duct + spinning dual blades */}
+            <group position={[rx, ry, rz]}>
+              <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
+                <torusGeometry args={[0.115, 0.016, 12, 26]} />
+                <meshPhysicalMaterial color="#334155" roughness={0.28} metalness={0.82} />
+              </mesh>
+              <mesh position={[0, -0.02, 0]}>
+                <cylinderGeometry args={[0.034, 0.038, 0.065, 14]} />
+                <meshPhysicalMaterial color="#1E293B" roughness={0.28} metalness={0.85} />
+              </mesh>
+              <group
+                ref={(el) => {
+                  rotorRefs.current[idx] = el;
+                }}
+                position={[0, 0.015, 0]}
+              >
+                <mesh>
+                  <boxGeometry args={[0.2, 0.01, 0.028]} />
+                  <meshPhysicalMaterial
+                    color="#38BDF8"
+                    emissive="#0EA5E9"
+                    emissiveIntensity={0.65}
+                    roughness={0.22}
+                  />
+                </mesh>
+                <mesh rotation={[0, Math.PI / 2, 0]}>
+                  <boxGeometry args={[0.2, 0.01, 0.028]} />
+                  <meshPhysicalMaterial
+                    color="#38BDF8"
+                    emissive="#0EA5E9"
+                    emissiveIntensity={0.65}
+                    roughness={0.22}
+                  />
+                </mesh>
+              </group>
+            </group>
+          </group>
+        ))}
+
+        {/* Bottom ion hover emitter */}
+        <mesh position={[0, 0.14, 0]} rotation={[Math.PI / 2, 0, 0]}>
+          <torusGeometry args={[0.11, 0.016, 10, 24]} />
+          <meshStandardMaterial color="#38BDF8" emissive="#0EA5E9" emissiveIntensity={1.65} />
+        </mesh>
+      </group>
+    );
+  }
+
+  // =========================================================================
+  // 9. EXPLORER BOT (Default) — Photorealistic Ceramic White & Brushed Steel
+  //    Humanoid Explorer with Curved Sapphire Glass Visor, Dual Jetpack Nozzles
+  //    & Articulated Precision Limbs
+  // =========================================================================
   return (
     <group>
-      {/* Sleek smooth central pod */}
-      <mesh scale={[1.15, 0.78, 1.15]} castShadow>
-        <sphereGeometry args={[0.22, 32, 24]} />
-        <meshStandardMaterial color="#06B6D4" roughness={0.24} metalness={0.24} />
-      </mesh>
-      {/* Top ceramic shell */}
-      <mesh position={[0, 0.07, 0]} scale={[0.98, 0.56, 0.98]} castShadow>
-        <sphereGeometry args={[0.18, 24, 18]} />
-        <meshStandardMaterial color="#F8FAFC" roughness={0.2} metalness={0.12} />
-      </mesh>
-      {/* Expressive front optic lens */}
-      <mesh position={[0, -0.01, 0.19]}>
-        <torusGeometry args={[0.075, 0.018, 14, 24]} />
-        <meshStandardMaterial color="#0F172A" roughness={0.25} metalness={0.5} />
-      </mesh>
-      <mesh position={[0, -0.01, 0.185]}>
-        <sphereGeometry args={[0.068, 20, 16]} />
-        <meshStandardMaterial
-          color="#38BDF8"
-          emissive="#0EA5E9"
-          emissiveIntensity={0.65}
-          roughness={0.1}
-        />
-      </mesh>
-      {/* 4 Smooth Rotor Arms & Protective Halo Rings */}
-      {[
-        [-0.25, 0.06, -0.22],
-        [0.25, 0.06, -0.22],
-        [-0.25, 0.06, 0.22],
-        [0.25, 0.06, 0.22],
-      ].map(([rx, ry, rz], idx) => (
-        <group key={idx} position={[rx, ry, rz]}>
-          {/* Guard torus */}
-          <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
-            <torusGeometry args={[0.11, 0.018, 12, 24]} />
-            <meshStandardMaterial color="#334155" roughness={0.32} metalness={0.45} />
-          </mesh>
-          {/* Spinning translucent rotor disc */}
-          <mesh
-            ref={(el) => {
-              rotorRefs.current[idx] = el;
-            }}
-            position={[0, 0.02, 0]}
-          >
-            <cylinderGeometry args={[0.095, 0.095, 0.012, 20]} />
-            <meshStandardMaterial
-              color="#7DD3FC"
-              transparent
-              opacity={0.48}
-              roughness={0.15}
+      {/* Articulated Explorer Legs + Sculpted Magnetic Boots */}
+      {[-0.11, 0.11].map((lx, i) => (
+        <group key={i} position={[lx, 0.18, 0]}>
+          {/* Brushed titanium leg strut */}
+          <mesh position={[0, -0.02, 0]} castShadow>
+            <capsuleGeometry args={[0.044, 0.12, 10, 16]} />
+            <meshPhysicalMaterial
+              color="#475569"
+              map={pbr.metal?.map}
+              bumpMap={pbr.metal?.bumpMap}
+              bumpScale={0.008}
+              roughness={0.28}
+              metalness={0.82}
             />
+          </mesh>
+          {/* Knee joint ring */}
+          <mesh position={[0, 0.01, 0]} rotation={[Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[0.048, 0.012, 10, 18]} />
+            <meshPhysicalMaterial color="#0284C7" roughness={0.24} metalness={0.65} />
+          </mesh>
+          {/* Sculpted ceramic/rubber boot */}
+          <mesh position={[0, -0.115, 0.032]} scale={[1.05, 0.72, 1.48]} castShadow receiveShadow>
+            <sphereGeometry args={[0.072, 20, 16]} />
+            <meshPhysicalMaterial
+              color="#1E293B"
+              bumpMap={pbr.rubber?.bumpMap}
+              bumpScale={0.01}
+              roughness={0.42}
+              metalness={0.35}
+              clearcoat={0.5}
+            />
+          </mesh>
+          {/* Glowing cyan sole trim */}
+          <mesh position={[0, -0.15, 0.032]} scale={[1.1, 0.25, 1.54]}>
+            <sphereGeometry args={[0.072, 18, 12]} />
+            <meshStandardMaterial color="#38BDF8" emissive="#0EA5E9" emissiveIntensity={0.85} />
           </mesh>
         </group>
       ))}
+
+      {/* Pelvis collar */}
+      <mesh position={[0, 0.26, 0]} castShadow>
+        <cylinderGeometry args={[0.16, 0.145, 0.075, 24]} />
+        <meshPhysicalMaterial color="#334155" roughness={0.32} metalness={0.8} />
+      </mesh>
+
+      {/* Main Ceramic Clearcoat Chest Chassis */}
+      <mesh position={[0, 0.43, 0]} castShadow receiveShadow>
+        <cylinderGeometry args={[0.195, 0.225, 0.29, 32]} />
+        <meshPhysicalMaterial
+          color="#F8FAFC"
+          map={pbr.ceramic?.map}
+          bumpMap={pbr.ceramic?.bumpMap}
+          bumpScale={0.008}
+          roughnessMap={pbr.ceramic?.roughnessMap}
+          roughness={0.18}
+          metalness={0.1}
+          clearcoat={0.94}
+          clearcoatRoughness={0.07}
+        />
+      </mesh>
+      {/* Anodized cobalt chest band + luminous core emblem */}
+      <mesh position={[0, 0.43, 0]}>
+        <cylinderGeometry args={[0.212, 0.212, 0.088, 32]} />
+        <meshPhysicalMaterial
+          color="#0284C7"
+          roughness={0.22}
+          metalness={0.45}
+          clearcoat={0.85}
+        />
+      </mesh>
+      <mesh position={[0, 0.43, 0.212]}>
+        <torusGeometry args={[0.048, 0.012, 12, 24]} />
+        <meshPhysicalMaterial color="#E2E8F0" roughness={0.2} metalness={0.9} />
+      </mesh>
+      <mesh position={[0, 0.43, 0.215]}>
+        <sphereGeometry args={[0.036, 16, 14]} />
+        <meshStandardMaterial color="#7DD3FC" emissive="#38BDF8" emissiveIntensity={1.6} />
+      </mesh>
+
+      {/* Twin-Thruster Aerospace Jetpack (-Z) */}
+      <group position={[0, 0.43, -0.21]}>
+        <mesh castShadow>
+          <boxGeometry args={[0.24, 0.22, 0.11]} />
+          <meshPhysicalMaterial
+            color="#334155"
+            map={pbr.carbon?.map}
+            bumpMap={pbr.carbon?.bumpMap}
+            bumpScale={0.008}
+            roughness={0.34}
+            metalness={0.68}
+          />
+        </mesh>
+        {[-0.07, 0.07].map((tx, i) => (
+          <group key={i} position={[tx, -0.115, -0.01]}>
+            <mesh castShadow>
+              <cylinderGeometry args={[0.034, 0.044, 0.07, 16]} />
+              <meshPhysicalMaterial color="#94A3B8" roughness={0.24} metalness={0.88} />
+            </mesh>
+            <mesh position={[0, -0.04, 0]}>
+              <sphereGeometry args={[0.028, 12, 10]} />
+              <meshStandardMaterial color="#38BDF8" emissive="#0EA5E9" emissiveIntensity={1.45} />
+            </mesh>
+          </group>
+        ))}
+      </group>
+
+      {/* Articulated Left & Right Explorer Arms */}
+      <group ref={leftArmRef} position={[-0.255, 0.5, 0]}>
+        <mesh castShadow>
+          <sphereGeometry args={[0.058, 18, 16]} />
+          <meshPhysicalMaterial color="#0284C7" roughness={0.22} metalness={0.55} clearcoat={0.8} />
+        </mesh>
+        <mesh position={[-0.015, -0.115, 0.02]} castShadow>
+          <capsuleGeometry args={[0.046, 0.145, 10, 16]} />
+          <meshPhysicalMaterial
+            color="#F1F5F9"
+            map={pbr.ceramic?.map}
+            roughness={0.22}
+            metalness={0.14}
+            clearcoat={0.88}
+          />
+        </mesh>
+        <mesh position={[-0.015, -0.215, 0.025]}>
+          <sphereGeometry args={[0.046, 16, 14]} />
+          <meshPhysicalMaterial color="#334155" roughness={0.32} metalness={0.78} />
+        </mesh>
+      </group>
+
+      <group ref={rightArmRef} position={[0.255, 0.5, 0]}>
+        <mesh castShadow>
+          <sphereGeometry args={[0.058, 18, 16]} />
+          <meshPhysicalMaterial color="#0284C7" roughness={0.22} metalness={0.55} clearcoat={0.8} />
+        </mesh>
+        <mesh position={[0.015, -0.115, 0.02]} castShadow>
+          <capsuleGeometry args={[0.046, 0.145, 10, 16]} />
+          <meshPhysicalMaterial
+            color="#F1F5F9"
+            map={pbr.ceramic?.map}
+            roughness={0.22}
+            metalness={0.14}
+            clearcoat={0.88}
+          />
+        </mesh>
+        <mesh position={[0.015, -0.215, 0.025]}>
+          <sphereGeometry args={[0.046, 16, 14]} />
+          <meshPhysicalMaterial color="#334155" roughness={0.32} metalness={0.78} />
+        </mesh>
+      </group>
+
+      {/* Sculpted Rounded Ceramic Helmet + Deep Glass Visor + Glowing Eyes */}
+      <group ref={headRef} position={[0, 0.74, 0]}>
+        <mesh scale={[1.12, 0.88, 0.98]} castShadow receiveShadow>
+          <sphereGeometry args={[0.205, 34, 26]} />
+          <meshPhysicalMaterial
+            color="#FFFFFF"
+            map={pbr.ceramic?.map}
+            bumpMap={pbr.ceramic?.bumpMap}
+            bumpScale={0.006}
+            roughness={0.16}
+            metalness={0.08}
+            clearcoat={0.96}
+            clearcoatRoughness={0.06}
+          />
+        </mesh>
+        {/* Anodized acoustic ear pods */}
+        {[-0.225, 0.225].map((ex, i) => (
+          <mesh key={i} position={[ex, 0, 0]} rotation={[0, 0, Math.PI / 2]} castShadow>
+            <cylinderGeometry args={[0.052, 0.052, 0.042, 18]} />
+            <meshPhysicalMaterial color="#0284C7" roughness={0.22} metalness={0.62} clearcoat={0.85} />
+          </mesh>
+        ))}
+        {/* Curved deep obsidian polycarbonate visor (+Z) */}
+        <mesh position={[0, 0.004, 0.148]} scale={[1.28, 0.62, 0.54]}>
+          <sphereGeometry args={[0.125, 28, 20]} />
+          <meshPhysicalMaterial
+            color="#0B1222"
+            roughness={0.04}
+            metalness={0.55}
+            clearcoat={1.0}
+            clearcoatRoughness={0.02}
+          />
+        </mesh>
+        {/* Crisp luminous cyan optical eyes with subtle corneal highlight */}
+        <mesh position={[-0.068, 0.012, 0.212]}>
+          <sphereGeometry args={[0.033, 16, 16]} />
+          <meshStandardMaterial color="#7DD3FC" emissive="#38BDF8" emissiveIntensity={1.9} />
+        </mesh>
+        <mesh position={[0.068, 0.012, 0.212]}>
+          <sphereGeometry args={[0.033, 16, 16]} />
+          <meshStandardMaterial color="#7DD3FC" emissive="#38BDF8" emissiveIntensity={1.9} />
+        </mesh>
+        <mesh position={[-0.076, 0.024, 0.24]}>
+          <sphereGeometry args={[0.009, 8, 8]} />
+          <meshBasicMaterial color="#FFFFFF" />
+        </mesh>
+        <mesh position={[0.06, 0.024, 0.24]}>
+          <sphereGeometry args={[0.009, 8, 8]} />
+          <meshBasicMaterial color="#FFFFFF" />
+        </mesh>
+
+        {/* Precision titanium antenna + glowing beacon */}
+        <mesh position={[0, 0.22, 0]}>
+          <cylinderGeometry args={[0.012, 0.018, 0.12, 14]} />
+          <meshPhysicalMaterial color="#94A3B8" roughness={0.22} metalness={0.9} />
+        </mesh>
+        <mesh position={[0, 0.295, 0]}>
+          <sphereGeometry args={[0.038, 16, 16]} />
+          <meshPhysicalMaterial
+            color="#7DD3FC"
+            emissive="#38BDF8"
+            emissiveIntensity={1.65}
+            roughness={0.08}
+            clearcoat={1.0}
+          />
+        </mesh>
+      </group>
     </group>
   );
 };
 
 interface CharacterRig3DProps {
-  heroStyle: HeroStyleId;
+  heroStyle: SpecializedHeroId;
   targetX: number;
   targetZ: number;
   altitude?: number;
@@ -880,11 +1742,12 @@ interface CharacterRig3DProps {
   isColliding?: boolean;
   goalReached?: boolean;
   carryingItem?: string | null;
-  reducedMotion?: boolean;
+  reducedMotion: boolean;
 }
 
 /**
- * Animated gameplay rig wrapping the unified CompanionModel3D for any of the 9 companions.
+ * Playable specialized 3D hero wrapper with smooth tile-to-tile traversal, flight altitude,
+ * jump arc, collision recoil, celebration hop, and directional yaw interpolation for MazeScene3D.
  */
 export const CharacterRig3D: React.FC<CharacterRig3DProps> = ({
   heroStyle,
@@ -897,75 +1760,71 @@ export const CharacterRig3D: React.FC<CharacterRig3DProps> = ({
   isColliding = false,
   goalReached = false,
   carryingItem = null,
-  reducedMotion = false,
+  reducedMotion,
 }) => {
-  const rootRef = useRef<THREE.Group>(null);
+  const groupRef = useRef<THREE.Group>(null);
   const bodyRef = useRef<THREE.Group>(null);
+  const animRef = useRef({
+    x: targetX,
+    z: targetZ,
+    y: altitude,
+    yaw: DIR_YAW[dir],
+    jumpProgress: 1,
+    wasJumping: false,
+  });
 
-  const curPos = useRef(new THREE.Vector3(targetX, 0.45 + altitude * 0.65, targetZ));
-  const curYaw = useRef(DIR_YAW[dir]);
-  const targetYaw = useMemo(() => DIR_YAW[dir], [dir]);
+  useFrame((state, rawDelta) => {
+    const dt = Math.min(0.05, rawDelta);
+    const a = animRef.current;
 
-  useFrame((state, delta) => {
-    const dt = Math.min(0.05, delta);
+    if (isJumping && !a.wasJumping) {
+      a.jumpProgress = 0;
+    }
+    a.wasJumping = isJumping;
+
+    const moveSpeed = reducedMotion ? 100 : 9.5;
+    a.x = THREE.MathUtils.damp(a.x, targetX, moveSpeed, dt);
+    a.z = THREE.MathUtils.damp(a.z, targetZ, moveSpeed, dt);
+    a.y = THREE.MathUtils.damp(a.y, altitude * 0.9, moveSpeed, dt);
+
+    const targetYaw = DIR_YAW[dir];
+    let diff = targetYaw - a.yaw;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    a.yaw += diff * Math.min(1, dt * (reducedMotion ? 60 : 12));
+
+    let arcY = 0;
+    if (a.jumpProgress < 1) {
+      a.jumpProgress = Math.min(1, a.jumpProgress + dt * 2.8);
+      arcY = Math.sin(a.jumpProgress * Math.PI) * (stepAction === 'fly' ? 0.85 : 0.65);
+    }
+
     const t = state.clock.elapsedTime;
-    const baseHeight =
-      heroStyle === 'star_rocket'
-        ? 0.56 + Math.max(0, altitude - 1) * 0.72
-        : heroStyle === 'sky_bird'
-          ? 0.62 + altitude * 0.35
-          : heroStyle === 'prism_drone' || heroStyle === 'hover_drone'
-            ? 0.64
-            : 0.48;
+    const isHover =
+      heroStyle === 'sky_bird' || heroStyle === 'prism_drone' || heroStyle === 'star_rocket';
+    const idleFloat = !reducedMotion && isHover ? Math.sin(t * 3.1) * 0.065 + 0.14 : 0;
+    const celebrateHop = !reducedMotion && goalReached ? Math.abs(Math.sin(t * 7)) * 0.28 : 0;
+    const bumpShake = !reducedMotion && isColliding ? Math.sin(t * 42) * 0.07 : 0;
 
-    const lerpSpeed = reducedMotion ? 18 : 10;
-    curPos.current.x = THREE.MathUtils.lerp(curPos.current.x, targetX, Math.min(1, dt * lerpSpeed));
-    curPos.current.z = THREE.MathUtils.lerp(curPos.current.z, targetZ, Math.min(1, dt * lerpSpeed));
-    curPos.current.y = THREE.MathUtils.lerp(curPos.current.y, baseHeight, Math.min(1, dt * lerpSpeed));
-
-    let yawDiff = targetYaw - curYaw.current;
-    while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
-    while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-    curYaw.current += yawDiff * Math.min(1, dt * 12);
-
-    if (rootRef.current) {
-      let bobY = 0;
-      if (!reducedMotion) {
-        if (goalReached) {
-          bobY = Math.abs(Math.sin(t * 7)) * 0.26;
-        } else if (isJumping || stepAction === 'swoop') {
-          bobY = Math.sin(t * 10) * 0.16;
-        } else if (
-          heroStyle === 'sky_bird' ||
-          heroStyle === 'star_rocket' ||
-          heroStyle === 'prism_drone' ||
-          heroStyle === 'hover_drone'
-        ) {
-          bobY = Math.sin(t * 3.1) * 0.075;
-        } else {
-          bobY = Math.sin(t * 2.4) * 0.025;
-        }
-      }
-      const shakeX = isColliding && !reducedMotion ? Math.sin(t * 42) * 0.09 : 0;
-      rootRef.current.position.set(curPos.current.x + shakeX, curPos.current.y + bobY, curPos.current.z);
-      rootRef.current.rotation.y =
-        goalReached && !reducedMotion ? curYaw.current + t * 2.2 : curYaw.current;
+    if (groupRef.current) {
+      groupRef.current.position.set(
+        a.x + bumpShake,
+        0.24 + a.y + arcY + idleFloat + celebrateHop,
+        a.z
+      );
+      groupRef.current.rotation.y = a.yaw;
     }
 
     if (bodyRef.current && !reducedMotion) {
-      const pitchTarget =
-        stepAction === 'thrust' || stepAction === 'boost' || stepAction === 'fly'
-          ? 0.16
-          : stepAction === 'swoop'
-            ? 0.26
-            : 0;
-      bodyRef.current.rotation.x = THREE.MathUtils.lerp(bodyRef.current.rotation.x, pitchTarget, dt * 8);
+      const dist = Math.hypot(targetX - a.x, targetZ - a.z);
+      const tilt = Math.min(0.18, dist * 0.25);
+      bodyRef.current.rotation.x = THREE.MathUtils.damp(bodyRef.current.rotation.x, tilt, 10, dt);
     }
   });
 
   return (
-    <group ref={rootRef}>
-      <group ref={bodyRef}>
+    <group ref={groupRef} position={[targetX, 0.24 + altitude * 0.9, targetZ]}>
+      <group ref={bodyRef} scale={[0.92, 0.92, 0.92]}>
         <CompanionModel3D
           heroStyle={heroStyle}
           stepAction={stepAction}

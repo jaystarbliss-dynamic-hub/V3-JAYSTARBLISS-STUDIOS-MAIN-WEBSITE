@@ -29,6 +29,7 @@ import {
   Loader2,
   Tag,
 } from 'lucide-react';
+import { CommunicationsSupportWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 import { auth, db } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
 import SEO from '../../components/ui/SEO';
@@ -398,6 +399,8 @@ const AdminSupportCenter: React.FC = () => {
         description="Manage, track, and reply to incoming user support tickets across all portals."
         noindex
       />
+
+      <CommunicationsSupportWorkspaceNav />
 
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

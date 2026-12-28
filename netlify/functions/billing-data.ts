@@ -35,6 +35,15 @@ import {
   resolveProgrammeRemainingBalance,
   selectPreferredStudentSubscription,
 } from "../../api/_lib/billing-responsibility";
+import {
+  buildProgrammeDedupKeys,
+  isNonBillableOrHistoricalProgramme,
+  resolveAuthoritativeNextDueDate,
+  resolveCanonicalProgrammeFee,
+  resolveEarliestPayableDueDate,
+  resolveParentDisplayPaymentStatus,
+  sanitizeFeeItemForParent,
+} from "../../api/_lib/parent-billing-resolver";
 
 const tokenFromEvent = (event: any) => {
   const header = event.headers?.authorization || event.headers?.Authorization || "";
@@ -899,13 +908,14 @@ export const handler: Handler = async event => {
           child.currentPeriodEndAt ||
           null;
 
+        // CRITICAL: Academic pathway arrays (selectedProgramIds, assignedProgramIds, etc.)
+        // MUST NEVER be placed in activeProgramIds for billing; only genuine current enrolment
+        // identifiers belong here.
         const activeProgramIds = new Set<string>(
           [
             child.currentProgramId,
             child.programId,
             child.approvedProgramId,
-            ...(Array.isArray(child.selectedProgramIds) ? child.selectedProgramIds : []),
-            ...(Array.isArray(child.assignedProgramIds) ? child.assignedProgramIds : []),
           ]
             .map((v: any) => String(v || "").trim())
             .filter(Boolean)
@@ -947,25 +957,41 @@ export const handler: Handler = async event => {
         };
 
         const seenProgrammeKeys = new Set<string>();
+        const claimUniqueKeys = (entry: Record<string, any>): boolean => {
+          const keys = buildProgrammeDedupKeys(entry);
+          if (keys.some((k) => seenProgrammeKeys.has(k))) return false;
+          keys.forEach((k) => seenProgrammeKeys.add(k));
+          return true;
+        };
 
         // 1. Include active programme_enrollments linked to this child
-        const childProgEnrollments = allChildProgrammeEnrollments.filter((enr) => {
+        const matchingChildEnrollments = allChildProgrammeEnrollments.filter((enr) => {
           const enrChildIds = [enr.studentDocId, enr.studentId, enr.childId, enr.studentUid]
             .map((v) => String(v || "").trim())
             .filter(Boolean);
-          const matchesChild =
+          return (
             enrChildIds.includes(child.id) ||
-            (Boolean(child.firebaseUid) && enrChildIds.includes(String(child.firebaseUid)));
-          if (!matchesChild) return false;
-          return !isHistoricalOrNonBillableProgrammeEntry(enr, activeProgramIds, activeProgramNames, nowDate);
+            (Boolean(child.firebaseUid) && enrChildIds.includes(String(child.firebaseUid)))
+          );
+        });
+
+        let hadAnyExplicitEnrolment = matchingChildEnrollments.length > 0;
+        const childProgEnrollments = matchingChildEnrollments.filter((enr) => {
+          const isHist =
+            isNonBillableOrHistoricalProgramme(enr, child, nowDate) ||
+            isHistoricalOrNonBillableProgrammeEntry(enr, activeProgramIds, activeProgramNames, nowDate);
+          if (isHist) {
+            // Claim dedup keys so a stale embedded enrolledPrograms copy cannot resurrect a completed programme
+            buildProgrammeDedupKeys(enr).forEach((k) => seenProgrammeKeys.add(k));
+            return false;
+          }
+          return true;
         });
 
         childProgEnrollments.forEach((enr) => {
           const progId = String(enr.programId || enr.id || "").trim();
           const progName = String(enr.programTitle || enr.programName || enr.title || childPlan).trim();
-          const key = `${progId}::${progName.toLowerCase()}`;
-          if (seenProgrammeKeys.has(key)) return;
-          seenProgrammeKeys.add(key);
+          if (!claimUniqueKeys({ ...enr, programmeEnrollmentId: enr.id, programId: progId, programTitle: progName })) return;
 
           const billingSource = classifyProgrammeBillingSource(enr, child);
           const enrSub = subByEnrollmentId.get(enr.id) || subMap.get(`prog_enr_${enr.id}`) || null;
@@ -976,9 +1002,15 @@ export const handler: Handler = async event => {
           const rawEnrPaid = Number(enr.amountPaid ?? effectiveEnrSub?.amountPaid ?? 0);
           const enrPaid = rawEnrPaid > 0 ? rawEnrPaid : childCoversEnr ? childAmountPaid : 0;
           const catalogFee = lookupCatalogFee(progId, progName, enr.teachingMode || child.teachingMode);
-          const rawContractFee = resolveProgrammeContractFee(enr, effectiveEnrSub);
-          const contractFee = rawContractFee > 0 ? rawContractFee : (billingSource === "PARENT_FUNDED" ? catalogFee : 0);
+          const feeResolved = resolveCanonicalProgrammeFee({
+            record: enr,
+            subscription: effectiveEnrSub,
+            catalogFee,
+            billingSource,
+          });
+          const contractFee = feeResolved.agreedFee;
           const isPaid =
+            (billingSource === "PARENT_FUNDED" && feeResolved.isExplicitZero && contractFee === 0) ||
             enrStatusNorm === "PAID" ||
             enrStatusNorm === "COMPLETED" ||
             isRecordCurrentlyPaidThrough(enr, nowDate) ||
@@ -990,21 +1022,36 @@ export const handler: Handler = async event => {
           const amount = resolveProgrammeRemainingBalance({
             contractFee,
             amountPaid: enrPaid,
-            rawRemainingBalance: enr.remainingBalance ?? effectiveEnrSub?.remainingBalance,
+            rawRemainingBalance:
+              feeResolved.isCustomAgreement
+                ? Math.max(0, contractFee - enrPaid)
+                : (enr.remainingBalance ?? effectiveEnrSub?.remainingBalance),
             isPaid,
             billingSource,
           });
           const enrTutorId = String(enr.tutorId || enr.assignedTutorId || childTutorId);
           const enrTutorName = String(enr.tutorName || enr.assignedTutorName || childTutorName);
           const resolvedEnrValidUntil =
+            resolveAuthoritativeNextDueDate({
+              record: enr,
+              subscription: effectiveEnrSub,
+              childFallback: childCoversEnr ? child : null,
+            }) ||
             extractRecordPeriodEndIso(enr) ||
             extractRecordPeriodEndIso(effectiveEnrSub) ||
-            (childCoversEnr ? childValidUntil : null) ||
-            enr.paidThrough ||
-            enr.nextDueDate ||
-            null;
+            (childCoversEnr ? childValidUntil : null);
 
-          const baseItem = {
+          const displayStatus = resolveParentDisplayPaymentStatus({
+            billingSource,
+            isPaid,
+            amountPaid: enrPaid,
+            remainingBalance: amount,
+            rawStatus: enrStatusNorm,
+            nextDueDate: resolvedEnrValidUntil,
+            now: nowDate,
+          });
+
+          const baseItem = sanitizeFeeItemForParent({
             id: `${child.id}::${enrTutorId || "unassigned"}::${progId || enr.id}`,
             programmeEnrollmentId: enr.id,
             childId: child.id,
@@ -1020,13 +1067,13 @@ export const handler: Handler = async event => {
             amount: billingSource === "SCHOOL_FUNDED" || billingSource === "COMPLIMENTARY" ? 0 : amount,
             contractAmount: Math.max(0, contractFee),
             amountPaid: Math.max(0, enrPaid),
-            catalogFee,
-            status: isPaid ? "PAID" : isPartiallyPaidStatus(enrStatusNorm) ? "PARTIALLY_PAID" : "DUE",
+            status: isPaid ? "PAID" : isPartiallyPaidStatus(enrStatusNorm) || (enrPaid > 0 && amount > 0) ? "PARTIALLY_PAID" : "DUE",
+            displayStatus,
             cycle: enr.cycle || enr.billingCycle || child.cycle || "monthly",
             paidThrough: resolvedEnrValidUntil,
             nextDueDate: resolvedEnrValidUntil,
             ...ovMeta,
-          };
+          });
 
           if (billingSource === "SCHOOL_FUNDED") {
             schoolSponsoredItems.push({ ...baseItem, billedTo: "SCHOOL" });
@@ -1039,30 +1086,36 @@ export const handler: Handler = async event => {
         const rawEnrolledObjects = Array.isArray(child.enrolledPrograms)
           ? child.enrolledPrograms.filter((ep: any) => ep && typeof ep === "object")
           : [];
-        const activeEnrolledPrograms = rawEnrolledObjects.filter(
-          (ep: any) => !isHistoricalOrNonBillableProgrammeEntry(ep, activeProgramIds, activeProgramNames, nowDate)
-        );
+        if (rawEnrolledObjects.length > 0) hadAnyExplicitEnrolment = true;
+        const activeEnrolledPrograms = rawEnrolledObjects.filter((ep: any) => {
+          const isHist =
+            isNonBillableOrHistoricalProgramme(ep, child, nowDate) ||
+            isHistoricalOrNonBillableProgrammeEntry(ep, activeProgramIds, activeProgramNames, nowDate);
+          if (isHist) {
+            buildProgrammeDedupKeys(ep).forEach((k) => seenProgrammeKeys.add(k));
+            return false;
+          }
+          return true;
+        });
 
         if (activeEnrolledPrograms.length > 0) {
           activeEnrolledPrograms.forEach((ep: any, index: number) => {
-            const progId = String(ep.id || ep.programId || `prog_${index}`);
+            const progId = String(ep.programId || ep.id || `prog_${index}`);
             const progName = String(ep.name || ep.programName || ep.title || childPlan);
-            const key = `${progId}::${progName.toLowerCase()}`;
-            if (seenProgrammeKeys.has(key)) return;
-            seenProgrammeKeys.add(key);
+            if (!claimUniqueKeys({ ...ep, programId: progId, programTitle: progName })) return;
 
             const billingSource = classifyProgrammeBillingSource(ep, child);
             const epTutorId = String(ep.tutorId || ep.assignedTutorId || childTutorId);
             const epTutorName = String(ep.tutorName || ep.assignedTutorName || childTutorName);
             const catalogFee = lookupCatalogFee(progId, progName, ep.teachingMode || child.teachingMode);
-            const explicitEpFee = resolveProgrammeContractFee(ep);
             const splitChildFee = !isSchoolChild && childContractFee > 0 ? Math.round(childContractFee / activeEnrolledPrograms.length) : 0;
-            const contractFee =
-              explicitEpFee > 0
-                ? explicitEpFee
-                : billingSource === "PARENT_FUNDED"
-                  ? (catalogFee > 0 ? catalogFee : splitChildFee)
-                  : 0;
+            const feeResolved = resolveCanonicalProgrammeFee({
+              record: ep,
+              catalogFee,
+              legacyFallbackRecord: splitChildFee > 0 ? { agreedFee: splitChildFee } : null,
+              billingSource,
+            });
+            const contractFee = feeResolved.agreedFee;
             const rawEpPaid = Number(ep.amountPaid ?? 0);
             const epCoveredByChildSub = !isSchoolChild && doesChildSubCoverProgramme(childSub, ep, nowDate);
             const epPaid = rawEpPaid > 0 ? rawEpPaid : epCoveredByChildSub ? childAmountPaid : 0;
@@ -1077,21 +1130,38 @@ export const handler: Handler = async event => {
               matchesVerifiedRecentPayment(ep, progId, progName) ||
               payments.some(p => matchesVerifiedRecentPayment(p, progId, progName));
             const epStatusNorm = String(ep.paymentStatus || ep.status || "").toUpperCase();
-            const isPaid = epStatusNorm === "PAID" || epStatusNorm === "COMPLETED" || hasMatchingPaid;
+            const isPaid =
+              (billingSource === "PARENT_FUNDED" && feeResolved.isExplicitZero && contractFee === 0) ||
+              epStatusNorm === "PAID" ||
+              epStatusNorm === "COMPLETED" ||
+              hasMatchingPaid;
             const progAmount = resolveProgrammeRemainingBalance({
               contractFee,
               amountPaid: epPaid,
-              rawRemainingBalance: ep.remainingBalance,
+              rawRemainingBalance:
+                feeResolved.isCustomAgreement ? Math.max(0, contractFee - epPaid) : ep.remainingBalance,
               isPaid,
               billingSource,
             });
             const epValidUntil =
+              resolveAuthoritativeNextDueDate({
+                record: ep,
+                childFallback: epCoveredByChildSub || !isSchoolChild ? child : null,
+              }) ||
               extractRecordPeriodEndIso(ep) ||
-              ep.paidThrough ||
-              ep.nextDueDate ||
               (epCoveredByChildSub || !isSchoolChild ? childValidUntil : null);
 
-            const itemObj = {
+            const displayStatus = resolveParentDisplayPaymentStatus({
+              billingSource,
+              isPaid,
+              amountPaid: epPaid,
+              remainingBalance: progAmount,
+              rawStatus: epStatusNorm,
+              nextDueDate: epValidUntil,
+              now: nowDate,
+            });
+
+            const itemObj = sanitizeFeeItemForParent({
               id: `${child.id}::${epTutorId || "unassigned"}::${progId}`,
               childId: child.id,
               childName,
@@ -1109,17 +1179,17 @@ export const handler: Handler = async event => {
                   : progAmount,
               contractAmount: Math.max(0, contractFee),
               amountPaid: Math.max(0, epPaid),
-              catalogFee,
               status: isPaid
                 ? "PAID"
-                : isPartiallyPaidStatus(epStatusNorm)
+                : isPartiallyPaidStatus(epStatusNorm) || (epPaid > 0 && progAmount > 0)
                   ? "PARTIALLY_PAID"
                   : "DUE",
+              displayStatus,
               cycle: ep.cycle || child.cycle || "monthly",
               paidThrough: epValidUntil,
               nextDueDate: epValidUntil,
               ...childOverrideMeta,
-            };
+            });
 
             if (billingSource === "SCHOOL_FUNDED") {
               schoolSponsoredItems.push({ ...itemObj, billedTo: "SCHOOL" });
@@ -1145,11 +1215,12 @@ export const handler: Handler = async event => {
             amount: 0,
             contractAmount: 0,
             status: "SCHOOL_BILLED",
+            displayStatus: "SCHOOL_BILLED",
             cycle: child.cycle || "termly",
             paidThrough: null,
             nextDueDate: null,
           });
-        } else if (!isSchoolChild && Array.isArray(child.subjects) && child.subjects.length > 1) {
+        } else if (!hadAnyExplicitEnrolment && !isSchoolChild && Array.isArray(child.subjects) && child.subjects.length > 1) {
           const perSubjectFee = childFee > 0 ? Math.round(childFee / child.subjects.length) : 0;
           child.subjects.forEach((subj: string, index: number) => {
             const progId = `subj_${index}_${subj.toLowerCase().replace(/[^a-z0-9]/g, "_")}`;
@@ -1161,7 +1232,8 @@ export const handler: Handler = async event => {
               childUserBillingCovered ||
               payments.some(p => matchesVerifiedRecentPayment(p, progId, progName));
 
-            feeItems.push({
+            const subjAmt = hasMatchingPaid ? 0 : (perSubjectFee > 0 ? perSubjectFee : 0);
+            feeItems.push(sanitizeFeeItemForParent({
               id: `${child.id}::${childTutorId || "unassigned"}::${progId}`,
               childId: child.id,
               childName,
@@ -1173,16 +1245,25 @@ export const handler: Handler = async event => {
               programName: progName,
               billingSource: "PARENT_FUNDED",
               billedTo: "PARENT",
-              amount: hasMatchingPaid ? 0 : (perSubjectFee > 0 ? perSubjectFee : 0),
+              amount: subjAmt,
               contractAmount: perSubjectFee > 0 ? perSubjectFee : 0,
               status: hasMatchingPaid ? "PAID" : childIsPartial ? "PARTIALLY_PAID" : "DUE",
+              displayStatus: resolveParentDisplayPaymentStatus({
+                billingSource: "PARENT_FUNDED",
+                isPaid: hasMatchingPaid,
+                amountPaid: 0,
+                remainingBalance: subjAmt,
+                rawStatus: child.paymentStatus,
+                nextDueDate: childValidUntil,
+                now: nowDate,
+              }),
               cycle: child.cycle || "monthly",
               paidThrough: childValidUntil,
               nextDueDate: childValidUntil,
               ...childOverrideMeta,
-            });
+            }));
           });
-        } else {
+        } else if (!hadAnyExplicitEnrolment && !isNonBillableOrHistoricalProgramme(child, child, nowDate)) {
           const coreBillingSource = classifyProgrammeBillingSource(null, child);
           const hasMatchingPaid =
             childPaidThroughValid ||
@@ -1194,15 +1275,35 @@ export const handler: Handler = async event => {
           if (coreBillingSource === "PARENT_FUNDED") {
             const coreProgId = String(child.currentProgramId || child.programId || "core_program");
             const catalogFee = lookupCatalogFee(coreProgId, childPlan, child.teachingMode);
-            const effectiveContractFee = childContractFee > 0 ? childContractFee : catalogFee;
+            const feeResolved = resolveCanonicalProgrammeFee({
+              record: child,
+              subscription: childSub,
+              legacyFallbackRecord: childUserBilling,
+              catalogFee,
+              billingSource: coreBillingSource,
+            });
+            const effectiveContractFee = feeResolved.agreedFee;
+            const effectiveIsPaid = hasMatchingPaid || (feeResolved.isExplicitZero && effectiveContractFee === 0);
             const corePayable = resolveProgrammeRemainingBalance({
               contractFee: effectiveContractFee,
               amountPaid: childAmountPaid,
-              rawRemainingBalance: child.remainingBalance ?? childSub?.remainingBalance ?? childUserBilling?.remainingBalance,
-              isPaid: hasMatchingPaid,
+              rawRemainingBalance:
+                feeResolved.isCustomAgreement
+                  ? Math.max(0, effectiveContractFee - childAmountPaid)
+                  : (child.remainingBalance ?? childSub?.remainingBalance ?? childUserBilling?.remainingBalance),
+              isPaid: effectiveIsPaid,
               billingSource: coreBillingSource,
             });
-            feeItems.push({
+            const displayStatus = resolveParentDisplayPaymentStatus({
+              billingSource: coreBillingSource,
+              isPaid: effectiveIsPaid,
+              amountPaid: childAmountPaid,
+              remainingBalance: corePayable,
+              rawStatus: child.paymentStatus,
+              nextDueDate: childValidUntil,
+              now: nowDate,
+            });
+            feeItems.push(sanitizeFeeItemForParent({
               id: `${child.id}::${childTutorId || "unassigned"}::core_program`,
               childId: child.id,
               childName,
@@ -1217,13 +1318,13 @@ export const handler: Handler = async event => {
               amount: corePayable,
               contractAmount: effectiveContractFee,
               amountPaid: childAmountPaid,
-              catalogFee,
-              status: hasMatchingPaid ? "PAID" : childIsPartial ? "PARTIALLY_PAID" : "DUE",
+              status: effectiveIsPaid ? "PAID" : childIsPartial || (childAmountPaid > 0 && corePayable > 0) ? "PARTIALLY_PAID" : "DUE",
+              displayStatus,
               cycle: child.cycle || "monthly",
               paidThrough: childValidUntil,
               nextDueDate: childValidUntil,
               ...childOverrideMeta,
-            });
+            }));
           } else if (coreBillingSource === "SCHOOL_FUNDED") {
             schoolSponsoredItems.push({
               id: `${child.id}::${childTutorId || "unassigned"}::core_program`,
@@ -1241,6 +1342,7 @@ export const handler: Handler = async event => {
               amount: 0,
               contractAmount: 0,
               status: "SCHOOL_BILLED",
+              displayStatus: "SCHOOL_BILLED",
               cycle: child.cycle || "termly",
               paidThrough: null,
               nextDueDate: null,
@@ -1248,6 +1350,8 @@ export const handler: Handler = async event => {
           }
         }
       });
+
+      const earliestNextDueDate = resolveEarliestPayableDueDate(feeItems);
 
       return {
         statusCode: 200,
@@ -1260,8 +1364,9 @@ export const handler: Handler = async event => {
           billingSummary: billingSummary(payments),
           enrollments,
           students: enrichedStudents,
-          feeItems,
-          schoolSponsoredItems,
+          feeItems: feeItems.map((fi) => sanitizeFeeItemForParent(fi)),
+          schoolSponsoredItems: schoolSponsoredItems.map((si) => sanitizeFeeItemForParent(si)),
+          earliestNextDueDate,
           notifications: notificationSnap.docs.map(doc => ({ id: doc.id, ...plain(doc.data()) }))
         })
       };

@@ -4,6 +4,7 @@ import { getAllClientDatabases } from '../../lib/firebase';
 import { Plus, Trash2, Edit3, Newspaper, BookOpen, ExternalLink, Eye } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { getExternalMainWebsiteUrl } from '../../utils/pwa';
+import { WebsiteContentWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 
 const AdminBlog: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'NEWS' | 'BLOG'>('NEWS');
@@ -72,25 +73,27 @@ const AdminBlog: React.FC = () => {
   };
 
   return (
-    <div className="space-y-8">
-      <div className="flex items-center justify-end">
-        <div className="flex items-center gap-3">
-          <a
-            href={getExternalMainWebsiteUrl('/blog')}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center gap-1.5 px-4 py-2 bg-slate-100 dark:bg-slate-800 text-gray-700 dark:text-gray-300 rounded-lg text-sm font-medium hover:bg-slate-200 transition-colors"
-          >
-            <ExternalLink size={15} /> View Live News/Blog
-          </a>
-          <Link
-            to={`/admin/blog/new?type=${activeTab === 'NEWS' ? 'news' : 'blog'}`}
-            className="flex items-center gap-2 bg-brand-red text-white px-4 py-2 rounded-lg text-sm font-bold hover:bg-red-700 shadow-md shadow-brand-red/20 transition-all"
-          >
-            <Plus size={16} /> Add {activeTab === 'NEWS' ? 'News Bulletin' : 'Blog Post'}
-          </Link>
-        </div>
-      </div>
+    <div className="space-y-6">
+      <WebsiteContentWorkspaceNav
+        actions={
+          <>
+            <a
+              href={getExternalMainWebsiteUrl('/blog')}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-lg text-xs font-semibold hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+            >
+              <ExternalLink size={14} /> View Live News/Blog
+            </a>
+            <Link
+              to={`/admin/blog/new?type=${activeTab === 'NEWS' ? 'news' : 'blog'}`}
+              className="flex items-center gap-1.5 bg-[#B91C1C] text-white px-3.5 py-2 rounded-lg text-xs font-bold hover:bg-red-800 transition-all"
+            >
+              <Plus size={15} /> Add {activeTab === 'NEWS' ? 'News Bulletin' : 'Blog Post'}
+            </Link>
+          </>
+        }
+      />
 
       {/* Tabs */}
       <div className="flex items-center gap-3 border-b border-gray-200 dark:border-slate-800 pb-3">

@@ -8,6 +8,7 @@ import {
   shouldUnlockStudentBillingTab,
 } from "./lib/programmeEnrollments";
 import { ThemeProvider } from "./contexts/ThemeContext";
+import { AuthProvider } from "./contexts/AuthContext";
 import { ToastProvider } from "./contexts/ToastContext";
 import { SessionTimeoutProvider } from "./contexts/SessionTimeoutContext";
 import { MetaTagsProvider } from "./contexts/MetaTagsContext";
@@ -66,33 +67,35 @@ const CodingLabStudioPage = lazy(() => import("./pages/portal/CodingLabStudioPag
 const PortalLayout = lazy(() => import("./components/portal/PortalLayout"));
 const PortalHomeWithBilling = lazy(() => import("./pages/portal/PortalHomeWithBilling"));
 const BillingCenter = lazy(() => import("./pages/portal/BillingCenter"));
-const AssignmentCenter = lazy(() => import("./pages/portal/AssignmentCenter"));
-const MilestoneCenter = lazy(() => import("./pages/portal/MilestoneCenter"));
-const AssessmentCenter = lazy(() => import("./pages/portal/AssessmentCenter"));
-const ParentExaminationResults = lazy(() => import("./pages/portal/ParentExaminationResults"));
-const StudentExaminations = lazy(() => import("./pages/portal/StudentExaminations"));
 const ExaminationHistory = lazy(() => import("./pages/portal/ExaminationHistory"));
-const SchoolExaminationOverview = lazy(() => import("./pages/portal/SchoolExaminationOverview"));
 const TutorExaminations = lazy(() => import("./pages/portal/TutorExaminations"));
 const StudentExamAttempt = lazy(() => import("./pages/portal/StudentExamAttempt"));
 const ResourceLibrary = lazy(() => import("./pages/portal/ResourceLibrary"));
-const PortalCourses = lazy(() => import("./pages/portal/PortalCourses"));
+const ParentDashboard = lazy(() => import("./pages/portal/ParentDashboard"));
 const ParentLearningTracksPage = lazy(() => import("./pages/portal/ParentLearningTracksPage"));
 const ParentCodingLabPage = lazy(() => import("./pages/portal/ParentCodingLabPage"));
-const PortalLiveClasses = lazy(() => import("./pages/portal/PortalLiveClasses"));
-const PortalCalendar = lazy(() => import("./pages/portal/PortalCalendar"));
 const PortalSettings = lazy(() => import("./pages/portal/PortalSettings"));
 const StaffStudentWorkspace = lazy(() => import("./pages/portal/StaffStudentWorkspace"));
-const StudentCredentialCenter = lazy(() => import("./pages/portal/StudentCredentialCenter"));
-const SchoolDashboard = lazy(() => import("./pages/portal/SchoolDashboard"));
-const SchoolLearnerInsights = lazy(() => import("./pages/portal/SchoolLearnerInsights"));
 const StudentAchievements = lazy(() => import("./pages/portal/StudentAchievements"));
-const StudentLiveClassrooms = lazy(() => import("./pages/portal/StudentLiveClassrooms"));
-const SchoolRoster = lazy(() => import("./pages/portal/SchoolRoster"));
-const SchoolStudentOnboarding = lazy(() => import("./pages/portal/SchoolStudentOnboardingV2"));
 const TutorSubjects = lazy(() => import("./pages/portal/TutorSubjects"));
 const PortalSupport = lazy(() => import("./pages/portal/PortalSupport"));
 const AgreementsCenter = lazy(() => import("./pages/portal/AgreementsCenter"));
+const StudentLearningWorkspace = lazy(() => import("./pages/portal/StudentLearningWorkspace"));
+const StudentClassesWorkspace = lazy(() => import("./pages/portal/StudentClassesWorkspace"));
+const StudentResourcesWorkspace = lazy(() => import("./pages/portal/StudentResourcesWorkspace"));
+const StudentAgreementsBillingWorkspace = lazy(() => import("./pages/portal/StudentAgreementsBillingWorkspace"));
+const ParentAcademicsWorkspace = lazy(() => import("./pages/portal/ParentAcademicsWorkspace"));
+const ParentScheduleWorkspace = lazy(() => import("./pages/portal/ParentScheduleWorkspace"));
+const ParentFinanceWorkspace = lazy(() => import("./pages/portal/ParentFinanceWorkspace"));
+const TutorTeachingWorkspace = lazy(() => import("./pages/portal/TutorTeachingWorkspace"));
+const TutorScheduleWorkspace = lazy(() => import("./pages/portal/TutorScheduleWorkspace"));
+const TutorEarningsWorkspace = lazy(() => import("./pages/portal/TutorEarningsWorkspace"));
+const TutorProfileWorkspace = lazy(() => import("./pages/portal/TutorProfileWorkspace"));
+const SchoolLearnersWorkspace = lazy(() => import("./pages/portal/SchoolLearnersWorkspace"));
+const SchoolAcademicsWorkspace = lazy(() => import("./pages/portal/SchoolAcademicsWorkspace"));
+const SchoolScheduleWorkspace = lazy(() => import("./pages/portal/SchoolScheduleWorkspace"));
+const SchoolAgreementBillingWorkspace = lazy(() => import("./pages/portal/SchoolAgreementBillingWorkspace"));
+const SchoolProfileWorkspace = lazy(() => import("./pages/portal/SchoolProfileWorkspace"));
 
 const AdminLayout = lazy(() => import("./components/admin/AdminLayout"));
 const AdminClassSchedules = lazy(() => import("./pages/admin/AdminClassSchedules"));
@@ -125,7 +128,6 @@ const AdminBilling = lazy(() => import("./pages/admin/AdminBilling"));
 const AdminReports = lazy(() => import("./pages/admin/AdminReports"));
 const AdminTutorSubjects = lazy(() => import("./pages/admin/AdminTutorSubjects"));
 const AdminPromotions = lazy(() => import("./pages/admin/AdminPromotions"));
-const StudentEdgeClub = lazy(() => import("./pages/portal/StudentEdgeClub"));
 const AdminSupportCenter = lazy(() => import("./pages/admin/AdminSupportCenter"));
 const AcademicReportingCenter = lazy(() => import("./pages/portal/AcademicReportingCenter"));
 const ReferenceVerificationCenter = lazy(() => import("./pages/portal/ReferenceVerificationCenter"));
@@ -345,6 +347,11 @@ const LazyFallback = () => {
   return <BrandLoader />;
 };
 
+const LegacyLoginRedirect = () => {
+  const location = useLocation();
+  return <Navigate to={`/portal${location.search || ""}`} replace />;
+};
+
 function AnimatedRoutes() {
   const location = useLocation();
   const isStandalone = useStandalonePWA();
@@ -455,97 +462,118 @@ function AnimatedRoutes() {
 
         <Route path="/portal/student" element={<ProtectedRoute allowedRoles={['STUDENT', 'INDIVIDUAL_STUDENT', 'INDIVIDUALSTUDENT']} redirectPath="/portal"><PortalLayout /></ProtectedRoute>}>
           <Route index element={<PortalHomeWithBilling role="student" />} />
-          <Route path="agreements" element={<AgreementsCenter role="student" />} />
-          <Route path="payments" element={<StudentBillingGate />} />
-          <Route path="billing" element={<StudentBillingGate />} />
-          <Route path="resources" element={<RestrictedStudentRouteGuard><ResourceLibrary role="student" /></RestrictedStudentRouteGuard>} />
+          <Route path="agreements" element={<StudentAgreementsBillingWorkspace activeTab="agreements" billingContent={<StudentBillingGate />} />} />
+          <Route path="payments" element={<StudentAgreementsBillingWorkspace activeTab="payments" billingContent={<StudentBillingGate />} />} />
+          <Route path="billing" element={<StudentAgreementsBillingWorkspace activeTab="payments" billingContent={<StudentBillingGate />} />} />
+          <Route path="learning" element={<RestrictedStudentRouteGuard><Navigate to="/portal/student/courses" replace /></RestrictedStudentRouteGuard>} />
+          <Route path="courses" element={<RestrictedStudentRouteGuard><StudentLearningWorkspace activeTab="courses" /></RestrictedStudentRouteGuard>} />
+          <Route path="assessments" element={<RestrictedStudentRouteGuard><StudentLearningWorkspace activeTab="assessments" /></RestrictedStudentRouteGuard>} />
+          <Route path="exams" element={<RestrictedStudentRouteGuard><StudentLearningWorkspace activeTab="assessments" /></RestrictedStudentRouteGuard>} />
+          <Route path="assignments" element={<RestrictedStudentRouteGuard><StudentLearningWorkspace activeTab="assignments" /></RestrictedStudentRouteGuard>} />
+          <Route path="milestones" element={<RestrictedStudentRouteGuard><StudentLearningWorkspace activeTab="milestones" /></RestrictedStudentRouteGuard>} />
+          <Route path="classes" element={<RestrictedStudentRouteGuard><Navigate to="/portal/student/schedules" replace /></RestrictedStudentRouteGuard>} />
+          <Route path="schedules" element={<RestrictedStudentRouteGuard><StudentClassesWorkspace activeTab="schedules" /></RestrictedStudentRouteGuard>} />
+          <Route path="calendar" element={<RestrictedStudentRouteGuard><StudentClassesWorkspace activeTab="schedules" /></RestrictedStudentRouteGuard>} />
+          <Route path="live-classrooms" element={<RestrictedStudentRouteGuard><StudentClassesWorkspace activeTab="live-classrooms" /></RestrictedStudentRouteGuard>} />
+          <Route path="live-classes" element={<RestrictedStudentRouteGuard><StudentClassesWorkspace activeTab="live-classrooms" /></RestrictedStudentRouteGuard>} />
           <Route path="achievements" element={<RestrictedStudentRouteGuard><StudentAchievements /></RestrictedStudentRouteGuard>} />
-          <Route path="live-classrooms" element={<RestrictedStudentRouteGuard><StudentLiveClassrooms /></RestrictedStudentRouteGuard>} />
-          <Route path="live-classes" element={<RestrictedStudentRouteGuard><StudentLiveClassrooms /></RestrictedStudentRouteGuard>} />
-          <Route path="calendar" element={<RestrictedStudentRouteGuard><PortalCalendar /></RestrictedStudentRouteGuard>} />
-          <Route path="schedules" element={<RestrictedStudentRouteGuard><PortalCalendar /></RestrictedStudentRouteGuard>} />
-          <Route path="courses" element={<RestrictedStudentRouteGuard><PortalCourses /></RestrictedStudentRouteGuard>} />
-          <Route path="edge-club" element={<RestrictedStudentRouteGuard><StudentEdgeClub /></RestrictedStudentRouteGuard>} />
+          <Route path="hub" element={<RestrictedStudentRouteGuard><Navigate to="/portal/student/resources" replace /></RestrictedStudentRouteGuard>} />
+          <Route path="resources" element={<RestrictedStudentRouteGuard><StudentResourcesWorkspace activeTab="resources" /></RestrictedStudentRouteGuard>} />
+          <Route path="edge-club" element={<RestrictedStudentRouteGuard><StudentResourcesWorkspace activeTab="edge-club" /></RestrictedStudentRouteGuard>} />
           <Route path="coding-lab" element={<RestrictedStudentRouteGuard><Navigate to="/coding-lab" replace /></RestrictedStudentRouteGuard>} />
-          <Route path="assignments" element={<RestrictedStudentRouteGuard><AssignmentCenter role="student" /></RestrictedStudentRouteGuard>} />
-          <Route path="milestones" element={<RestrictedStudentRouteGuard><MilestoneCenter role="student" /></RestrictedStudentRouteGuard>} />
-          <Route path="assessments" element={<RestrictedStudentRouteGuard><StudentExaminations /></RestrictedStudentRouteGuard>} />
-          <Route path="exams" element={<RestrictedStudentRouteGuard><StudentExaminations /></RestrictedStudentRouteGuard>} />
           <Route path="support" element={<RestrictedStudentRouteGuard><PortalSupport /></RestrictedStudentRouteGuard>} />
           <Route path="settings" element={<RestrictedStudentRouteGuard><PortalSettings /></RestrictedStudentRouteGuard>} />
         </Route>
 
         <Route path="/portal/staff" element={<ProtectedRoute allowedRoles={['TUTOR', 'STAFF', 'INSTRUCTOR']} redirectPath="/portal"><PortalLayout /></ProtectedRoute>}>
           <Route index element={<PortalHomeWithBilling role="staff" />} />
-          <Route path="students" element={<PortalHomeWithBilling role="staff" />} />
-          <Route path="resources" element={<ResourceLibrary role="staff" />} />
-          <Route path="subjects" element={<TutorSubjects />} />
-          <Route path="classes" element={<PortalLiveClasses />} />
+          <Route path="teaching" element={<Navigate to="/portal/staff/students" replace />} />
+          <Route path="students" element={<TutorTeachingWorkspace section="students" />} />
           <Route path="students/:studentId" element={<StaffStudentWorkspace />} />
           <Route path="student/:studentId" element={<StaffStudentWorkspace />} />
-          <Route path="credentials" element={<StudentCredentialCenter role="staff" />} />
-          <Route path="assignments" element={<AssignmentCenter role="staff" />} />
-          <Route path="milestones" element={<MilestoneCenter role="staff" />} />
-          <Route path="assessments" element={<TutorExaminations />} />
-          <Route path="coding-lab" element={<CodingLabStudioPage />} />
-          <Route path="exams" element={<TutorExaminations />} />
-          <Route path="exam-history" element={<ExaminationHistory mode="history" />} />
-          <Route path="exam-authoring" element={<TutorExaminations />} />
-          <Route path="academic-reporting" element={<AcademicReportingCenter />} />
-          <Route path="reference-lookup" element={<ReferenceVerificationCenter />} />
-          <Route path="agreements" element={<AgreementsCenter role="staff" />} />
-          <Route path="calendar" element={<PortalCalendar />} />
-          <Route path="payments" element={<BillingCenter role="staff" />} />
+          <Route path="credentials" element={<TutorTeachingWorkspace section="credentials" />} />
+          <Route path="assessments" element={<TutorTeachingWorkspace section="assessments" />} />
+          <Route path="exams" element={<TutorTeachingWorkspace section="assessments" />} />
+          <Route path="exam-authoring" element={<TutorTeachingWorkspace section="assessments" />} />
+          <Route path="assignments" element={<TutorTeachingWorkspace section="assignments" />} />
+          <Route path="exam-history" element={<TutorTeachingWorkspace section="exam-history" />} />
+          <Route path="coding-lab" element={<TutorTeachingWorkspace section="coding-lab" />} />
+          <Route path="milestones" element={<TutorTeachingWorkspace section="milestones" />} />
+          <Route path="academic-reporting" element={<TutorTeachingWorkspace section="academic-reporting" />} />
+          <Route path="reference-lookup" element={<TutorTeachingWorkspace section="reference-lookup" />} />
+          <Route path="classes-schedule" element={<Navigate to="/portal/staff/classes" replace />} />
+          <Route path="classes" element={<TutorScheduleWorkspace activeTab="classes" />} />
+          <Route path="calendar" element={<TutorScheduleWorkspace activeTab="calendar" />} />
+          <Route path="resources" element={<ResourceLibrary role="staff" />} />
+          <Route path="earnings" element={<Navigate to="/portal/staff/payments" replace />} />
+          <Route path="payments" element={<TutorEarningsWorkspace activeTab="payments" />} />
+          <Route path="agreements" element={<TutorEarningsWorkspace activeTab="agreements" />} />
+          <Route path="profile" element={<TutorProfileWorkspace />} />
+          <Route path="subjects" element={<TutorSubjects />} />
           <Route path="support" element={<PortalSupport />} />
           <Route path="settings" element={<PortalSettings />} />
         </Route>
 
         <Route path="/portal/parent" element={<ProtectedRoute allowedRoles={['PARENT']} redirectPath="/portal"><PortalLayout /></ProtectedRoute>}>
           <Route index element={<PortalHomeWithBilling role="parent" />} />
+          <Route path="children" element={<ParentDashboard viewMode="children" />} />
           <Route path="learning-tracks" element={<ParentLearningTracksPage />} />
           <Route path="coding-lab" element={<ParentCodingLabPage />} />
           <Route path="resources" element={<ResourceLibrary role="parent" />} />
-          <Route path="assignments" element={<AssignmentCenter role="parent" />} />
-          <Route path="milestones" element={<MilestoneCenter role="parent" />} />
-          <Route path="assessments" element={<AssessmentCenter role="parent" />} />
-          <Route path="examinations" element={<ParentExaminationResults />} />
-          <Route path="agreements" element={<AgreementsCenter role="parent" />} />
-          <Route path="calendar" element={<PortalCalendar />} />
-          <Route path="schedules" element={<PortalCalendar />} />
-          <Route path="payments" element={<BillingCenter role="parent" />} />
+          <Route path="academics" element={<Navigate to="/portal/parent/examinations" replace />} />
+          <Route path="examinations" element={<ParentAcademicsWorkspace activeTab="examinations" />} />
+          <Route path="assessments" element={<ParentAcademicsWorkspace activeTab="assessments" />} />
+          <Route path="assignments" element={<ParentAcademicsWorkspace activeTab="assignments" />} />
+          <Route path="milestones" element={<ParentAcademicsWorkspace activeTab="milestones" />} />
+          <Route path="calendar" element={<ParentScheduleWorkspace activeTab="calendar" />} />
+          <Route path="schedules" element={<ParentScheduleWorkspace activeTab="schedules" />} />
+          <Route path="finance" element={<Navigate to="/portal/parent/payments" replace />} />
+          <Route path="payments" element={<ParentFinanceWorkspace activeTab="payments" />} />
+          <Route path="agreements" element={<ParentFinanceWorkspace activeTab="agreements" />} />
           <Route path="support" element={<PortalSupport />} />
           <Route path="settings" element={<PortalSettings />} />
         </Route>
 
         <Route path="/portal/school" element={<ProtectedRoute allowedRoles={['SCHOOL', 'SCHOOL_ADMIN']} redirectPath="/portal"><PortalLayout /></ProtectedRoute>}>
           <Route index element={<PortalHomeWithBilling role="school" />} />
-          <Route path="roster" element={<SchoolRoster />} />
-          <Route path="learner-progress" element={<SchoolLearnerInsights />} />
-          <Route path="onboard-student" element={<SchoolStudentOnboarding />} />
-          <Route path="credentials" element={<StudentCredentialCenter role="school" />} />
-          <Route path="exams" element={<SchoolExaminationOverview />} />
-          <Route path="exam-history" element={<ExaminationHistory mode="history" />} />
-          <Route path="reference-lookup" element={<ReferenceVerificationCenter />} />
-          <Route path="agreements" element={<AgreementsCenter role="school" />} />
-          <Route path="links" element={<SchoolDashboard initialTab="links" />} />
-          <Route path="schedules" element={<SchoolDashboard initialTab="schedules" />} />
-          <Route path="partnership" element={<SchoolDashboard initialTab="partnership" />} />
+          <Route path="learners" element={<Navigate to="/portal/school/roster" replace />} />
+          <Route path="roster" element={<SchoolLearnersWorkspace activeTab="roster" />} />
+          <Route path="onboard-student" element={<SchoolLearnersWorkspace activeTab="onboard" />} />
+          <Route path="credentials" element={<SchoolLearnersWorkspace activeTab="credentials" />} />
+          <Route path="learner-progress" element={<SchoolLearnersWorkspace activeTab="insights" />} />
+          <Route path="academics" element={<Navigate to="/portal/school/exams" replace />} />
+          <Route path="exams" element={<SchoolAcademicsWorkspace activeTab="exams" />} />
+          <Route path="exam-history" element={<SchoolAcademicsWorkspace activeTab="exam-history" />} />
+          <Route path="assessments" element={<SchoolAcademicsWorkspace activeTab="assessments" />} />
+          <Route path="reference-lookup" element={<SchoolAcademicsWorkspace activeTab="reference-lookup" />} />
+          <Route path="classes-schedule" element={<Navigate to="/portal/school/schedules" replace />} />
+          <Route path="schedules" element={<SchoolScheduleWorkspace activeTab="schedules" />} />
+          <Route path="calendar" element={<SchoolScheduleWorkspace activeTab="calendar" />} />
+          <Route path="links" element={<SchoolScheduleWorkspace activeTab="links" />} />
           <Route path="resources" element={<ResourceLibrary role="school" />} />
+          <Route path="agreement-billing" element={<Navigate to="/portal/school/payments" replace />} />
+          <Route path="payments" element={<SchoolAgreementBillingWorkspace activeTab="payments" />} />
+          <Route path="agreements" element={<SchoolAgreementBillingWorkspace activeTab="agreements" />} />
+          <Route path="partnership" element={<SchoolAgreementBillingWorkspace activeTab="partnership" />} />
+          <Route path="profile" element={<SchoolProfileWorkspace />} />
           <Route path="assignments" element={<Navigate to="/portal/school/learner-progress" replace />} />
           <Route path="milestones" element={<Navigate to="/portal/school/learner-progress" replace />} />
-          <Route path="assessments" element={<SchoolLearnerInsights />} />
-          <Route path="calendar" element={<PortalCalendar />} />
-          <Route path="payments" element={<BillingCenter role="school" />} />
           <Route path="support" element={<PortalSupport />} />
           <Route path="settings" element={<PortalSettings />} />
         </Route>
 
-        <Route path="/admin/login" element={<Navigate to="/portal" replace />} />
-        <Route path="/login" element={<Navigate to="/portal" replace />} />
+        <Route path="/login" element={<LegacyLoginRedirect />} />
+        <Route path="/portal/login" element={<LegacyLoginRedirect />} />
+        <Route path="/admin/login" element={<LegacyLoginRedirect />} />
+        <Route path="/student/login" element={<LegacyLoginRedirect />} />
+        <Route path="/parent/login" element={<LegacyLoginRedirect />} />
+        <Route path="/tutor/login" element={<LegacyLoginRedirect />} />
+        <Route path="/staff/login" element={<LegacyLoginRedirect />} />
+        <Route path="/school/login" element={<LegacyLoginRedirect />} />
         <Route path="/admin" element={<ProtectedRoute><AdminLayout /></ProtectedRoute>}>
           <Route index element={<AdminDashboard />} />
           <Route path="schedules" element={<AdminClassSchedules />} />
-          <Route path="assessments" element={<TutorExaminations />} />
+          <Route path="assessments" element={<Navigate to={`/admin/examinations${location.search || ""}`} replace />} />
           <Route path="coding-lab" element={<CodingLabStudioPage />} />
           <Route path="examinations" element={<TutorExaminations />} />
           <Route path="examination-history" element={<ExaminationHistory mode="history" />} />
@@ -636,7 +664,7 @@ function AppContent() {
       <HorizontalWheelScrollListener />
       <AuditActivityTracker />
       <AnimatedRoutes />
-      {!isDistractionFreeRoute && <NotificationDrawer />}
+      <NotificationDrawer />
       {!isStandalone && !isDistractionFreeRoute && <FirstVisitPromoPopup />}
       {!isStandalone && !isDistractionFreeRoute && <MarqueeBanner />}
       {!isStandalone && !isDistractionFreeRoute && <FloatingWhatsApp />}
@@ -654,21 +682,23 @@ function App() {
     <ErrorBoundary>
       <ThemeProvider>
         <ToastProvider>
-          <SessionTimeoutProvider>
-            <CookieConsentProvider>
-              <Router>
-                <AtmosphereProvider>
-                  <NotificationProvider>
-                    <MetaTagsProvider>
-                      <SearchProvider>
-                        <AppContent />
-                      </SearchProvider>
-                    </MetaTagsProvider>
-                  </NotificationProvider>
-                </AtmosphereProvider>
-              </Router>
-            </CookieConsentProvider>
-          </SessionTimeoutProvider>
+          <AuthProvider>
+            <SessionTimeoutProvider>
+              <CookieConsentProvider>
+                <Router>
+                  <AtmosphereProvider>
+                    <NotificationProvider>
+                      <MetaTagsProvider>
+                        <SearchProvider>
+                          <AppContent />
+                        </SearchProvider>
+                      </MetaTagsProvider>
+                    </NotificationProvider>
+                  </AtmosphereProvider>
+                </Router>
+              </CookieConsentProvider>
+            </SessionTimeoutProvider>
+          </AuthProvider>
         </ToastProvider>
       </ThemeProvider>
     </ErrorBoundary>

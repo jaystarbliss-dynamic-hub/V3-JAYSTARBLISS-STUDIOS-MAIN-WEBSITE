@@ -12,6 +12,14 @@ import {
   normalizeNotificationRole,
 } from '../lib/notificationAudience';
 
+function sanitizeNotificationSenderName(raw?: unknown): string {
+  const cleaned = String(raw ?? '')
+    .replace(/jaystar\s*central/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return cleaned;
+}
+
 interface NotificationContextType {
   notifications: AppNotification[];
   unreadCount: number;
@@ -22,7 +30,7 @@ interface NotificationContextType {
   searchQuery: string;
   setActiveFilter: (filter: NotificationFilter) => void;
   setSearchQuery: (query: string) => void;
-  openDrawer: (notificationId?: string) => void;
+  openDrawer: (notificationOrId?: AppNotification | string) => void;
   closeDrawer: () => void;
   selectNotification: (notification: AppNotification | null) => void;
   markAsRead: (id: string, e?: React.MouseEvent) => Promise<void>;
@@ -159,7 +167,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     const isAdmin = ['super_admin', 'superadmin', 'admin', 'content_admin', 'education_admin', 'services_admin', 'marketing_admin', 'support_admin'].includes(role);
     const isStaff = ['staff', 'tutor', 'instructor', 'faculty', 'teacher'].includes(role);
 
-    const CACHE_KEY = `jaystar_notif_cache_v2_${uid}_${role || 'user'}`;
+    const CACHE_KEY = `jaystar_notif_cache_v3_${uid}_${role || 'user'}`;
     const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
     try {
@@ -167,7 +175,12 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       if (cachedRaw) {
         const parsed = JSON.parse(cachedRaw);
         if (parsed && Array.isArray(parsed.items) && Date.now() - Number(parsed.ts || 0) < CACHE_TTL_MS) {
-          setNotifications(parsed.items);
+          setNotifications(
+            parsed.items.map((item: AppNotification) => ({
+              ...item,
+              senderName: sanitizeNotificationSenderName(item.senderName),
+            }))
+          );
           setLoading(false);
           return;
         }
@@ -207,7 +220,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
               ? data.createdAt.toMillis()
               : data.timestamp || data.createdAt || Date.now(),
           createdAt: data.createdAt,
-          senderName: data.senderName || 'Jaystar Central',
+          senderName: sanitizeNotificationSenderName(data.senderName),
           senderRole: data.senderRole || 'Administration'
         };
 
@@ -496,10 +509,11 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
               ? data.createdAt.toMillis()
               : data.timestamp || data.createdAt || Date.now(),
           createdAt: data.createdAt,
-          senderName: data.senderName || 'Jaystar Central',
+          senderName: sanitizeNotificationSenderName(data.senderName),
           senderRole: data.senderRole || 'Administration'
         };
       };
+      const anyFulfilled = settled.some((res) => res.status === 'fulfilled');
       const byId = new Map<string, AppNotification>();
       settled.forEach((res) => {
         if (res.status !== 'fulfilled' || !res.value) return;
@@ -520,16 +534,23 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         });
       });
 
-      const sorted = Array.from(byId.values()).sort((a, b) => {
-        const time = (value: any) => value instanceof Timestamp ? value.toMillis() : new Date(value || 0).getTime() || 0;
-        return time(b.timestamp) - time(a.timestamp);
-      });
-      setNotifications(sorted);
-      try {
-        const CACHE_KEY = `jaystar_notif_cache_v2_${uid}_${role || 'user'}`;
-        sessionStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), items: sorted }));
-      } catch {
-        // Ignore storage quota
+      if (anyFulfilled) {
+        const sorted = Array.from(byId.values()).sort((a, b) => {
+          const time = (value: any) =>
+            value instanceof Timestamp
+              ? value.toMillis()
+              : value && typeof value === 'object' && typeof value.seconds === 'number'
+              ? value.seconds * 1000
+              : new Date(value || 0).getTime() || 0;
+          return time(b.timestamp) - time(a.timestamp);
+        });
+        setNotifications(sorted);
+        try {
+          const CACHE_KEY = `jaystar_notif_cache_v3_${uid}_${role || 'user'}`;
+          sessionStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), items: sorted }));
+        } catch {
+          // Ignore storage quota
+        }
       }
     } catch (e) {
       console.warn('Refresh notifications note:', e);
@@ -539,14 +560,20 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, [currentUser, userRole, schoolId, studentDocId]);
 
   // Open Drawer and optionally pick a notification — refresh only when inbox data is older than 60s
-  const openDrawer = useCallback((notificationId?: string) => {
+  const openDrawer = useCallback((notificationOrId?: AppNotification | string) => {
     setIsDrawerOpen(true);
-    if (notificationId) {
-      const found = notifications.find(n => n.id === notificationId);
+    if (notificationOrId && typeof notificationOrId === 'object') {
+      setSelectedNotification(notificationOrId);
+      void markAsRead(notificationOrId.id);
+    } else if (typeof notificationOrId === 'string' && notificationOrId.trim()) {
+      const found = notifications.find(n => n.id === notificationOrId);
       if (found) {
         setSelectedNotification(found);
-        markAsRead(found.id);
+        void markAsRead(found.id);
       }
+    } else {
+      // Explicitly opening the full inbox starts on the inbox list (especially important on mobile)
+      setSelectedNotification(null);
     }
     if (Date.now() - lastNotifRefreshRef.current > 60_000) {
       void refreshNotifications();

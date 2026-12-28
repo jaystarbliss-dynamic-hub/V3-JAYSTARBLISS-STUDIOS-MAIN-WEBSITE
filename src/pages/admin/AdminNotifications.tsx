@@ -9,9 +9,10 @@ import {
   where,
   orderBy,
 } from 'firebase/firestore';
-import { db, auth } from '../../lib/firebase';
+import { db, auth, getDatabaseHeaders } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
 import { SiteRouteSelect } from '../../components/admin/SiteRouteSelect';
+import { CommunicationsSupportWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 import {
   BarChart3,
   Send,
@@ -201,7 +202,7 @@ const STATUS_STYLE: Record<string, { label: string; dot: string; text: string }>
     text: 'text-sky-700 dark:text-sky-400',
   },
   ACCEPTED: {
-    label: 'Accepted',
+    label: 'Accepted by provider',
     dot: 'bg-blue-500',
     text: 'text-blue-700 dark:text-blue-400',
   },
@@ -232,8 +233,8 @@ const STATUS_STYLE: Record<string, { label: string; dot: string; text: string }>
   },
   COMPLAINED: {
     label: 'Complained',
-    dot: 'bg-fuchsia-600',
-    text: 'text-fuchsia-700 dark:text-fuchsia-400',
+    dot: 'bg-[#B91C1C]',
+    text: 'text-[#B91C1C] dark:text-red-400',
   },
   SUPPRESSED: {
     label: 'Suppressed',
@@ -358,6 +359,7 @@ const AdminNotifications: React.FC = () => {
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
+        ...getDatabaseHeaders(),
       },
       body: JSON.stringify(payload),
     });
@@ -804,7 +806,8 @@ const AdminNotifications: React.FC = () => {
   }, [analytics]);
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
+    <div className="max-w-7xl mx-auto space-y-6 pb-8">
+      <CommunicationsSupportWorkspaceNav />
       {/* Page Header — Calm, Minimalist */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>

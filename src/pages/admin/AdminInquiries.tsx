@@ -11,6 +11,7 @@ import { db, auth } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
 import SEO from '../../components/ui/SEO';
 import { SiteRouteSelect } from '../../components/admin/SiteRouteSelect';
+import { AdmissionsWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 import {
   CANONICAL_CLASSES,
   normalizeSchoolProgrammeRecord,
@@ -22,7 +23,7 @@ export type LeadStage = 'NEW' | 'CONTACTED' | 'QUALIFIED' | 'CONVERTED' | 'LOST'
 const STAGES: { value: LeadStage; label: string; color: string }[] = [
   { value: 'NEW', label: 'New', color: 'bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300' },
   { value: 'CONTACTED', label: 'Contacted', color: 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300' },
-  { value: 'QUALIFIED', label: 'Qualified', color: 'bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300' },
+  { value: 'QUALIFIED', label: 'Qualified', color: 'bg-[#14284B]/10 text-[#14284B] dark:bg-slate-800 dark:text-slate-200' },
   { value: 'CONVERTED', label: 'Converted', color: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300' },
   { value: 'LOST', label: 'Lost', color: 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300' },
   { value: 'CLOSED', label: 'Closed', color: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300' }
@@ -688,7 +689,7 @@ const AdminInquiries: React.FC = () => {
       return { label: 'Parent Admission', color: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300', icon: GraduationCap };
     }
     if (type.includes('TUTOR') || type.includes('STAFF')) {
-      return { label: 'Tutor Application', color: 'bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300', icon: Briefcase };
+      return { label: 'Tutor Application', color: 'bg-[#14284B]/10 text-[#14284B] dark:bg-slate-800 dark:text-slate-200', icon: Briefcase };
     }
     if (type.includes('PROJECT')) {
       return { label: 'Project Request', color: 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300', icon: Lightbulb };
@@ -700,16 +701,17 @@ const AdminInquiries: React.FC = () => {
     <div className="space-y-4 max-w-7xl mx-auto pb-12">
       <SEO title="Inquiries & Lead Pipeline | Admin" description="Manage captured leads, school proposals, and admissions." noindex={true} />
 
-      {/* Action Bar */}
-      <div className="flex items-center justify-end">
-        <button 
-          type="button" 
-          onClick={exportCsv} 
-          className="min-h-9 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition-all"
-        >
-          <Download size={14} /> Export CSV
-        </button>
-      </div>
+      <AdmissionsWorkspaceNav
+        actions={
+          <button
+            type="button"
+            onClick={exportCsv}
+            className="min-h-9 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
+          >
+            <Download size={14} /> Export CSV
+          </button>
+        }
+      />
 
       {/* Control Bar with Dropdown Selectors & Search */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-3 shadow-sm">
@@ -1461,7 +1463,7 @@ const AdminInquiries: React.FC = () => {
                           {prog.name || `Programme ${idx + 1}`}
                         </span>
                         {prog.hasCodingLab && (
-                          <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/30 inline-flex items-center gap-1">
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-[#14284B]/10 text-[#14284B] dark:bg-slate-800 dark:text-slate-200 border border-[#14284B]/20 dark:border-slate-700 inline-flex items-center gap-1">
                             <Code2 size={11} /> Coding Lab Enabled
                           </span>
                         )}
@@ -1699,7 +1701,7 @@ const AdminInquiries: React.FC = () => {
                           <span>⌨️ EdClub</span>
                         </label>
 
-                        <label className="flex items-center gap-2 text-xs font-black cursor-pointer text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 px-2.5 py-1.5 rounded-lg border border-indigo-500/30">
+                        <label className="flex items-center gap-2 text-xs font-black cursor-pointer text-[#14284B] dark:text-slate-200 bg-[#14284B]/10 dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-[#14284B]/25 dark:border-slate-700">
                           <input
                             type="checkbox"
                             checked={Boolean(prog.hasCodingLab === true)}
@@ -1709,7 +1711,7 @@ const AdminInquiries: React.FC = () => {
                                 prev.map((p, i) => (i === idx ? { ...p, hasCodingLab: checked } : p))
                               );
                             }}
-                            className="rounded text-indigo-600 focus:ring-indigo-500"
+                            className="rounded accent-[#14284B] focus:ring-[#14284B]"
                           />
                           <span>🧩 Coding Lab</span>
                         </label>

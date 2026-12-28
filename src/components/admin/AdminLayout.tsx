@@ -4,21 +4,23 @@ import { motion, AnimatePresence } from 'motion/react';
 import { 
   Users, Settings, LogOut, LayoutDashboard, 
   CreditCard, UserCheck, School,
-  Sun, Moon, Menu, X, ChevronDown, 
+  Menu, X, ChevronDown, 
   MessageSquare, Layers, BookOpen, 
   Briefcase, FolderOpen, Gamepad2, FileText, 
   Bell, Activity, Search, ChevronsUpDown,
   ExternalLink, CalendarDays, Library, ShieldCheck,
   SlidersHorizontal, Trophy, Radio, GraduationCap, Award,
   HelpCircle, Headphones, PanelLeftClose, Megaphone, Pin, PinOff, Loader2,
-  Globe, Compass, Code2
+  Globe, Compass, Code2, ArrowLeftRight, BarChart3
 } from 'lucide-react';
-import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { onAuthStateChanged } from 'firebase/auth';
 import { collection, doc, getCountFromServer, getDoc, query, where } from 'firebase/firestore';
 import { auth, db } from '../../lib/firebase';
 import { cachedRead } from '../../lib/firestoreReadCache';
 import { useToast } from '../../contexts/ToastContext';
-import { useTheme } from '../../contexts/ThemeContext';
+import { ThemeModeMenu } from '../common/ThemeModeMenu';
+import { useAuth } from '../../contexts/AuthContext';
+import { performUnifiedLogout } from '../../lib/unifiedAuthService';
 import { useNotifications } from '../../contexts/NotificationContext';
 import { checkAndNotifyExpiredAssessments } from '../../lib/assessmentNotificationHelpers';
 import { Tooltip } from '../ui/Tooltip';
@@ -67,9 +69,9 @@ interface NavGroup {
 
 function resolveAdminPageTitle(pathname: string, flatNavList: NavItem[]): string {
   const clean = pathname.replace(/\/+$/, '') || '/admin';
-  if (clean === '/admin') return 'Dashboard';
-  if (clean === '/admin/programs/new') return 'Create Program';
-  if (clean.startsWith('/admin/programs/')) return 'Edit Program';
+  if (clean === '/admin') return 'Dashboard & Reports';
+  if (clean === '/admin/programs/new') return 'Create Programme';
+  if (clean.startsWith('/admin/programs/')) return 'Edit Programme';
   if (clean === '/admin/services/new') return 'Create Service';
   if (clean.startsWith('/admin/services/')) return 'Edit Service';
   if (clean === '/admin/blog/new') return 'Create Blog Post';
@@ -78,22 +80,22 @@ function resolveAdminPageTitle(pathname: string, flatNavList: NavItem[]): string
   if (clean.startsWith('/admin/portfolio/')) return 'Edit Case Study';
   if (clean === '/admin/pages/new') return 'Create Page';
   if (clean.startsWith('/admin/pages/')) return 'Edit Page';
-  if (clean === '/admin/promotions') return 'Promotions & Ads';
+  if (clean === '/admin/promotions') return 'Promotions';
   if (clean === '/admin/schools/onboard') return 'Onboard School';
-  if (clean === '/admin/parents') return 'Parents';
-  if (clean === '/admin/reports') return 'Reports';
-  if (clean === '/admin/tutor-subjects') return 'Tutor Subjects';
+  if (clean === '/admin/parents') return 'Parents & Families';
+  if (clean === '/admin/reports') return 'Analytics & Reports';
+  if (clean === '/admin/tutor-subjects') return 'Applications & Subjects';
   if (clean === '/admin/agreements') return 'Agreements Centre';
-  if (clean === '/admin/examinations') return 'Assessments';
+  if (clean === '/admin/examinations' || clean === '/admin/assessments') return 'Assessments & Academic Records';
   if (clean === '/admin/examination-history') return 'Assessment History';
   if (clean === '/admin/academic-reporting') return 'Academic Reporting';
-  if (clean === '/admin/coding-lab') return 'Coding Lab & Analytics';
+  if (clean === '/admin/coding-lab') return 'Coding Lab Studio';
   if (clean === '/admin/reference-lookup') return 'Reference Lookup';
   if (clean === '/admin/billing') return 'Billing';
-  if (clean === '/admin/ecosystem/showcase-submissions') return 'Incoming Showcase Submissions';
+  if (clean === '/admin/ecosystem/showcase-submissions') return 'Showcase Review';
   if (clean === '/admin/ecosystem') return 'Jaystarbliss Ecosystem';
-  if (clean === '/admin/settings') return 'Settings';
-  if (clean === '/admin/support') return 'Support';
+  if (clean === '/admin/settings') return 'Platform Settings';
+  if (clean === '/admin/support') return 'Support Inbox';
 
   const exact = flatNavList.find(item => item.href === clean);
   if (exact) return exact.name;
@@ -103,7 +105,7 @@ function resolveAdminPageTitle(pathname: string, flatNavList: NavItem[]): string
   );
   if (prefix) return prefix.name;
 
-  return 'Dashboard';
+  return 'Dashboard & Reports';
 }
 
 const AdminLayout: React.FC = () => {
@@ -143,26 +145,19 @@ const AdminLayout: React.FC = () => {
     void migrateAllFirestoreClasses().catch(() => null);
   }, []);
 
-  // Collapsible Section Accordion State
+  // Collapsible Section Accordion State (default: only active group expanded — uncluttered)
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>(() => {
     try {
-      const saved = localStorage.getItem('admin_expanded_nav_sections');
+      const saved = localStorage.getItem('admin_expanded_nav_sections_v2');
       if (saved) return JSON.parse(saved);
     } catch (e) {
       console.warn('Error reading admin expanded nav sections:', e);
     }
-    return {
-      "Overview & Operations": true,
-      "Website & Pages CMS": true,
-      "Portals & Academic Hub": true,
-      "JAYSTARBLISS ECOSYSTEM": true,
-      "CBT Assessment": true,
-      "System & Management": true,
-    };
+    return {};
   });
 
   const { toast } = useToast();
-  const { theme, toggleTheme } = useTheme();
+  const { workspaces } = useAuth();
   const { unreadCount: unreadNotificationCount } = useNotifications();
   const navigate = useNavigate();
   const location = useLocation();
@@ -210,7 +205,8 @@ const AdminLayout: React.FC = () => {
               studentReqs,
               enrollReqs,
               progApps,
-              tutorSubjects,
+              canonicalTutorSubjects,
+              legacyTutorSubjects,
               inquiries,
               supportTickets,
               showcaseSubmissions,
@@ -219,6 +215,7 @@ const AdminLayout: React.FC = () => {
               safeCount(query(collection(db, 'student_requests'), where('status', '==', 'pending'))),
               safeCount(query(collection(db, 'enrollment_requests'), where('status', '==', 'pending'))),
               safeCount(query(collection(db, 'programme_enrollments'), where('enrollmentStatus', '==', 'PENDING_ADMIN_REVIEW'))),
+              safeCount(query(collection(db, 'tutorSubjectApplications'), where('status', '==', 'pending'))),
               safeCount(query(collection(db, 'tutor_subject_applications'), where('status', '==', 'pending'))),
               safeCount(query(collection(db, 'inquiries'), where('status', 'in', ['NEW', 'PENDING', 'UNREAD', 'new', 'pending', 'unread']))),
               safeCount(query(collection(db, 'supportTickets'), where('status', 'in', ['OPEN', 'open']))),
@@ -230,7 +227,7 @@ const AdminLayout: React.FC = () => {
               enrollReqs,
               progApps,
               inquiries,
-              tutorSubjects,
+              tutorSubjects: canonicalTutorSubjects + legacyTutorSubjects,
               supportTickets,
               showcaseSubmissions,
             };
@@ -275,16 +272,9 @@ const AdminLayout: React.FC = () => {
   }, [pendingCounts, unreadNotificationCount]);
 
   const handleLogout = async () => {
-    try {
-      await signOut(auth);
-    } catch (err) {
-      console.warn('Sign out error:', err);
-    }
-    sessionStorage.clear();
-    localStorage.removeItem('jaystar_cached_user_role');
-    localStorage.removeItem('jaystar_cached_user_id');
+    await performUnifiedLogout({ role: 'admin', skipBuildBudsNotify: true });
     toast.success('Admin session terminated');
-    navigate('/portal');
+    navigate('/portal', { replace: true });
   };
 
   const [activeRole, setActiveRole] = useState<string>(() => {
@@ -401,67 +391,92 @@ const AdminLayout: React.FC = () => {
     [activeRole, currentScope]
   );
 
+  // 11-Group Primary Admin Navigation Architecture
   const allNavigationGroups: NavGroup[] = [
     {
-      sectionTitle: "Overview & Operations",
+      sectionTitle: "Dashboard & Reports",
       items: [
-        { name: "Dashboard", href: "/admin", icon: LayoutDashboard, desc: "System KPIs, metrics & analytics" },
-        { name: "Inquiries & Leads", href: "/admin/inquiries", icon: MessageSquare, desc: "Public inquiries & contact requests" },
-        { name: "Activity Logs", href: "/admin/activity", icon: Activity, desc: "Real-time authentication & operation audit" },
+        { name: "Overview", href: "/admin", icon: LayoutDashboard, desc: "Executive KPIs, operations & quick actions" },
+        { name: "Analytics & Reports", href: "/admin/reports", icon: BarChart3, desc: "Platform analytics, summaries & CSV exports" },
       ]
     },
     {
-      sectionTitle: "Website & Pages CMS",
+      sectionTitle: "Admissions & Partnerships",
       items: [
-        { name: "Pages & Section CMS", href: "/admin/pages", icon: Layers, desc: "Live content & visual sections editor" },
-        { name: "Promotions & Ads", href: "/admin/promotions", icon: Megaphone, desc: "Homepage banners & popup campaigns" },
-        { name: "Programs & Courses", href: "/admin/programs", icon: BookOpen, desc: "Curriculum tracks, stages & syllabi" },
-        { name: "Services Catalog", href: "/admin/services", icon: Briefcase, desc: "Custom software & institutional solutions" },
-        { name: "Portfolio Showcase", href: "/admin/portfolio", icon: FolderOpen, desc: "Client deliverables & case studies" },
-        { name: "Kids Zone Builds", href: "/admin/kids-projects", icon: Gamepad2, desc: "Scholars gaming & app showcase" },
-        { name: "News Corner & Blog", href: "/admin/blog", icon: FileText, desc: "Articles, announcements & press" },
-      ]
-    },
-    {
-      sectionTitle: "Portals & Academic Hub",
-      items: [
-        { name: "Approvals & Requests", href: "/admin/approvals", icon: UserCheck, desc: "Student, tutor & enrollment approvals" },
-        { name: "Scholars & Students", href: "/admin/students", icon: GraduationCap, desc: "Student credentials & individual dispatches" },
-        { name: "Billings / Fees", href: "/admin/billing", icon: CreditCard, desc: "Tuition transactions, treasury & ledger" },
+        { name: "Inquiries & Leads", href: "/admin/inquiries", icon: MessageSquare, desc: "Public inquiries, partnership & tutor leads" },
+        { name: "Applications & Approvals", href: "/admin/approvals", icon: UserCheck, desc: "Student, tutor & programme enrollment approvals" },
         { name: "Agreements Centre", href: "/admin/agreements", icon: FileText, desc: "Proposals, communiqués & institutional contracts" },
-        { name: "Faculty & Staff", href: "/admin/staff", icon: Users, desc: "Staff invitations & faculty curriculum" },
-        { name: "Tutor Subjects", href: "/admin/tutor-subjects", icon: Award, desc: "Approve subjects & find matching tutors" },
-        { name: "Affiliated Schools", href: "/admin/schools", icon: School, desc: "Partner school portals & exams" },
-        { name: "Class Schedules", href: "/admin/schedules", icon: CalendarDays, desc: "Recurring school classes & attendance history" },
-        { name: "Learning Resources", href: "/admin/resources", icon: Library, desc: "General downloads, links & tests" },
-        { name: "Coding Lab & Analytics", href: "/admin/coding-lab", icon: Code2, desc: "System-wide Coding Lab usage, monthly charts & learner progress" },
+      ]
+    },
+    {
+      sectionTitle: "Student Management",
+      items: [
+        { name: "Student Directory & 360", href: "/admin/students", icon: GraduationCap, desc: "Directory, Student 360, pathways & access codes" },
+        { name: "Parents & Families", href: "/admin/parents", icon: Users, desc: "Guardian directory & linked student families" },
+      ]
+    },
+    {
+      sectionTitle: "Faculty & Tutors",
+      items: [
+        { name: "Faculty Directory & 360", href: "/admin/staff", icon: Users, desc: "Tutor profiles, assignments, guides & school access" },
+        { name: "Applications & Subjects", href: "/admin/tutor-subjects", icon: Award, desc: "Approve tutor subjects & match qualified instructors" },
+      ]
+    },
+    {
+      sectionTitle: "Schools & Institutions",
+      items: [
+        { name: "Schools Directory & 360", href: "/admin/schools", icon: School, desc: "Partner school profiles, rosters, curriculum & billing" },
+      ]
+    },
+    {
+      sectionTitle: "Learning Operations",
+      items: [
+        { name: "Programmes & Curriculum", href: "/admin/programs", icon: BookOpen, desc: "Curriculum tracks, stages, pricing & syllabi" },
+        { name: "Class Schedules", href: "/admin/schedules", icon: CalendarDays, desc: "Recurring classes, sessions & attendance history" },
+        { name: "Learning Resources", href: "/admin/resources", icon: Library, desc: "Shared resources, guides, links & downloads" },
+        { name: "Assessments & Records", href: "/admin/examinations", icon: FileText, desc: "Assessments, history, academic reporting & lookup" },
+        { name: "Coding Lab Studio", href: "/admin/coding-lab", icon: Code2, desc: "Coding Lab workspace, builder, submissions & usage" },
+      ]
+    },
+    {
+      sectionTitle: "Website & Content",
+      items: [
+        { name: "Pages & Sections", href: "/admin/pages", icon: Layers, desc: "Live website pages & visual section editor" },
+        { name: "Promotions", href: "/admin/promotions", icon: Megaphone, desc: "Homepage banners & popup campaigns" },
+        { name: "Services Catalogue", href: "/admin/services", icon: Briefcase, desc: "Custom software & institutional solutions" },
+        { name: "Portfolio Showcase", href: "/admin/portfolio", icon: FolderOpen, desc: "Client deliverables & case studies" },
+        { name: "Kids Zone", href: "/admin/kids-projects", icon: Gamepad2, desc: "Student games & creative technology showcase" },
+        { name: "News & Blog", href: "/admin/blog", icon: FileText, desc: "Articles, announcements & editorial updates" },
       ]
     },
     {
       sectionTitle: "Jaystarbliss Ecosystem",
       items: [
-        { name: "Ecosystem Overview", href: "/admin/ecosystem", icon: Globe, desc: "Build Buds integration health, school sync & live community overview" },
-        { name: "Showcase Submissions", href: "/admin/ecosystem/showcase-submissions", icon: FolderOpen, desc: "Review, approve & publish Build Buds student projects to Showcase" },
+        { name: "Overview & Health", href: "/admin/ecosystem", icon: Globe, desc: "Build Buds integration health, sync & identity links" },
+        { name: "Showcase Review", href: "/admin/ecosystem/showcase-submissions", icon: FolderOpen, desc: "Review, approve & publish student projects" },
       ]
     },
     {
-      sectionTitle: "CBT Assessment",
+      sectionTitle: "Communications & Support",
       items: [
-        { name: "Assessments", href: "/admin/examinations", icon: FileText, desc: "Create, schedule, secure and manage assessments" },
-        { name: "Assessment History", href: "/admin/examination-history", icon: FileText, desc: "Review submissions, grading, results and export reports" },
-        { name: "Academic Reporting", href: "/admin/academic-reporting", icon: Award, desc: "Grading profiles, reference lookup & official term/session/programme reports" },
-        { name: "Reference Lookup", href: "/admin/reference-lookup", icon: Search, desc: "Search & verify JDI report, assessment, and resource reference numbers" },
+        { name: "Notifications & Email", href: "/admin/notifications", icon: Bell, desc: "Broadcasts, templates & email delivery centre" },
+        { name: "Support Inbox", href: "/admin/support", icon: Headphones, desc: "Support tickets, inquiries & resolution desk" },
       ]
     },
     {
-      sectionTitle: "System & Management",
+      sectionTitle: "System & Security",
       items: [
-        { name: "Support Center", href: "/admin/support", icon: Headphones, desc: "Support inquiries, chat & contacts" },
-        { name: "Notifications", href: "/admin/notifications", icon: Bell, desc: "Push broadcasts & alerts" },
-        { name: "Users & RBAC", href: "/admin/users", icon: ShieldCheck, desc: "User accounts & role permissions" },
-        { name: "Settings & Cloud", href: "/admin/settings", icon: SlidersHorizontal, desc: "Cloudinary & system configuration" },
+        { name: "Users & RBAC", href: "/admin/users", icon: ShieldCheck, desc: "Accounts, role scopes & administrative access" },
+        { name: "Activity Logs", href: "/admin/activity", icon: Activity, desc: "Authentication & administrative audit trail" },
+        { name: "Platform Settings", href: "/admin/settings", icon: SlidersHorizontal, desc: "Site configuration, media & advanced system tools" },
       ]
-    }
+    },
+    {
+      sectionTitle: "Billing",
+      items: [
+        { name: "Billing & Treasury", href: "/admin/billing", icon: CreditCard, desc: "Tuition accounts, ledger, tutor finance & reconciliation" },
+      ]
+    },
   ];
 
   const navigationGroups: NavGroup[] = useMemo(() => {
@@ -472,104 +487,131 @@ const AdminLayout: React.FC = () => {
     if (currentScope === 'ACADEMIC_ADMIN') {
       return [
         {
-          sectionTitle: "Overview & Operations",
+          sectionTitle: "Dashboard & Reports",
           items: [
-            { name: "Dashboard", href: "/admin", icon: LayoutDashboard, desc: "Academic KPIs, metrics & analytics" },
+            { name: "Overview", href: "/admin", icon: LayoutDashboard, desc: "Academic KPIs, metrics & summaries" },
           ]
         },
         {
-          sectionTitle: "Portals & Academic Hub",
+          sectionTitle: "Admissions & Partnerships",
           items: [
-            { name: "Programs & Courses", href: "/admin/programs", icon: BookOpen, desc: "Curriculum tracks, stages & syllabi" },
-            { name: "Approvals & Requests", href: "/admin/approvals", icon: UserCheck, desc: "Student, tutor & enrollment approvals" },
-            { name: "Scholars & Students", href: "/admin/students", icon: GraduationCap, desc: "Student credentials & individual dispatches" },
+            { name: "Applications & Approvals", href: "/admin/approvals", icon: UserCheck, desc: "Student, tutor & enrollment approvals" },
             { name: "Agreements Centre", href: "/admin/agreements", icon: FileText, desc: "Proposals, communiqués & institutional contracts" },
-            { name: "Faculty & Staff", href: "/admin/staff", icon: Users, desc: "Staff invitations & faculty curriculum" },
-            { name: "Tutor Subjects", href: "/admin/tutor-subjects", icon: Award, desc: "Approve subjects & find matching tutors" },
-            { name: "Affiliated Schools", href: "/admin/schools", icon: School, desc: "Partner school portals & exams" },
-            { name: "Class Schedules", href: "/admin/schedules", icon: CalendarDays, desc: "Recurring school classes & attendance history" },
-            { name: "Learning Resources", href: "/admin/resources", icon: Library, desc: "General downloads, links & tests" },
-            { name: "Coding Lab & Analytics", href: "/admin/coding-lab", icon: Code2, desc: "System-wide Coding Lab usage, monthly charts & learner progress" },
+          ]
+        },
+        {
+          sectionTitle: "Student Management",
+          items: [
+            { name: "Student Directory & 360", href: "/admin/students", icon: GraduationCap, desc: "Directory, Student 360, pathways & access codes" },
+          ]
+        },
+        {
+          sectionTitle: "Faculty & Tutors",
+          items: [
+            { name: "Faculty Directory & 360", href: "/admin/staff", icon: Users, desc: "Tutor profiles, assignments, guides & school access" },
+            { name: "Applications & Subjects", href: "/admin/tutor-subjects", icon: Award, desc: "Approve tutor subjects & match instructors" },
+          ]
+        },
+        {
+          sectionTitle: "Schools & Institutions",
+          items: [
+            { name: "Schools Directory & 360", href: "/admin/schools", icon: School, desc: "Partner school profiles, rosters & curriculum" },
+          ]
+        },
+        {
+          sectionTitle: "Learning Operations",
+          items: [
+            { name: "Programmes & Curriculum", href: "/admin/programs", icon: BookOpen, desc: "Curriculum tracks, stages & syllabi" },
+            { name: "Class Schedules", href: "/admin/schedules", icon: CalendarDays, desc: "Recurring classes & attendance history" },
+            { name: "Learning Resources", href: "/admin/resources", icon: Library, desc: "Shared downloads, links & guides" },
+            { name: "Assessments & Records", href: "/admin/examinations", icon: FileText, desc: "Assessments, history, academic reporting & lookup" },
+            { name: "Coding Lab Studio", href: "/admin/coding-lab", icon: Code2, desc: "Coding Lab workspace, builder & learner progress" },
           ]
         },
         {
           sectionTitle: "Jaystarbliss Ecosystem",
           items: [
-            { name: "Ecosystem Overview", href: "/admin/ecosystem", icon: Globe, desc: "Build Buds integration health, school sync & live community overview" },
-            { name: "Showcase Submissions", href: "/admin/ecosystem/showcase-submissions", icon: FolderOpen, desc: "Review Build Buds student projects submitted for Showcase" },
+            { name: "Overview & Health", href: "/admin/ecosystem", icon: Globe, desc: "Build Buds integration health & school sync" },
+            { name: "Showcase Review", href: "/admin/ecosystem/showcase-submissions", icon: FolderOpen, desc: "Review student projects submitted for Showcase" },
           ]
         },
-        {
-          sectionTitle: "CBT Assessment",
-          items: [
-            { name: "Assessments", href: "/admin/examinations", icon: FileText, desc: "Create, schedule, secure and manage assessments" },
-            { name: "Assessment History", href: "/admin/examination-history", icon: FileText, desc: "Review submissions, grading, results and export reports" },
-            { name: "Academic Reporting", href: "/admin/academic-reporting", icon: Award, desc: "Grading profiles, reference lookup & official term/session/programme reports" },
-            { name: "Reference Lookup", href: "/admin/reference-lookup", icon: Search, desc: "Search & verify JDI report, assessment, and resource reference numbers" },
-          ]
-        }
       ];
     }
 
     if (currentScope === 'FINANCE_ADMIN') {
       return [
         {
-          sectionTitle: "Overview & Operations",
+          sectionTitle: "Dashboard & Reports",
           items: [
-            { name: "Dashboard", href: "/admin", icon: LayoutDashboard, desc: "Financial & enrollment summary" },
+            { name: "Overview", href: "/admin", icon: LayoutDashboard, desc: "Financial & enrollment summary" },
           ]
         },
         {
-          sectionTitle: "Portals & Academic Hub",
+          sectionTitle: "Admissions & Partnerships",
           items: [
-            { name: "Billings / Fees", href: "/admin/billing", icon: CreditCard, desc: "Tuition transactions, treasury & ledger" },
-            { name: "Approvals & Requests", href: "/admin/approvals", icon: UserCheck, desc: "Enrollment & fee approvals" },
+            { name: "Applications & Approvals", href: "/admin/approvals", icon: UserCheck, desc: "Enrollment & fee approvals" },
             { name: "Agreements Centre", href: "/admin/agreements", icon: FileText, desc: "Proposals, communiqués & institutional contracts" },
           ]
         },
         {
-          sectionTitle: "System & Management",
+          sectionTitle: "Communications & Support",
           items: [
-            { name: "Notifications", href: "/admin/notifications", icon: Bell, desc: "Push broadcasts & alerts" },
+            { name: "Notifications & Email", href: "/admin/notifications", icon: Bell, desc: "Broadcasts & email delivery" },
           ]
-        }
+        },
+        {
+          sectionTitle: "Billing",
+          items: [
+            { name: "Billing & Treasury", href: "/admin/billing", icon: CreditCard, desc: "Tuition accounts, ledger & reconciliation" },
+          ]
+        },
       ];
     }
 
     // CMS_ADMIN / CONTENT_ADMIN
     return [
       {
-        sectionTitle: "Overview & Operations",
+        sectionTitle: "Dashboard & Reports",
         items: [
-          { name: "Dashboard", href: "/admin", icon: LayoutDashboard, desc: "Content & inquiry summary" },
+          { name: "Overview", href: "/admin", icon: LayoutDashboard, desc: "Content & inquiry summary" },
+        ]
+      },
+      {
+        sectionTitle: "Admissions & Partnerships",
+        items: [
           { name: "Inquiries & Leads", href: "/admin/inquiries", icon: MessageSquare, desc: "Public inquiries & contact requests" },
         ]
       },
       {
-        sectionTitle: "Website & Pages CMS",
+        sectionTitle: "Learning Operations",
         items: [
-          { name: "Pages & Section CMS", href: "/admin/pages", icon: Layers, desc: "Live content & visual sections editor" },
-          { name: "Promotions & Ads", href: "/admin/promotions", icon: Megaphone, desc: "Homepage banners & popup campaigns" },
-          { name: "Programs & Courses", href: "/admin/programs", icon: BookOpen, desc: "Curriculum tracks, stages & syllabi" },
-          { name: "Services Catalog", href: "/admin/services", icon: Briefcase, desc: "Custom software & institutional solutions" },
+          { name: "Programmes & Curriculum", href: "/admin/programs", icon: BookOpen, desc: "Curriculum tracks, stages & syllabi" },
+        ]
+      },
+      {
+        sectionTitle: "Website & Content",
+        items: [
+          { name: "Pages & Sections", href: "/admin/pages", icon: Layers, desc: "Live website pages & visual sections editor" },
+          { name: "Promotions", href: "/admin/promotions", icon: Megaphone, desc: "Homepage banners & popup campaigns" },
+          { name: "Services Catalogue", href: "/admin/services", icon: Briefcase, desc: "Custom software & institutional solutions" },
           { name: "Portfolio Showcase", href: "/admin/portfolio", icon: FolderOpen, desc: "Client deliverables & case studies" },
-          { name: "Kids Zone Builds", href: "/admin/kids-projects", icon: Gamepad2, desc: "Scholars gaming & app showcase" },
-          { name: "News Corner & Blog", href: "/admin/blog", icon: FileText, desc: "Articles, announcements & press" },
+          { name: "Kids Zone", href: "/admin/kids-projects", icon: Gamepad2, desc: "Student games & creative showcase" },
+          { name: "News & Blog", href: "/admin/blog", icon: FileText, desc: "Articles, announcements & editorial updates" },
         ]
       },
       {
         sectionTitle: "Jaystarbliss Ecosystem",
         items: [
-          { name: "Ecosystem Overview", href: "/admin/ecosystem", icon: Globe, desc: "Build Buds integration health & live community overview" },
-          { name: "Showcase Submissions", href: "/admin/ecosystem/showcase-submissions", icon: FolderOpen, desc: "Review, approve & publish Build Buds student projects to Showcase" },
+          { name: "Overview & Health", href: "/admin/ecosystem", icon: Globe, desc: "Build Buds integration health & community" },
+          { name: "Showcase Review", href: "/admin/ecosystem/showcase-submissions", icon: FolderOpen, desc: "Review & publish student projects" },
         ]
       },
       {
-        sectionTitle: "System & Management",
+        sectionTitle: "Communications & Support",
         items: [
-          { name: "Notifications", href: "/admin/notifications", icon: Bell, desc: "Push broadcasts & alerts" },
+          { name: "Notifications & Email", href: "/admin/notifications", icon: Bell, desc: "Broadcasts & email delivery" },
         ]
-      }
+      },
     ];
   }, [currentScope]);
 
@@ -577,16 +619,54 @@ const AdminLayout: React.FC = () => {
     return navigationGroups.flatMap(g => g.items);
   }, [navigationGroups]);
 
+  const isNavItemActive = (href: string): boolean => {
+    const clean = location.pathname.replace(/\/+$/, '') || '/admin';
+    if (href === '/admin') return clean === '/admin';
+    if (href === '/admin/examinations') {
+      return (
+        clean === '/admin/examinations' ||
+        clean === '/admin/assessments' ||
+        clean === '/admin/examination-history' ||
+        clean === '/admin/academic-reporting' ||
+        clean === '/admin/reference-lookup'
+      );
+    }
+    if (href === '/admin/ecosystem') return clean === '/admin/ecosystem';
+    return clean === href || clean.startsWith(`${href}/`);
+  };
+
+  // Auto-ensure the currently active navigation group is visible without expanding everything
+  useEffect(() => {
+    const activeGroup = navigationGroups.find((g) =>
+      g.items.some((item) => isNavItemActive(item.href))
+    );
+    if (!activeGroup) return;
+    setExpandedSections((prev) => {
+      if (prev[activeGroup.sectionTitle] === true) return prev;
+      const next = { ...prev, [activeGroup.sectionTitle]: true };
+      try {
+        localStorage.setItem('admin_expanded_nav_sections_v2', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, [location.pathname, navigationGroups]);
+
   const toggleSection = (title: string) => {
     setExpandedSections(prev => {
       const next = { ...prev, [title]: !prev[title] };
-      localStorage.setItem('admin_expanded_nav_sections', JSON.stringify(next));
+      try {
+        localStorage.setItem('admin_expanded_nav_sections_v2', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
       return next;
     });
   };
 
   const areAllSectionsExpanded = useMemo(() => {
-    return navigationGroups.every(g => expandedSections[g.sectionTitle] !== false);
+    return navigationGroups.every(g => expandedSections[g.sectionTitle] === true);
   }, [navigationGroups, expandedSections]);
 
   const toggleAllSections = () => {
@@ -596,7 +676,11 @@ const AdminLayout: React.FC = () => {
       updated[g.sectionTitle] = nextState;
     });
     setExpandedSections(updated);
-    localStorage.setItem('admin_expanded_nav_sections', JSON.stringify(updated));
+    try {
+      localStorage.setItem('admin_expanded_nav_sections_v2', JSON.stringify(updated));
+    } catch {
+      // ignore
+    }
   };
 
   const currentPageTitle = resolveAdminPageTitle(location.pathname, flatNavList);
@@ -684,7 +768,7 @@ const AdminLayout: React.FC = () => {
                       </p>
                       <div className="space-y-0.5">
                         {group.items.map(item => {
-                          const isActive = location.pathname === item.href || (location.pathname.startsWith(item.href) && item.href !== '/admin');
+                          const isActive = isNavItemActive(item.href);
                           const Icon = item.icon;
                           const count = badgeCountByHref[item.href] || 0;
                           return (
@@ -694,7 +778,7 @@ const AdminLayout: React.FC = () => {
                               onClick={() => setSidebarOpen(false)}
                               className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-bold transition-all ${
                                 isActive
-                                  ? 'bg-[#1E293B] text-white dark:bg-white/10 border border-slate-700/60'
+                                  ? 'bg-[#14284B] text-white dark:bg-white/10 border border-[#14284B]/60 dark:border-zinc-700/60'
                                   : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5'
                               }`}
                             >
@@ -707,13 +791,7 @@ const AdminLayout: React.FC = () => {
                                 <span className="truncate">{item.name}</span>
                               </span>
                               {count > 0 && (
-                                <span
-                                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-black tabular-nums leading-none shrink-0 ${
-                                    isActive
-                                      ? 'bg-[#B91C1C] text-white'
-                                      : 'bg-[#B91C1C] text-white'
-                                  }`}
-                                >
+                                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-black tabular-nums leading-none shrink-0 bg-[#B91C1C] text-white">
                                   {count > 99 ? '99+' : count}
                                 </span>
                               )}
@@ -834,10 +912,12 @@ const AdminLayout: React.FC = () => {
           )}
 
           {navigationGroups.map((group, gIdx) => {
-            const isExpanded = expandedSections[group.sectionTitle] !== false;
-            const hasActiveItem = group.items.some(
-              item => location.pathname === item.href || (location.pathname.startsWith(item.href) && item.href !== '/admin')
-            );
+            const hasActiveItem = group.items.some((item) => isNavItemActive(item.href));
+            const isExpanded =
+              group.items.length === 1
+                ? true
+                : expandedSections[group.sectionTitle] === true ||
+                  (expandedSections[group.sectionTitle] === undefined && hasActiveItem);
 
             return (
               <div key={gIdx} className="space-y-1">
@@ -852,17 +932,19 @@ const AdminLayout: React.FC = () => {
                       <span className={`w-1.5 h-1.5 shrink-0 transition-colors ${hasActiveItem ? 'bg-[#B91C1C]' : 'bg-slate-300 dark:bg-zinc-600 group-hover:bg-slate-400'}`} />
                       <span className="truncate">{group.sectionTitle}</span>
                     </span>
-                    <div className="flex items-center gap-1.5 shrink-0 ml-1.5">
-                      <span className="text-[10px] text-slate-400 dark:text-zinc-500 font-mono font-semibold tabular-nums">
-                        {group.items.length}
-                      </span>
-                      <ChevronDown 
-                        size={13} 
-                        className={`text-slate-400 dark:text-zinc-400 group-hover:text-slate-900 dark:group-hover:text-white transition-transform duration-200 shrink-0 ${
-                          isExpanded ? 'rotate-0' : '-rotate-90'
-                        }`} 
-                      />
-                    </div>
+                    {group.items.length > 1 && (
+                      <div className="flex items-center gap-1.5 shrink-0 ml-1.5">
+                        <span className="text-[10px] text-slate-400 dark:text-zinc-500 font-mono font-semibold tabular-nums">
+                          {group.items.length}
+                        </span>
+                        <ChevronDown 
+                          size={13} 
+                          className={`text-slate-400 dark:text-zinc-400 group-hover:text-slate-900 dark:group-hover:text-white transition-transform duration-200 shrink-0 ${
+                            isExpanded ? 'rotate-0' : '-rotate-90'
+                          }`} 
+                        />
+                      </div>
+                    )}
                   </button>
                 ) : (
                   <div className="h-px bg-slate-200 dark:bg-zinc-800 mx-2 my-2" />
@@ -871,7 +953,7 @@ const AdminLayout: React.FC = () => {
                 {/* Nav Items List */}
                 <nav className={`space-y-0.5 ${isSidebarExpanded && !isExpanded ? 'hidden' : 'block'}`}>
                   {group.items.map((item) => {
-                    const isActive = location.pathname === item.href || (location.pathname.startsWith(item.href) && item.href !== '/admin');
+                    const isActive = isNavItemActive(item.href);
                     const Icon = item.icon;
                     const count = badgeCountByHref[item.href] || 0;
                     return (
@@ -887,7 +969,7 @@ const AdminLayout: React.FC = () => {
                           data-tour-id={getAdminNavTourId(item.href)}
                           className={`relative group flex items-center w-full h-10 px-2.5 rounded-xl transition-colors ${
                             isActive 
-                              ? 'bg-[#1E293B] text-white dark:bg-zinc-800 dark:text-white font-semibold shadow-sm' 
+                              ? 'bg-[#14284B] text-white dark:bg-zinc-800 dark:text-white font-semibold shadow-sm' 
                               : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800/70 hover:text-slate-900 dark:hover:text-white font-medium'
                           }`}
                         >
@@ -1023,17 +1105,11 @@ const AdminLayout: React.FC = () => {
               </Tooltip>
             )}
 
-            {/* Theme Toggle */}
-            <Tooltip content={theme === 'dark' ? 'Light Theme' : 'Dark Theme'} placement="bottom">
-              <button 
-                type="button"
-                onClick={toggleTheme}
-                className="p-2 text-gray-500 hover:text-gray-700 dark:text-gray-300 dark:hover:text-white rounded-xl hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
-                aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-              >
-                {theme === 'dark' ? <Sun size={17} className="text-slate-200" /> : <Moon size={17} />}
-              </button>
-            </Tooltip>
+            {/* Theme Appearance Menu (Automatic / Light / Dark) */}
+            <ThemeModeMenu
+              buttonClassName="p-2 text-gray-500 hover:text-gray-700 dark:text-gray-300 dark:hover:text-white rounded-xl hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+              iconSize={17}
+            />
 
             {/* Notification Bell */}
             <div data-tour-id="admin-header-notifications" className="flex items-center">
@@ -1094,6 +1170,15 @@ const AdminLayout: React.FC = () => {
                     >
                       <Activity size={14} /> Activity & Audit Logs
                     </Link>
+                    {workspaces.length > 1 && !getActiveImpersonation()?.isMasquerading && (
+                      <Link
+                        to="/portal?switch=1"
+                        onClick={() => setShowAdminProfileMenu(false)}
+                        className="flex items-center gap-2.5 px-4 py-2 text-slate-800 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800"
+                      >
+                        <ArrowLeftRight size={14} /> Switch workspace
+                      </Link>
+                    )}
                     <button
                       type="button"
                       onClick={() => {

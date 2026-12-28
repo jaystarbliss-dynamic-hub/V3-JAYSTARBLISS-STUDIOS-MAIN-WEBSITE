@@ -7,6 +7,7 @@ import {
   Layers, MousePointer
 } from 'lucide-react';
 import SEO from '../../components/ui/SEO';
+import { SystemSecurityWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 
 interface ActivityLogItem {
   id: string;
@@ -83,7 +84,7 @@ const AdminActivityLogs: React.FC = () => {
     if (type.includes('login') || type.includes('auth')) return <LogIn size={15} className="text-emerald-500" />;
     if (type.includes('approval') || type.includes('approved')) return <UserCheck size={15} className="text-sky-500" />;
     if (type.includes('resource') || type.includes('submit')) return <Send size={15} className="text-brand-red" />;
-    if (type.includes('payment')) return <CreditCard size={15} className="text-indigo-500" />;
+    if (type.includes('payment')) return <CreditCard size={15} className="text-[#14284B] dark:text-slate-300" />;
     if (type.includes('school')) return <School size={15} className="text-amber-500" />;
     if (type.includes('error') || type.includes('alert')) return <ShieldAlert size={15} className="text-red-500" />;
     return <Activity size={15} className="text-slate-400" />;
@@ -135,6 +136,7 @@ const AdminActivityLogs: React.FC = () => {
   return (
     <div className="space-y-5 max-w-7xl mx-auto pb-12">
       <SEO title="System & Activity Audit Logs | Admin" description="Real-time portal audit and telemetry." noindex={true} />
+      <SystemSecurityWorkspaceNav />
 
       {/* Search Bar + Filter Icon Dropdown Row */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">

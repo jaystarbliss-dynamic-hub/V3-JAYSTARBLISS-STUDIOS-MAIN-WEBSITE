@@ -1012,13 +1012,15 @@ export function createAdminNotificationsDispatchHandler(deps: AdminDispatchDeps 
               return false;
             }
           }
-          if (categoryFilter !== "ALL") {
+          if (categoryFilter !== "all" && categoryFilter !== "") {
             if (categoryFilter === "billing") {
               if (!["billing", "payment_confirmation", "payment_failed"].includes(cat)) return false;
             } else if (categoryFilter === "admission") {
               if (!["admission", "enrollment_status", "school_admin"].includes(cat)) return false;
             } else if (categoryFilter === "general") {
               if (!["general_broadcast", "admin_notice", "support_inquiry", "test"].includes(cat)) return false;
+            } else if (categoryFilter === "security") {
+              if (!["security", "account_security"].includes(cat)) return false;
             } else if (cat !== categoryFilter) {
               return false;
             }

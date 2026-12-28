@@ -23,6 +23,7 @@ import {
   resolveCanonicalAdminScope,
   SUPER_ADMIN_EMAILS,
 } from '../../utils/adminRbac';
+import { DashboardReportsWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 import { getActiveImpersonation } from '../../utils/impersonation';
 import {
   PORTAL_CACHE_TTL,
@@ -710,6 +711,7 @@ const AdminDashboard: React.FC = () => {
 
   return (
     <div className="dashboard-interface space-y-6">
+      {capabilities.scope === 'SUPER_ADMIN' && <DashboardReportsWorkspaceNav />}
       {/* Compact Control Actions */}
       <div className="flex items-center justify-between gap-2.5 flex-wrap">
         <div>

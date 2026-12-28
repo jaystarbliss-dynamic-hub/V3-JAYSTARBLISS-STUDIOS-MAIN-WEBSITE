@@ -760,7 +760,7 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
                                             )}
                                             {prog.isExempt && !isComplimentary && (
                                               <span
-                                                className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase bg-purple-100 dark:bg-purple-950/60 text-purple-800 dark:text-purple-200 border border-purple-200 dark:border-purple-800"
+                                                className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase bg-[#14284B]/10 dark:bg-slate-800 text-[#14284B] dark:text-slate-200 border border-[#14284B]/20 dark:border-slate-700"
                                                 title={prog.exemptionReason || 'Subscription is marked exempt'}
                                               >
                                                 Exempt

@@ -3,34 +3,84 @@ import React, { createContext, useState, useEffect, useCallback, useMemo } from 
 
 export type Theme = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
+export type ThemeResolutionSource = 'manual' | 'seasonal' | 'device' | 'preview';
 
 export const THEME_STORAGE_KEY = 'jaystarbliss_theme';
 export const THEME_SOURCE_STORAGE_KEY = 'jaystarbliss_theme_source';
+export const SEASONAL_DEFAULT_THEME_KEY = 'jaystarbliss_seasonal_default_theme';
+
+export function resolveEffectiveThemeMode(params: {
+  themePreference: Theme;
+  systemIsDark: boolean;
+  seasonalDefaultTheme: ResolvedTheme | null;
+  previewThemeOverride?: ResolvedTheme | null;
+}): { resolvedTheme: ResolvedTheme; activeThemeSource: ThemeResolutionSource } {
+  if (params.previewThemeOverride === 'light' || params.previewThemeOverride === 'dark') {
+    return {
+      resolvedTheme: params.previewThemeOverride,
+      activeThemeSource: 'preview',
+    };
+  }
+
+  if (params.themePreference === 'light' || params.themePreference === 'dark') {
+    return {
+      resolvedTheme: params.themePreference,
+      activeThemeSource: 'manual',
+    };
+  }
+
+  if (params.seasonalDefaultTheme === 'light' || params.seasonalDefaultTheme === 'dark') {
+    return {
+      resolvedTheme: params.seasonalDefaultTheme,
+      activeThemeSource: 'seasonal',
+    };
+  }
+
+  return {
+    resolvedTheme: params.systemIsDark ? 'dark' : 'light',
+    activeThemeSource: 'device',
+  };
+}
 
 export interface ThemeContextType {
-  /** Active effective theme ('light' | 'dark') so all icons and toggles stay accurate even in system mode */
+  /** Active effective theme ('light' | 'dark') so all icons and toggles stay accurate even in Automatic mode */
   theme: Theme;
-  /** Stored preference ('system' until the user explicitly selects a theme) */
+  /** Stored user preference ('system' = Automatic, 'light' = Light Mode, 'dark' = Dark Mode) */
   themePreference: Theme;
   resolvedTheme: ResolvedTheme;
+  /** Explains what currently drives the resolved theme ('manual' | 'seasonal' | 'device' | 'preview') */
+  activeThemeSource: ThemeResolutionSource;
+  /** Active seasonal atmosphere's recommended theme when enabled, or null when inactive */
+  seasonalDefaultTheme: ResolvedTheme | null;
+  /** Human-readable name of the seasonal atmosphere providing seasonalDefaultTheme (e.g. "Christmas", "Winter") */
+  seasonalThemeLabel: string | null;
   isDark: boolean;
   isHighContrast: boolean;
   setTheme: (theme: Theme) => void;
   toggleTheme: () => void;
   toggleHighContrast: () => void;
   setHighContrast: (value: boolean) => void;
+  /** Internal bridge called by AtmosphereProvider when active seasonal config changes */
+  setSeasonalDefaultTheme: (theme: ResolvedTheme | null, label?: string | null) => void;
+  /** Internal bridge called by AtmosphereProvider during Admin Live Preview (never mutates user preference) */
+  setPreviewThemeOverride: (theme: ResolvedTheme | null) => void;
 }
 
 export const ThemeContext = createContext<ThemeContextType>({
   theme: 'light',
   themePreference: 'system',
   resolvedTheme: 'light',
+  activeThemeSource: 'device',
+  seasonalDefaultTheme: null,
+  seasonalThemeLabel: null,
   isDark: false,
   isHighContrast: false,
   setTheme: () => {},
   toggleTheme: () => {},
   toggleHighContrast: () => {},
   setHighContrast: () => {},
+  setSeasonalDefaultTheme: () => {},
+  setPreviewThemeOverride: () => {},
 });
 
 export const useTheme = () => React.useContext(ThemeContext);
@@ -50,6 +100,18 @@ function readInitialThemePreference(): Theme {
   return 'system';
 }
 
+function readCachedSeasonalDefaultTheme(): ResolvedTheme | null {
+  try {
+    const cached = localStorage.getItem(SEASONAL_DEFAULT_THEME_KEY);
+    if (cached === 'light' || cached === 'dark') {
+      return cached;
+    }
+  } catch {
+    // ignore storage access errors
+  }
+  return null;
+}
+
 function persistUserThemePreference(nextTheme: Theme): void {
   try {
     localStorage.setItem(THEME_SOURCE_STORAGE_KEY, 'user');
@@ -62,6 +124,11 @@ function persistUserThemePreference(nextTheme: Theme): void {
 
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [themePreference, setThemePreference] = useState<Theme>(readInitialThemePreference);
+  const [seasonalDefaultTheme, setSeasonalDefaultThemeState] = useState<ResolvedTheme | null>(
+    readCachedSeasonalDefaultTheme
+  );
+  const [seasonalThemeLabel, setSeasonalThemeLabel] = useState<string | null>(null);
+  const [previewThemeOverride, setPreviewThemeOverrideState] = useState<ResolvedTheme | null>(null);
 
   const [isHighContrast, setIsHighContrastState] = useState<boolean>(() => {
     try {
@@ -101,12 +168,16 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, []);
 
-  const resolvedTheme: ResolvedTheme = useMemo(() => {
-    if (themePreference === 'system') {
-      return systemIsDark ? 'dark' : 'light';
-    }
-    return themePreference;
-  }, [themePreference, systemIsDark]);
+  const { resolvedTheme, activeThemeSource } = useMemo(
+    () =>
+      resolveEffectiveThemeMode({
+        themePreference,
+        systemIsDark,
+        seasonalDefaultTheme,
+        previewThemeOverride,
+      }),
+    [themePreference, systemIsDark, seasonalDefaultTheme, previewThemeOverride]
+  );
 
   const isDark = resolvedTheme === 'dark';
 
@@ -120,6 +191,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       root.classList.remove('dark');
       root.style.colorScheme = 'light';
     }
+    root.setAttribute('data-theme-source', activeThemeSource);
 
     // Update meta theme-color tag if present
     let metaThemeColor = document.querySelector('meta[name="theme-color"]');
@@ -129,7 +201,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       document.head.appendChild(metaThemeColor);
     }
     metaThemeColor.setAttribute('content', isDark ? '#0f172a' : '#ffffff');
-  }, [isDark]);
+  }, [isDark, activeThemeSource]);
 
   // Apply high-contrast mode class and attribute
   useEffect(() => {
@@ -168,17 +240,60 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setIsHighContrastState(value);
   }, []);
 
-  const contextValue = useMemo(() => ({
-    theme: resolvedTheme,
-    themePreference,
-    resolvedTheme,
-    isDark,
-    isHighContrast,
-    setTheme,
-    toggleTheme,
-    toggleHighContrast,
-    setHighContrast
-  }), [resolvedTheme, themePreference, isDark, isHighContrast, setTheme, toggleTheme, toggleHighContrast, setHighContrast]);
+  const setSeasonalDefaultTheme = useCallback(
+    (nextTheme: ResolvedTheme | null, label?: string | null) => {
+      setSeasonalDefaultThemeState(nextTheme);
+      setSeasonalThemeLabel(label ?? null);
+      try {
+        if (nextTheme === 'light' || nextTheme === 'dark') {
+          localStorage.setItem(SEASONAL_DEFAULT_THEME_KEY, nextTheme);
+        } else {
+          localStorage.removeItem(SEASONAL_DEFAULT_THEME_KEY);
+        }
+      } catch {
+        // ignore storage write errors
+      }
+    },
+    []
+  );
+
+  const setPreviewThemeOverride = useCallback((nextTheme: ResolvedTheme | null) => {
+    setPreviewThemeOverrideState(nextTheme);
+  }, []);
+
+  const contextValue = useMemo(
+    () => ({
+      theme: resolvedTheme,
+      themePreference,
+      resolvedTheme,
+      activeThemeSource,
+      seasonalDefaultTheme,
+      seasonalThemeLabel,
+      isDark,
+      isHighContrast,
+      setTheme,
+      toggleTheme,
+      toggleHighContrast,
+      setHighContrast,
+      setSeasonalDefaultTheme,
+      setPreviewThemeOverride,
+    }),
+    [
+      resolvedTheme,
+      themePreference,
+      activeThemeSource,
+      seasonalDefaultTheme,
+      seasonalThemeLabel,
+      isDark,
+      isHighContrast,
+      setTheme,
+      toggleTheme,
+      toggleHighContrast,
+      setHighContrast,
+      setSeasonalDefaultTheme,
+      setPreviewThemeOverride,
+    ]
+  );
 
   return (
     <ThemeContext.Provider value={contextValue}>
@@ -186,5 +301,6 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     </ThemeContext.Provider>
   );
 };
+
 
 

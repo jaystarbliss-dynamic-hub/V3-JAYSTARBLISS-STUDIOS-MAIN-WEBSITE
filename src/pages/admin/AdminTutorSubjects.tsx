@@ -7,6 +7,7 @@ import SEO from '../../components/ui/SEO';
 import { SUBJECT_TAXONOMY } from '../../data/subjectCatalog';
 import { useToast } from '../../contexts/ToastContext';
 import { resolveRealName } from '../../utils/userNames';
+import { AdminWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 
 type AppRow = { id: string; tutorId: string; tutorEmail?: string; subjectId: string; subjectName: string; categoryId?: string; categoryName?: string; status: string; createdAt?: any };
 type TutorProfile = { name: string; email: string; rank: string };
@@ -26,13 +27,17 @@ const AdminTutorSubjects: React.FC = () => {
   const [rejectionReason, setRejectionReason] = useState('');
   const [reviewing, setReviewing] = useState(false);
 
+  const [legacyPendingCount, setLegacyPendingCount] = useState(0);
+
   const load = async () => {
     setLoading(true);
     try {
-      const [pendingSnap, approvedSnap] = await Promise.all([
+      const [pendingSnap, approvedSnap, legacySnap] = await Promise.all([
         getDocs(query(collection(db, 'tutorSubjectApplications'), where('status', '==', 'pending'), limit(300))),
         getDocs(query(collection(db, 'tutorSubjects'), limit(400))),
+        getDocs(query(collection(db, 'tutor_subject_applications'), where('status', '==', 'pending'), limit(50))).catch(() => ({ docs: [] })),
       ]);
+      setLegacyPendingCount(legacySnap.docs.length);
       const pendingRows = pendingSnap.docs.map(d => ({ id: d.id, ...d.data() } as AppRow));
       const approvedRows = approvedSnap.docs.map(d => ({ id: d.id, ...d.data() } as AppRow));
       const uniqueTutorIds = Array.from(
@@ -117,10 +122,35 @@ const AdminTutorSubjects: React.FC = () => {
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
-      <SEO title="Tutor Subject Approvals | Jaystarbliss Studios" description="Review tutor subject applications and view approved tutors by subject." noindex />
+      <SEO title="Applications & Subjects | Faculty & Tutors | Jaystarbliss Studios" description="Review tutor subject applications and view approved tutors by subject." noindex />
+
+      <AdminWorkspaceNav
+        ariaLabel="Faculty and tutors workspaces"
+        items={[
+          { id: 'directory', label: 'Directory & Faculty 360', href: '/admin/staff' },
+          {
+            id: 'subjects',
+            label: 'Applications & Subjects',
+            href: '/admin/tutor-subjects',
+            badge: applications.length > 0 ? applications.length : undefined,
+          },
+          { id: 'resources', label: 'Resources & Guides', href: '/admin/staff?tab=resources' },
+          { id: 'schoolAccess', label: 'School Access', href: '/admin/staff?tab=schoolAccess' },
+        ]}
+      />
+
+      {legacyPendingCount > 0 && (
+        <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+          <strong>Audit Notice:</strong> {legacyPendingCount} legacy pending record{legacyPendingCount === 1 ? '' : 's'} detected in <code className="font-mono">tutor_subject_applications</code> (canonical review collection is <code className="font-mono">tutorSubjectApplications</code>). Legacy records are preserved untouched and also visible in Applications &amp; Approvals.
+        </div>
+      )}
+
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <p className="text-xs sm:text-sm text-slate-500">Review subject requests by tutor, approve them together, or reject them with clear feedback.</p>
-        <div className="flex gap-2 shrink-0"><button type="button" onClick={() => setTab('pending')} className={`px-4 py-2 rounded-xl text-xs font-black ${tab === 'pending' ? 'bg-brand-red text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>Pending ({applications.length})</button><button type="button" onClick={() => setTab('approved')} className={`px-4 py-2 rounded-xl text-xs font-black ${tab === 'approved' ? 'bg-brand-red text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>Approved Tutors</button></div>
+        <p className="text-xs sm:text-sm text-slate-500 dark:text-zinc-400">Review subject requests by tutor, approve them together, or reject them with clear feedback.</p>
+        <div className="flex gap-2 shrink-0">
+          <button type="button" onClick={() => setTab('pending')} className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${tab === 'pending' ? 'bg-[#14284B] text-white dark:bg-white dark:text-[#14284B]' : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'}`}>Pending ({applications.length})</button>
+          <button type="button" onClick={() => setTab('approved')} className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${tab === 'approved' ? 'bg-[#14284B] text-white dark:bg-white dark:text-[#14284B]' : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'}`}>Approved Tutors</button>
+        </div>
       </div>
 
       {loading ? <div className="py-12 text-center text-xs text-slate-500">Loading tutor subject records...</div> : tab === 'pending' ? (
@@ -140,7 +170,7 @@ const AdminTutorSubjects: React.FC = () => {
       ) : (
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row gap-3"><div className="relative flex-1"><Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" /><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search tutor name, ID or subject..." className="w-full pl-9 pr-3 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm outline-none" /></div><select value={subject} onChange={e => setSubject(e.target.value)} className="px-3 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"><option value="">All approved subjects</option>{SUBJECT_TAXONOMY.flatMap(c => c.subjects).map(s => <option key={s} value={s}>{s}</option>)}</select></div>
-          <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">{matches.map(row => { const profile = tutorProfiles[row.tutorId] || { name: row.tutorEmail || 'Tutor', email: row.tutorEmail || '', rank: 'Tutor' }; return <div key={row.id} className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"><div className="flex items-start justify-between gap-3"><div><h2 className="text-sm font-black text-slate-900 dark:text-white">{row.subjectName}</h2><p className="text-xs text-slate-500 mt-1">{row.categoryName || 'Teaching subject'}</p></div><ShieldCheck size={18} className="text-emerald-500" /></div><p className="mt-4 text-sm font-black text-slate-900 dark:text-white">{profile.name}</p><p className="text-[11px] text-slate-500 mt-1">{profile.rank}</p><Link to={'/admin/staff?subject=' + encodeURIComponent(row.subjectName) + '&tutorId=' + encodeURIComponent(row.tutorId)} className="mt-4 w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-brand-red text-white text-xs font-black"><ExternalLink size={14} /> Open Staff Management</Link></div>; })}</div>
+          <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">{matches.map(row => { const profile = tutorProfiles[row.tutorId] || { name: row.tutorEmail || 'Tutor', email: row.tutorEmail || '', rank: 'Tutor' }; return <div key={row.id} className="p-5 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900"><div className="flex items-start justify-between gap-3"><div><h2 className="text-sm font-black text-slate-900 dark:text-white">{row.subjectName}</h2><p className="text-xs text-slate-500 mt-1">{row.categoryName || 'Teaching subject'}</p></div><ShieldCheck size={18} className="text-emerald-600" /></div><p className="mt-4 text-sm font-bold text-[#14284B] dark:text-white">{profile.name}</p><p className="text-[11px] text-slate-500 mt-0.5">{profile.rank}</p><Link to={'/admin/staff?subject=' + encodeURIComponent(row.subjectName) + '&tutorId=' + encodeURIComponent(row.tutorId)} className="mt-4 w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-[#14284B] hover:bg-[#1E3A6D] dark:bg-white dark:text-[#14284B] text-white text-xs font-bold transition-colors"><ExternalLink size={13} /> Open Faculty 360</Link></div>; })}</div>
           {matches.length === 0 && <div className="p-10 text-center text-xs text-slate-500 border border-dashed rounded-2xl">No approved tutors match this subject.</div>}
         </div>
       )}

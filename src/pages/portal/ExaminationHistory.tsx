@@ -1,5 +1,9 @@
 import { Fragment, useEffect, useState, useMemo, useRef, useCallback } from "react";
 import { Link, useLocation } from "react-router-dom";
+import {
+  LearningOperationsWorkspaceNav,
+  AssessmentsSubWorkspaceNav,
+} from "../../components/admin/ui/AdminWorkspacePrimitives";
 import { auth, db, getAllClientDatabases, getDatabaseHeaders } from "../../lib/firebase";
 import {
   collection,
@@ -3493,6 +3497,12 @@ export default function ExaminationHistory({ mode }: ExaminationHistoryProps = {
   // ============================================================================
   return (
     <main className="mx-auto max-w-6xl space-y-6">
+      {location.pathname.startsWith("/admin") && (
+        <div className="space-y-2.5">
+          <LearningOperationsWorkspaceNav />
+          <AssessmentsSubWorkspaceNav />
+        </div>
+      )}
       <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">

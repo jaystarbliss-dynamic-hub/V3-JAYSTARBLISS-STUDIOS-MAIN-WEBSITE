@@ -1,0 +1,2158 @@
+# MASTER IMPLEMENTATION PROMPT
+## Complete Student Portal and Parent Portal Reorganisation
+### Jaystarbliss Dynamic Hub — Preserve Every Existing Feature, Setting, Workflow and Permission
+
+You are working on the existing Jaystarbliss Dynamic Hub application.
+
+Your task is to comprehensively reorganise and improve the **Student Portal** and **Parent Portal**.
+
+The objective is to make both portals cleaner, more intuitive, better structured and more professional without reducing their existing capabilities.
+
+This is a restructuring project, not a rebuild.
+
+Do not randomly delete features, rewrite working business logic, remove settings, replace functional workflows with placeholders or make existing capabilities inaccessible simply because the navigation structure is changing.
+
+The most important requirement is:
+
+**EVERY existing feature must remain available and functional after the reorganisation.**
+
+This instruction takes priority over every visual or structural decision in this project.
+
+---
+
+# 1. NON-NEGOTIABLE REQUIREMENT: NOTHING MUST DISAPPEAR
+
+I want you to approach this with extreme care.
+
+The Student and Parent Portals already contain many features, some of which are accessed through secondary tabs, dashboard sections, modals, contextual actions and less obvious routes.
+
+A feature does not stop being important just because it is not currently displayed in the main navigation.
+
+You must preserve all existing:
+
+- Pages.
+- Routes.
+- Navigation destinations.
+- Settings.
+- Forms.
+- Buttons.
+- Modals.
+- Drawers.
+- Tabs.
+- Filters.
+- Search functionality.
+- Data displays.
+- Reports.
+- Downloads.
+- Export functionality.
+- Enrolment workflows.
+- Student and child management operations.
+- Authentication-related functionality.
+- Profile fields.
+- Notifications.
+- Integrations.
+- Permission checks.
+- Entitlement checks.
+- Backend operations.
+- Existing data relationships.
+
+For example:
+
+If a student can currently view their learning progress, that capability must remain.
+
+If a student can access a particular resource, that resource must remain available.
+
+If a parent can enrol a child in a programme, that workflow must remain.
+
+If a parent can unlink a child, that operation must remain.
+
+If a parent can download an examination report, that option must remain.
+
+If students can change their usernames through Settings, that option must remain.
+
+If an independently registered student has a restricted onboarding experience, those restrictions must remain.
+
+If a setting is currently inside a modal or secondary tab, it must not disappear simply because you reorganise the main navigation.
+
+**Do not remove a feature because you cannot find an obvious place for it in the proposed structure. Create an appropriate section or additional destination instead.**
+
+The new system must be easier to navigate without being less capable.
+
+---
+
+# 2. PROJECT SCOPE
+
+This project covers:
+
+1. Student Portal.
+2. Parent Portal.
+3. Shared portal components directly required to support these two portals.
+
+Shared components may include:
+
+- `PortalLayout.tsx`
+- Route configuration in `App.tsx`
+- Shared portal navigation.
+- Shared page components.
+- Shared settings presentation.
+- Shared styling and responsive components.
+
+However, the following must remain outside the scope of unrelated redesign work:
+
+- Main Admin Portal.
+- Tutor Portal.
+- School Admin Portal.
+- Public-facing website pages.
+- Other unrelated platform modules.
+
+Any shared component changes must remain backward-compatible with the Tutor and School Admin portals and all other users of those components.
+
+## Billing restriction
+
+The billing implementation has been worked on separately, and some of the latest changes may not yet exist on the GitHub branch.
+
+**Do not redesign, rewrite, replace, overwrite or otherwise modify the existing billing implementation.**
+
+This restriction applies to the billing pages and their underlying business logic.
+
+Preserve the existing:
+- Billing Center.
+- Fees and payment information.
+- Payment histories.
+- Receipts.
+- Transaction details.
+- Programme fees.
+- Payment status information.
+- Existing billing navigation and access.
+- Billing-related backend operations.
+- Existing eligibility rules governing access to billing.
+
+You may reorganise where users find billing, but do not change how billing works.
+
+Do not assume the GitHub repository contains every latest billing change. Do not reset or overwrite work from another environment.
+
+---
+
+# 3. PHASE ONE: COMPLETE REPOSITORY AUDIT
+
+Before changing any code, inspect the actual repository.
+
+Do not rely only on the known filenames in this prompt. Search the entire repository for everything used by the Student and Parent Portals.
+
+Known starting points include:
+
+## Shared portal components
+
+- `src/components/portal/PortalLayout.tsx`
+- `src/pages/portal/PortalHomeWithBilling.tsx`
+- `src/pages/portal/PortalSettings.tsx`
+
+## Student Portal
+
+- `src/pages/portal/StudentDashboard.tsx`
+- `src/pages/portal/StudentExaminations.tsx`
+- `src/pages/portal/StudentAchievements.tsx`
+- `src/pages/portal/StudentLiveClassrooms.tsx`
+- `src/pages/portal/StudentExamAttempt.tsx`
+- `src/pages/portal/PortalCourses.tsx`
+- `src/pages/portal/AssignmentCenter.tsx`
+- `src/pages/portal/MilestoneCenter.tsx`
+- `src/pages/portal/PortalCalendar.tsx`
+- `src/pages/portal/ResourceLibrary.tsx`
+- `src/pages/portal/StudentEdgeClub.tsx`
+
+## Parent Portal
+
+- `src/pages/portal/ParentDashboard.tsx`
+- `src/pages/portal/ParentLearningTracksPage.tsx`
+- `src/pages/portal/ParentCodingLabPage.tsx`
+- `src/pages/portal/ParentExaminationResults.tsx`
+- `src/pages/portal/AssessmentCenter.tsx`
+- `src/pages/portal/AssignmentCenter.tsx`
+- `src/pages/portal/MilestoneCenter.tsx`
+
+## Known shared or related components
+
+- `src/components/portal/ParentLearningTracks.tsx`
+- `src/components/portal/StudentAnalyticsVisualizer.tsx`
+- `src/components/portal/TypingMastersAcademyCard.tsx`
+- `src/components/portal/SyllabusTopicsList.tsx`
+- `src/components/portal/StudentAchievements` and associated components.
+- `src/components/documents/ParentProgressReportsSection.tsx`
+- `src/components/academic-reporting/ReleasedOfficialReportsSection.tsx`
+- `src/components/portal/RestrictedStudentOnboardingDashboard.tsx`
+- `src/components/portal/ChangePasswordModal.tsx`
+- `src/components/portal/PortalHeroBanner.tsx`
+
+These are starting points. Inspect all actual imports, dependencies and supporting components before deciding what should be changed.
+
+## Known supporting infrastructure
+
+Also inspect:
+
+- `src/hooks/useIndividualStudentOnboarding.ts`
+- `src/lib/individualOnboarding.ts`
+- `src/lib/programmeEnrollments.ts`
+- `src/lib/academicSyncEngine.ts`
+- `src/lib/learningPathwayEngine.ts`
+- `src/lib/scheduleEngine.ts`
+- `src/lib/parentChildHelpers.ts`
+- `src/lib/portalDataCache.ts`
+- `src/contexts/SubscriptionEntitlementContext.tsx`
+- `src/utils/impersonation.ts`
+- `src/components/portal/RestrictedStudentRouteGuard.tsx`
+- `api/_lib/subscription-core.ts`
+- Relevant Firebase and Netlify functions.
+
+Search for all additional files involved in these workflows.
+
+---
+
+# 4. BUILD A COMPLETE FEATURE INVENTORY BEFORE IMPLEMENTING
+
+You must account for the existing functionality of both portals.
+
+For every discovered feature, identify:
+
+| Field | Information required |
+|---|---|
+| Feature | Existing capability |
+| Portal | Student or Parent |
+| Existing location | Current page, route, tab, dashboard section or modal |
+| User eligibility | Which users can access it |
+| Functionality | What the user can do |
+| Settings | Associated configuration |
+| Data | Relevant records and relationships |
+| Backend | Existing API or Firebase operation |
+| Dependencies | Other components or integrations |
+| New location | Intended destination |
+| Verification | How the feature will be tested |
+
+Create separate inventories for:
+
+1. Student Portal features.
+2. Parent Portal features.
+3. Shared settings.
+4. Shared routes.
+5. Existing permissions and eligibility rules.
+
+## Settings inventory
+
+This is especially important.
+
+Inspect every existing Student and Parent setting.
+
+Document each setting's current location, purpose, save operation and new location.
+
+Do not assume that Settings only means the four visible categories in the main settings navigation.
+
+Inspect every configuration and preference inside the existing Settings page and its related modals.
+
+Create a settings preservation matrix:
+
+| Existing setting | Current location | New location | Still editable? | Save operation verified? |
+|---|---|---|---|---|
+
+Every discovered setting must be accounted for.
+
+## Action inventory
+
+Also record existing operations such as:
+- Add.
+- Enrol.
+- Unlink.
+- Delete.
+- Refresh.
+- Download.
+- Submit.
+- View.
+- Update.
+- Save.
+- Verify.
+- Join.
+- Launch.
+- Share.
+- Connect.
+- Disconnect.
+
+Make sure every operation retains its original behaviour.
+
+Do not start removing old components or routes until their functionality has been accounted for.
+
+---
+
+# 5. STUDENT PORTAL: UNDERSTAND THE DIFFERENT STUDENT TYPES
+
+This is one of the most critical parts of the project.
+
+The Student Portal does not operate identically for every student.
+
+The existing application distinguishes between different student registration and management arrangements.
+
+You must preserve these distinctions.
+
+Relevant student circumstances include:
+
+1. School-enrolled students.
+2. Parent-managed or parent-enrolled students.
+3. Independently managed students.
+4. Independently registered students who are still undergoing restricted onboarding.
+5. Students with programme-specific access restrictions.
+6. Students whose programme or subscription has expired or become locked.
+7. Students participating in online or physical learning arrangements.
+
+The application currently uses information including:
+
+- `registrationType`
+- `registrationSource`
+- `parentId`
+- `parentUid`
+- `managedByParent`
+- `isIndependent`
+- `schoolId`
+- `deliveryMode`
+- `featureAccess`
+- Programme enrolments.
+- Entitlement information.
+
+Inspect the actual eligibility-resolution logic rather than creating a replacement interpretation.
+
+Relevant existing utilities include:
+- `resolveStudentPortalEligibility`
+- `shouldUnlockStudentBillingTab`
+- `useIndividualStudentOnboarding`
+- `isRouteAllowedForRestrictedIndividualStudent`
+- `StudentCapabilityGuard`
+- `StudentBillingGate`
+
+**Do not simplify, bypass or weaken these systems as part of the redesign.**
+
+The Student Portal must continue to show only the features an individual student is currently authorised and eligible to access.
+
+---
+
+# 6. PROPOSED STUDENT PORTAL NAVIGATION
+
+The following is the recommended starting structure.
+
+The final arrangement may contain additional subsections where the repository audit reveals functionality that needs its own destination.
+
+Do not remove anything just to force the menu to match this exact list.
+
+## 1. Dashboard
+
+## 2. My Learning
+
+## 3. Classes & Sessions
+
+## 4. Progress & Achievements
+
+## 5. Learning Resources
+
+## 6. Agreements & Billing
+
+## 7. Support
+
+## 8. Profile & Settings
+
+The dashboard and workspace structure should provide a natural learning experience rather than an administrative interface.
+
+### 6.1 Dashboard
+
+The Student Dashboard should be the main starting point for a learner.
+
+It should help the student understand:
+
+- What they are currently learning.
+- What they have completed.
+- What they need to work on.
+- What classes are coming up.
+- What assignments or assessments require attention.
+- What learning resources are available.
+- Their progress and achievements.
+
+Review the existing `StudentDashboard.tsx` completely.
+
+The current implementation contains a number of important capabilities and data sources, including:
+
+- Student learning information.
+- Programme and learning-track information.
+- Learning module progress.
+- Competency information.
+- Assessment and grade information.
+- Assignment information.
+- Milestone information.
+- Schedule information.
+- Class and meeting links.
+- Student attendance records.
+- Prior learning recognition.
+- Learning analytics.
+- Syllabus topics.
+- Resource information.
+- Build Buds account-link status.
+- Build Buds SSO and sharing functionality.
+- Typing Masters Academy information.
+- Other existing learning widgets and dashboard elements.
+
+Preserve all discovered capabilities.
+
+Do not turn the dashboard into a generic greeting page with a few statistics.
+
+Create a clear hierarchy.
+
+Suggested priority:
+
+1. Welcome and current learning status.
+2. Next class or important scheduled activity.
+3. Pending work requiring action.
+4. Current learning progress.
+5. Programme or learning pathway information.
+6. Recent achievements.
+7. Relevant learning resources and other existing integrations.
+
+Use actual data.
+
+Do not fabricate performance statistics or create misleading progress indicators.
+
+Every existing dashboard action and interactive element must remain available, either on the dashboard or in the appropriate workspace.
+
+### 6.2 My Learning
+
+Make this the primary academic workspace for students.
+
+Bring related student learning activities together in a coherent structure.
+
+Suggested internal sections:
+
+**A. Learning & Tracks**
+
+Preserve existing functionality from:
+- `PortalCourses.tsx`
+- Existing learning-track and programme components.
+- Any related learning pathway components.
+
+Students must retain access to their relevant:
+- Programmes.
+- Courses.
+- Learning tracks.
+- Topics.
+- Modules.
+- Stages.
+- Competencies.
+- Learning information.
+- Existing navigation within courses.
+
+Do not replace the existing programme hierarchy with a flat list if that would discard meaningful programme relationships.
+
+**B. Assessments & Work**
+
+Preserve the current assessment and work-related experience.
+
+Include the existing assessment functionality and accessible work-related destinations.
+
+Preserve:
+- Available assessments.
+- Quizzes.
+- Tests.
+- Examination access.
+- Assessment instructions.
+- Submission processes.
+- Existing attempt workflows.
+- Status information.
+- Deadlines.
+- Results where released.
+- Existing assessment history.
+- Any relevant feedback.
+
+Do not merge different assessment types in a way that removes their distinct behaviour.
+
+**C. Assignments**
+
+Preserve the existing `AssignmentCenter` functionality for students.
+
+Students must still be able to:
+- View their assigned work.
+- Open assignment instructions.
+- View due dates.
+- Submit work through supported submission methods.
+- Upload or provide submission links where supported.
+- View submission status.
+- Review grades and feedback where available.
+
+Preserve all existing submission fields and validation.
+
+**D. Milestones & Learning Roadmap**
+
+Preserve `MilestoneCenter` and every existing milestone-related feature.
+
+Maintain:
+- Milestone information.
+- Progress status.
+- Completion status.
+- Due dates.
+- Relevant learning sequence.
+- Associated learning information.
+
+Do not remove milestones from the interface simply because progress is also displayed on the dashboard.
+
+**E. Additional learning functionality**
+
+If the audit discovers other academic tools that do not naturally fit the sections above, create an appropriate subsection.
+
+The goal is to consolidate access, not eliminate tools.
+
+### 6.3 Classes & Sessions
+
+Bring the student's timetable, classroom and scheduling experience together.
+
+Known existing areas include:
+
+- `PortalCalendar.tsx`
+- `StudentLiveClassrooms.tsx`
+- Existing schedule-related functionality.
+
+Suggested internal sections:
+
+**A. Class Schedules**
+- View existing class timetable.
+- Class dates and times.
+- Existing schedule status.
+- Relevant class information.
+- Any existing schedule-related actions.
+
+**B. Live Classrooms**
+- Access online class sessions.
+- View available live classrooms.
+- Open relevant meeting links.
+- Preserve existing class joining behaviour.
+- Preserve existing integrations.
+
+**C. Calendar**
+
+Where the existing calendar provides broader scheduling information, preserve it as a distinct calendar view or subsection.
+
+Do not force every schedule-related operation into one screen.
+
+#### Important delivery-mode distinction
+
+The current application makes distinctions between online and physical learning arrangements.
+
+Preserve the existing behaviour.
+
+For example:
+- Online students should not suddenly receive irrelevant physical-class scheduling options.
+- Physical students should not be given irrelevant live online classroom options merely because navigation was consolidated.
+- Other delivery arrangements must continue to respect their actual eligibility.
+
+Do not remove route access checks or delivery-mode conditions.
+
+### 6.4 Progress & Achievements
+
+Bring student progress-related information into a coherent workspace.
+
+Preserve all existing functionality associated with:
+
+- Student achievements.
+- Badges.
+- Certificates.
+- Learning progress.
+- Programme progress.
+- Attendance.
+- Prior learning recognition.
+- Performance analytics.
+- Examination performance.
+- Competency tracking.
+- Relevant historical progress.
+
+Known components and services include:
+
+- `StudentAchievements`
+- `StudentAnalyticsVisualizer`
+- `learningPathwayEngine`
+- `SyllabusTopicsList`
+
+Do not assume that all these features are the same thing.
+
+Keep their different information and operations accessible.
+
+If a student can view an existing achievement, report, progress record or certificate, the reorganisation must not remove the ability to access it.
+
+### 6.5 Learning Resources
+
+Provide a clear destination for existing student learning resources.
+
+Preserve the existing `ResourceLibrary` functionality.
+
+Maintain existing access to:
+- Lesson resources.
+- Learning notes.
+- Documents.
+- Images.
+- Videos.
+- External links.
+- Class-specific resources.
+- Subject-specific resources.
+- Other available learning materials.
+
+Preserve existing access restrictions and resource eligibility.
+
+Do not display resources to students who are not authorised to access them.
+
+#### Ed Club
+
+Preserve the existing Ed Club experience through `StudentEdgeClub.tsx`.
+
+Keep its current programme and entitlement requirements.
+
+Do not show it as universally available when the existing system restricts access.
+
+The existing Ed Club launch banner and any related entry points must also remain functional.
+
+#### Coding Lab
+
+Preserve the existing Coding Lab experience.
+
+Maintain:
+- Existing Coding Lab route.
+- Student access restrictions.
+- Programme entitlements.
+- Coding Lab assessments.
+- Existing missions and activities.
+- Progress-related functionality.
+- Relevant return navigation.
+- Existing integration with the Coding Lab system.
+
+The existing `CODING_LAB_CONFIG.enabled` condition and other entitlement requirements must remain respected.
+
+Do not replace the actual Coding Lab experience with a generic link or placeholder.
+
+#### Build Buds
+
+Preserve the existing Build Buds integration.
+
+This includes:
+- Existing SSO connection.
+- Link status.
+- Student launch functionality.
+- Sharing functionality.
+- Existing return route.
+- Any associated profile or project-sharing behaviour.
+
+Keep `/sso/build-buds` and the associated SSO routes working.
+
+### 6.6 Agreements & Billing
+
+Keep access to existing agreements and documents.
+
+Preserve:
+- Existing agreements.
+- Proposals.
+- Contracts.
+- Communiqués.
+- Documents requiring electronic signature.
+- Existing agreement history and statuses.
+
+Preserve the existing billing entry point and eligibility rules.
+
+Do not redesign Billing Center or alter the billing engine.
+
+The Student Portal currently uses special eligibility logic before allowing access to payments.
+
+Retain:
+- The `StudentBillingGate`.
+- Existing payment eligibility.
+- Parent-managed student restrictions.
+- Individual-student eligibility.
+- Programme enrolment requirements.
+- Approved and awaiting-payment states.
+- Relevant sidebar payment badges.
+
+Do not expose billing to students who are not authorised to access it.
+
+Do not accidentally hide billing from eligible students either.
+
+### 6.7 Support
+
+Preserve the existing Student Support experience.
+
+Maintain:
+- Support ticket access.
+- Existing support conversations.
+- Live support chat where supported.
+- Ticket history.
+- Unread indicators.
+- Existing support-related notifications.
+
+Ensure the existing route remains accessible.
+
+### 6.8 Profile & Settings
+
+The current Student settings are accessed through:
+
+`/portal/student/settings`
+
+Preserve the existing settings implementation and every student-specific function.
+
+The shared `PortalSettings.tsx` component must be reviewed carefully.
+
+For students, preserve:
+
+**Profile & Account**
+- Full name.
+- Email address.
+- Phone number.
+- WhatsApp contact.
+- Student username.
+- Profile information.
+- Existing profile-photo restrictions.
+- Save functionality.
+- Existing validation.
+
+**Student Username**
+
+This is particularly important.
+
+The existing student username is used with the student access code for sign-in.
+
+Preserve:
+- Username display.
+- Username editing.
+- Existing validation.
+- Username availability checks.
+- Global username registration.
+- Existing saving behaviour.
+
+Do not change the student authentication or access-code system as part of this project.
+
+**Appearance**
+- Light Mode.
+- Dark Mode.
+- Enhanced Contrast.
+- Compact Layout.
+- Smooth Animations.
+
+**Security**
+- Change Password.
+- Authentication Email.
+- Email verification.
+- Existing account recovery-related features.
+
+**Notifications**
+- Schedules & Classes.
+- Announcements & Reports.
+- Billing & Payments.
+
+Preserve all existing preference keys and their save behaviour.
+
+**Account Management**
+
+Preserve existing account deletion restrictions and managed-student notices.
+
+A school-managed or parent-managed student must not suddenly be able to delete their account merely because the profile page has been rearranged.
+
+Do not remove fields, controls or profile functionality simply to make Settings shorter.
+
+---
+
+# 7. SPECIAL STUDENT EXPERIENCE: RESTRICTED INDIVIDUAL ONBOARDING
+
+This deserves a separate section because it is not just a navigation preference.
+
+The current platform includes restricted onboarding for independently registered students.
+
+`PortalHomeWithBilling.tsx` uses `useIndividualStudentOnboarding` to determine the student's onboarding state.
+
+Where a student is in restricted onboarding mode, the portal displays:
+
+`RestrictedStudentOnboardingDashboard.tsx`
+
+The current restricted navigation is intentionally limited to:
+
+- Dashboard.
+- Agreements & Documents.
+- Billing Center, subject to its access gate.
+- Coding Lab, where enabled and permitted.
+
+Preserve the current approved onboarding functionality and its notifications.
+
+Do not:
+- Give restricted users access to the full Student Portal prematurely.
+- Hide the onboarding status.
+- Remove relevant documents or agreements.
+- Bypass onboarding verification.
+- Remove the route guard.
+- Expand access by mistake.
+- Remove an existing onboarding notification or action.
+
+Preserve the relevant logic in:
+- `useIndividualStudentOnboarding`.
+- `individualOnboarding`.
+- `RestrictedStudentRouteGuard`.
+- `isRouteAllowedForRestrictedIndividualStudent`.
+
+The restricted onboarding dashboard must remain a working experience, not merely a locked or empty dashboard.
+
+---
+
+# 8. PARENT PORTAL: COMPLETE REORGANISATION
+
+The Parent Portal has a different responsibility.
+
+It is not simply another version of the Student Portal.
+
+Parents need to manage and monitor their linked children, understand their academic progress, follow class schedules, access learning resources, enrol children in programmes and manage relevant family administrative activities.
+
+The redesign should make these responsibilities much easier to navigate.
+
+## PROPOSED PARENT PORTAL NAVIGATION
+
+1. Dashboard.
+2. Children & Family.
+3. Learning & Programmes.
+4. Academic Progress.
+5. Classes & Schedule.
+6. Resources.
+7. Coding Lab Progress, where enabled.
+8. Family Finance & Agreements.
+9. Support.
+10. Profile & Settings.
+
+These sections may be grouped or presented as nested workspaces to keep navigation compact.
+
+Do not remove features simply to reduce the number of navigation items.
+
+### 8.1 Dashboard
+
+Review `ParentDashboard.tsx` thoroughly.
+
+This is a substantial component and must not be treated as a simple dashboard of child statistics.
+
+It currently contains or depends on several important operations:
+
+- Linked children resolution.
+- Child information.
+- Child progress.
+- Class schedules.
+- Programme enrolments.
+- Payment records.
+- Assessment and quiz information.
+- Assignment information.
+- Learning progress summaries.
+- Child-specific analytics.
+- Parent learning tracks.
+- Programme selection.
+- Child enrolment interactions.
+- Transaction detail views.
+- Child-management modals.
+- Parent progress reports.
+- Existing entitlement and lockdown states.
+- Manual refresh.
+- Cache refresh and link-change handling.
+
+Preserve all of these capabilities.
+
+The redesigned dashboard should give parents a useful overview of the family learning environment.
+
+Suggested hierarchy:
+
+1. Welcome and family overview.
+2. Linked children summary.
+3. Important upcoming classes.
+4. Pending assignments or assessments.
+5. Learning progress overview.
+6. Programme enrolment status.
+7. Recent examination or academic updates.
+8. Relevant family notifications.
+9. Financial information or pending actions where appropriate.
+
+Do not duplicate entire workspaces inside the dashboard.
+
+The dashboard should summarise important information and provide clear links to its full management destination.
+
+### 8.2 Children & Family
+
+This should become the central destination for a parent to understand and manage their linked children.
+
+However, do not invent a completely separate child-management backend.
+
+Reuse the actual operations already in `ParentDashboard.tsx` and associated components.
+
+Preserve all existing child relationship functionality.
+
+Suggested sections:
+
+**A. Linked Children**
+
+Display the currently linked children in a clear, organised directory or list.
+
+Preserve existing information where available, such as:
+- Name.
+- Class or grade.
+- Programme.
+- Learning track.
+- School or private learning arrangement.
+- Tutor information.
+- Schedule.
+- Relevant enrolment information.
+- Other existing child profile information.
+
+Ensure that multiple children can be viewed and distinguished properly.
+
+Preserve existing selected-child and expanded-child behaviour.
+
+**B. Add or Enrol a Child**
+
+The existing Parent Dashboard includes an enrolment workflow with fields and state for:
+- Student name.
+- Age or grade.
+- Programme selection.
+- Delivery type.
+- Preferred subjects.
+- Submission state.
+- Success and error handling.
+
+Preserve the complete existing enrolment workflow.
+
+Inspect the entire implementation before relocating it.
+
+Do not replace it with a simple Add Child button that does not perform the original operation.
+
+Maintain the programme hierarchy and existing validation.
+
+Preserve pending enrolment requests and their actual statuses.
+
+Do not incorrectly treat a pending enrolment request as an already linked child.
+
+**C. Child Management**
+
+Preserve all existing child management operations.
+
+In particular, the current Parent Dashboard supports:
+
+- Unlinking a child.
+- Permanently deleting a child, subject to the existing confirmation process.
+
+The existing delete workflow requires the parent to type `DELETE` as confirmation.
+
+It uses the existing `parent-child-management` backend operation through `billingPost`.
+
+Preserve:
+- The correct operation type.
+- Confirmation requirements.
+- Existing validation.
+- Loading state.
+- Error handling.
+- Success messages.
+- Cache invalidation.
+- Academic sync refresh.
+- Existing ownership checks.
+
+These are important operations.
+
+Do not make them less secure or trigger them accidentally.
+
+Do not change the difference between unlinking a child and permanently deleting a child.
+
+Do not delete academic records merely because a child is unlinked.
+
+**D. Individual Child Overview**
+
+A parent should be able to open the appropriate child information and understand their learning status.
+
+Preserve all existing child-specific data and links.
+
+Do not duplicate the child's database records to support the new layout.
+
+Preserve existing support for both privately enrolled and school-linked children.
+
+### 8.3 Learning & Programmes
+
+This workspace should consolidate programme and learning-pathway management.
+
+Review:
+- `ParentLearningTracksPage.tsx`
+- `ParentLearningTracks.tsx`
+- `PortalProgramExplorer`
+- Related programme hierarchy components.
+
+The current Parent Learning & Tracks page contains two important tabs:
+
+**1. Children's Tracks**
+
+Preserve the ability to view the learning tracks and programme information of linked children.
+
+**2. Explore Programmes**
+
+Preserve the existing programme explorer and its ability to explore and request enrolment into relevant programmes for linked children.
+
+Keep:
+- Existing programme hierarchy.
+- Parent context.
+- Linked-child selection.
+- Existing enrolment requests.
+- Request submission.
+- Existing refresh behaviour.
+- Programme details.
+- Relevant query parameters.
+
+Important deep-link behaviour currently uses query parameters including:
+- `tab=explore`
+- `programId`
+- `programSlug`
+
+Preserve these so existing programme links continue to open the correct tab and selected programme.
+
+Do not collapse the programme explorer into a simple static catalogue.
+
+The parent must retain the actual existing programme exploration and enrolment capabilities.
+
+### 8.4 Academic Progress
+
+This should become the main academic monitoring workspace for parents.
+
+Bring the existing academic monitoring destinations together.
+
+Suggested subsections:
+
+**A. Assignments**
+
+Preserve `AssignmentCenter` in parent mode.
+
+Parents must retain the ability to view relevant assignments for linked children.
+
+Preserve:
+- Assignment details.
+- Submission statuses.
+- Relevant due dates.
+- Available feedback.
+- Existing child-specific filtering.
+- Any supported actions.
+
+**B. Assessments & Quizzes**
+
+Preserve `AssessmentCenter` in parent mode.
+
+Maintain existing assessment and quiz visibility, status information and linked-child associations.
+
+Do not expose assessments belonging to unrelated students.
+
+**C. Assessment Results**
+
+Preserve `ParentExaminationResults.tsx`.
+
+This is particularly important.
+
+The existing page includes:
+- A linked-child selector.
+- All-children filtering.
+- Released examination results.
+- Official report information.
+- Manual refresh.
+- Score and percentage information.
+- Feedback.
+- Report PDF generation.
+- Download functionality.
+- `ReleasedOfficialReportsSection`.
+
+Retain all these features.
+
+Maintain the existing filtering so parents can see results for one selected child or all linked children.
+
+Only show results that satisfy the existing release requirements.
+
+Do not expose unreleased examination results.
+
+Do not bypass `isAttemptResultReleased`.
+
+Preserve the existing PDF generation and official report functionality.
+
+**D. Progress Reports**
+
+Preserve the existing `ParentProgressReportsSection`.
+
+Keep all report categories, relevant historical information, filtering, downloading and export functions that currently exist.
+
+**E. Milestones and Learning Progress**
+
+Preserve `MilestoneCenter` in parent mode.
+
+Parents must retain access to relevant milestone and progress information.
+
+The new layout should make it easier to understand how each child is progressing without replacing the underlying academic logic.
+
+### 8.5 Classes & Schedule
+
+Bring existing parent schedule information into one clear destination.
+
+Preserve:
+- `/portal/parent/calendar`
+- `/portal/parent/schedules`
+- `PortalCalendar`
+- Existing schedule displays.
+- Child-specific schedules.
+- Class dates.
+- Session information.
+- Schedule statuses.
+- Existing meeting links where shown.
+- Existing schedule matching and validation.
+
+Parents with multiple linked children must be able to distinguish which schedule belongs to which child.
+
+Preserve the underlying schedule-matching logic.
+
+Do not display every schedule returned by the backend indiscriminately.
+
+The current implementation uses schedule matching against child identity, school information, programme information and related identifiers.
+
+Preserve this logic so that parents do not see unrelated classes.
+
+### 8.6 Resources
+
+Preserve the existing Parent Resource Library.
+
+Maintain access to relevant learning materials for linked children.
+
+Preserve all existing resource filtering, availability checks, links and supported resource types.
+
+Do not make the parent's resource view identical to the student's if their existing permissions and data access differ.
+
+### 8.7 Coding Lab Progress
+
+The existing `ParentCodingLabPage.tsx` provides a specialised family learning progress experience.
+
+It must remain fully functional.
+
+Preserve:
+
+- Linked-child list.
+- Individual child selection.
+- Coding Lab progress summaries.
+- Completed levels.
+- Learning world progression.
+- Completed lesson details.
+- Completion counts.
+- Completion timestamps.
+- Average duration.
+- Retry information.
+- Comparative child analytics.
+- Charts.
+- Lesson sorting.
+- Manual refresh.
+- Live Sync On/Off.
+- Pause and resume.
+- Network error handling.
+- Loading and empty states.
+- Live completion notifications.
+- Dismiss functionality.
+
+The existing live-sync system uses services including:
+- `fetchParentChildrenForCodingLab`
+- `fetchParentChildrenCodingLabSnapshot`
+- `subscribeParentChildrenCodingLabProgress`
+- `subscribeStudentCompletedLevels`
+- `fetchStudentCompletedLevelsOnce`
+
+Do not replace these with mock data or a static summary.
+
+Preserve the existing performance considerations, subscription lifecycle and visibility-based live-sync behaviour.
+
+The page must remain conditional on the existing Coding Lab configuration.
+
+A parent must only see information belonging to their linked children.
+
+### 8.8 Family Finance & Agreements
+
+Preserve the existing Parent Billing Center and Agreements Center.
+
+Keep existing:
+- Payments.
+- Fees.
+- Invoices.
+- Transaction details.
+- Payment statuses.
+- Receipts.
+- Agreements.
+- Family-related documents.
+- Existing agreement records.
+
+Do not redesign the billing implementation.
+
+Do not alter the billing backend, calculations, payment handling or existing transaction logic.
+
+Do not create a second competing billing interface.
+
+Only improve the way parents access existing functionality through the new navigation.
+
+### 8.9 Support
+
+Preserve the existing Parent Support experience.
+
+Maintain:
+- Support tickets.
+- Support conversations.
+- Help desk access.
+- Live support chat where supported.
+- Unread support badges.
+- Existing notifications.
+- Ticket history.
+
+### 8.10 Profile & Settings
+
+Preserve the existing Parent settings through `PortalSettings.tsx`.
+
+Maintain all parent account profile fields and operations.
+
+Preserve:
+- Name.
+- Email.
+- Phone.
+- WhatsApp contact.
+- Profile information.
+- Profile photo.
+- Save changes.
+- Change Password.
+- Authentication email and verification.
+- Appearance settings.
+- Notification preferences.
+- Account security.
+
+The existing Parent account deletion capability must also remain available to the parent, subject to existing rules.
+
+The current deletion process uses `account-self-delete` through the existing billing API helper.
+
+Preserve its confirmation, authorization, data handling, retention and cleanup behaviour.
+
+Do not accidentally transfer student account-deletion permissions to parent-managed children.
+
+---
+
+# 9. LINKED CHILD DATA AND PRIVACY MUST BE PRESERVED
+
+This is another critical part of the implementation.
+
+The Parent Portal relies on complex existing child-link resolution.
+
+Do not replace it with a simplistic query that assumes every child is stored under one parent ID or one student document ID.
+
+Inspect:
+- `academicSyncEngine.ts`
+- `parentChildHelpers.ts`
+- Relevant Firebase functions.
+- Parent and student data structures.
+- Existing ID resolution and deduplication utilities.
+
+The application already accounts for multiple forms of child relationships, including:
+
+- `parentId`
+- `parentUid`
+- `parentUserId`
+- `guardianId`
+- `parentEmail`
+- `guardianEmail`
+- Linked student IDs.
+- Student document IDs.
+- Firebase UIDs.
+- Other existing aliases.
+
+The parent dashboard also supports both:
+- `individualStudents`
+- `students`
+
+Preserve the ability to resolve and display valid linked children from the existing structures.
+
+## Mandatory privacy rules
+
+A parent may only see data for children genuinely linked to their account.
+
+Preserve:
+- Parent ownership verification.
+- Child deduplication.
+- Unlinked child exclusions.
+- Deleted child exclusions.
+- Locked-child entitlement restrictions.
+- School and privately enrolled child handling.
+- Linked-child alias resolution.
+
+Never allow a child removed from a parent's account to reappear because of an overly broad fallback query or stale cache.
+
+Do not expose another family's records.
+
+Do not expose unrestricted school-wide student information through the Parent Portal.
+
+Do not expose unreleased examination results.
+
+Do not weaken any existing backend authorization.
+
+---
+
+# 10. SHARED NAVIGATION AND ROUTE PRESERVATION
+
+The shared navigation is an important part of this project.
+
+Inspect:
+- `src/components/portal/PortalLayout.tsx`
+- `src/App.tsx`
+
+Create a cleaner, logically organised navigation experience for both portals.
+
+The navigation should make sense from the perspective of the user.
+
+A Student should not see Parent-only child management functionality.
+
+A Parent should not see student-only personal learning actions as though they are managing their own student account.
+
+Maintain the differences between the two roles.
+
+## Existing Student routes to preserve
+
+At minimum, review and preserve:
+
+- `/portal/student`
+- `/portal/student/agreements`
+- `/portal/student/payments`
+- `/portal/student/billing`
+- `/portal/student/resources`
+- `/portal/student/achievements`
+- `/portal/student/live-classrooms`
+- `/portal/student/live-classes`
+- `/portal/student/calendar`
+- `/portal/student/schedules`
+- `/portal/student/courses`
+- `/portal/student/edge-club`
+- `/portal/student/coding-lab`
+- `/portal/student/assignments`
+- `/portal/student/milestones`
+- `/portal/student/assessments`
+- `/portal/student/exams`
+- `/portal/student/support`
+- `/portal/student/settings`
+- `/portal/student/exams/:attemptId`
+- `/coding-lab`
+- `/coding-lab/assessment/:attemptId`
+
+Also preserve relevant standalone, PWA and SSO return routes.
+
+## Existing Parent routes to preserve
+
+At minimum, review and preserve:
+
+- `/portal/parent`
+- `/portal/parent/learning-tracks`
+- `/portal/parent/coding-lab`
+- `/portal/parent/resources`
+- `/portal/parent/assignments`
+- `/portal/parent/milestones`
+- `/portal/parent/assessments`
+- `/portal/parent/examinations`
+- `/portal/parent/agreements`
+- `/portal/parent/calendar`
+- `/portal/parent/schedules`
+- `/portal/parent/payments`
+- `/portal/parent/support`
+- `/portal/parent/settings`
+
+## Route rules
+
+Do not delete existing routes simply because you are consolidating navigation.
+
+Maintain existing aliases.
+
+Preserve query parameters.
+
+Preserve dynamic identifiers.
+
+Ensure existing bookmarks and internal links continue working.
+
+Where a page has been relocated, either:
+- Keep the original route working, or
+- Redirect it to the correct new destination while retaining the original context.
+
+Do not redirect distinct workflows to a generic dashboard.
+
+Do not break deep links into individual assessments, programme explorers or reports.
+
+---
+
+# 11. SHARED SETTINGS MUST REMAIN COMPLETE
+
+The current settings system contains important capabilities that must not be overlooked.
+
+Preserve every relevant function in `PortalSettings.tsx`, including the four existing categories:
+
+1. Profile & Account.
+2. Appearance.
+3. Security.
+4. Notifications.
+
+Pay particular attention to student-specific profile restrictions and account-management rules.
+
+For example:
+
+- School-managed students use the school profile image or initials under existing rules.
+- Parent-managed students cannot independently delete their managed account.
+- Eligible independent students may have different account-management permissions.
+- Student usernames have existing validation and registration behaviour.
+- Parents have a self-service account deletion function.
+
+Do not change these conditions to make the settings page appear consistent.
+
+A consistent interface does not mean identical permissions.
+
+Every existing setting must remain available to the correct role.
+
+If you decide to create separate visual settings sections for students and parents, you may do so, but preserve the underlying working operations and their original access rules.
+
+Do not duplicate or break settings save operations.
+
+---
+
+# 12. ENTITLEMENTS, RESTRICTIONS AND PROGRAMME ACCESS
+
+Preserving entitlements is essential.
+
+The application contains existing logic governing what a student or parent can access.
+
+Inspect the relevant subscription and programme entitlement implementation.
+
+Preserve:
+- Account lock states.
+- Historical-only access.
+- Active programme requirements.
+- Programme-specific capabilities.
+- Coding Lab access.
+- Assessment access.
+- Ed Club access.
+- Parent child-level restrictions.
+- Student payment eligibility.
+- Restricted onboarding access.
+
+Important existing components include:
+
+- `SubscriptionEntitlementContext`.
+- `StudentCapabilityGuard`.
+- `StudentBillingGate`.
+- `PortalLockdownView`.
+- `RestrictedStudentRouteGuard`.
+
+The interface must continue to respond correctly to changes in programme entitlement and account status.
+
+Do not bypass a locked state by exposing an alternative route in the new navigation.
+
+Do not remove historical access to records simply because a programme has expired.
+
+The existing distinction between historical records and currently available activities must remain intact.
+
+---
+
+# 13. DESIGN AND USER EXPERIENCE REQUIREMENTS
+
+Both portals should feel like parts of the same professional educational platform.
+
+However, their visual hierarchy should reflect their different users.
+
+The Student Portal should feel learning-focused, clear, encouraging and easy for students to use.
+
+The Parent Portal should feel informative, organised and suitable for overseeing multiple children and family learning activities.
+
+Do not turn either portal into an overcrowded administrative dashboard.
+
+## 13.1 Brand identity
+
+Use the Jaystarbliss Dynamic Hub brand colours:
+
+- Navy: `#14284B`
+- Crimson: `#B91C1C`
+- Soft white: `#F8FAFC`
+- Slate and neutral supporting colours.
+
+Respect the existing theme system.
+
+Avoid:
+- Random purple colours.
+- Unnecessary rainbow colour schemes.
+- Excessive gradients.
+- Overly decorative headers.
+- Too many cards.
+- Excessive icons.
+- Repetitive statistics.
+- Unnecessary shadows.
+- Large areas of wasted space.
+- Complex visual effects that distract from learning.
+
+## 13.2 Student interface
+
+Prioritise:
+- Clear learning pathways.
+- Recognisable learning activities.
+- Obvious next steps.
+- Clear assignment statuses.
+- Understandable progress information.
+- Accessible resources.
+- Simple navigation.
+- A clean classroom experience.
+
+Students should not need to understand administrative terminology to use their portal.
+
+Use clear labels.
+
+Do not hide important learning activities in obscure menus.
+
+## 13.3 Parent interface
+
+Prioritise:
+- Easy child switching.
+- Clear linked-child identification.
+- Family-wide summaries.
+- Child-specific progress.
+- Pending actions.
+- Upcoming class information.
+- Clear academic reporting.
+- Easy access to child management.
+- Clear enrolment and programme navigation.
+
+Parents with several children must be able to identify which child a specific record belongs to.
+
+Do not mix one child's information with another's.
+
+## 13.4 Component consistency
+
+Use consistent:
+- Buttons.
+- Forms.
+- Tables.
+- Modals.
+- Dialogues.
+- Page headings.
+- Navigation.
+- Status labels.
+- Empty states.
+- Loading indicators.
+- Error messages.
+
+Cards should be used when they provide meaningful grouping.
+
+Do not place every individual feature inside a separate card.
+
+For large amounts of information, use tables, compact lists and sensible filtering.
+
+## 13.5 Light and dark mode
+
+Preserve:
+- Light Mode.
+- Dark Mode.
+- Enhanced Contrast.
+
+Test every redesigned page in both themes.
+
+Ensure forms, modals, navigation, buttons and data displays remain readable.
+
+## 13.6 Responsive layout
+
+Test:
+- Desktop.
+- Laptop.
+- Tablet.
+- Mobile.
+
+Do not simply shrink desktop layouts.
+
+Make sure:
+- Navigation remains usable.
+- Child selectors work on mobile.
+- Forms fit the screen.
+- Tables have usable responsive alternatives.
+- Dialogues fit the viewport.
+- Reports remain readable.
+- Action buttons remain accessible.
+- No horizontal overflow is introduced.
+
+## 13.7 Accessibility
+
+Preserve and improve keyboard access, focus indicators, form labels, readable contrast, semantic headings and screen-reader-friendly navigation.
+
+---
+
+# 14. CODE AND COMPONENT ORGANISATION
+
+The final implementation should be clean and maintainable.
+
+Do not create one massive component that handles the entire Student or Parent Portal.
+
+Use appropriate workspace components and reusable UI components.
+
+Reuse existing working components whenever possible.
+
+Do not introduce a second version of an existing workflow without a clear reason.
+
+Do not create duplicate sources of truth for:
+- Student identity.
+- Parent identity.
+- Linked children.
+- Programme enrolments.
+- Academic records.
+- Settings.
+- Entitlements.
+
+Keep the existing state, caching and data-resolution patterns where they are working correctly.
+
+Preserve:
+- Existing loading states.
+- Error handling.
+- Cache invalidation.
+- Live listeners.
+- Subscription cleanup.
+- Session restoration.
+- Impersonation behaviour.
+- PWA behaviour.
+
+Do not remove an old component until you have verified that its functionality has been successfully moved and all dependencies have been accounted for.
+
+Avoid unnecessary database migrations and backend changes.
+
+---
+
+# 15. FIREBASE, BACKEND AND DATA INTEGRITY
+
+This is primarily a frontend reorganisation.
+
+Do not introduce unnecessary changes to:
+
+- Firebase Authentication.
+- Firestore collections.
+- Existing document IDs.
+- Student records.
+- Parent records.
+- Linked-child relationships.
+- Programme enrolment records.
+- Assessment records.
+- Examination attempts.
+- Assignment submissions.
+- Attendance records.
+- Progress records.
+- Payment records.
+- Schedule records.
+- Support tickets.
+- Existing notifications.
+
+Do not change the existing authentication process.
+
+Do not change student access-code behaviour.
+
+Do not change the student username registry.
+
+Do not bypass existing backend functions.
+
+Do not replace server-side validation with weaker client-side checks.
+
+Do not write duplicate child records to make the interface easier to render.
+
+Do not weaken Firebase security rules.
+
+Do not allow a parent to access another parent's children.
+
+Do not allow a student to access another student's work.
+
+Do not change the release rules for official examination results.
+
+Do not introduce fake data to fill empty sections.
+
+Use the existing APIs and Firebase services.
+
+If a genuine backend defect is discovered, document it separately and avoid making unrelated backend changes during this restructuring.
+
+---
+
+# 16. IMPLEMENTATION SEQUENCE
+
+Work in the following order.
+
+## PHASE 1 — Complete repository audit
+
+Inspect every Student and Parent page, route, component, action, setting and backend dependency.
+
+Create:
+- Student feature inventory.
+- Parent feature inventory.
+- Shared settings inventory.
+- Student-type and eligibility matrix.
+- Parent-child relationship and data-access matrix.
+- Route inventory.
+- Feature-preservation matrix.
+
+Do not edit the application yet.
+
+## PHASE 2 — Reorganisation plan
+
+Map every existing Student feature to its intended workspace.
+
+Map every existing Parent feature to its intended workspace.
+
+Identify:
+- Existing functionality that can be reused.
+- Components that require visual restructuring.
+- Pages that need internal tabs.
+- Features that need their own subsections.
+- Routes that must be retained.
+- Any additional destinations needed to preserve less obvious functionality.
+
+Do not force features into inappropriate sections.
+
+## PHASE 3 — Shared navigation
+
+Reorganise the relevant shared navigation and layout.
+
+Preserve:
+- Role-specific menus.
+- Route guards.
+- Sidebar badges.
+- Active states.
+- Mobile navigation.
+- Profile menu.
+- Theme toggle.
+- Support links.
+- Existing notification access.
+- Onboarding tours.
+- Relevant PWA functionality.
+
+Confirm that Tutor and School Admin navigation remains unaffected.
+
+## PHASE 4 — Student Portal
+
+Reorganise the Student Portal into the proposed workspaces.
+
+Preserve every existing academic, learning, scheduling, resource, achievement, account, entitlement and integration feature.
+
+Test the different student account types separately.
+
+## PHASE 5 — Parent Portal
+
+Reorganise the Parent Portal into the proposed family and academic workspaces.
+
+Preserve child enrolment and management, programme exploration, academic reporting, assignments, assessments, schedules, resources, coding progress and existing family account capabilities.
+
+## PHASE 6 — Settings and account preservation
+
+Verify every existing Student and Parent setting and save operation.
+
+Verify the different account-management rules.
+
+Ensure student and parent settings are not accidentally interchanged.
+
+## PHASE 7 — Visual and responsive refinement
+
+Refine the layouts across desktop, tablet and mobile.
+
+Test light mode, dark mode and enhanced contrast.
+
+## PHASE 8 — Complete functionality verification
+
+Run the preservation matrix and all workflow tests.
+
+Do not declare completion based on appearance alone.
+
+---
+
+# 17. MANDATORY FUNCTIONAL TESTS
+
+These are minimum requirements. Expand the tests based on what you discover in the codebase.
+
+## A. Student Portal tests
+
+### Dashboard
+- Dashboard opens correctly.
+- Correct student information is displayed.
+- Existing learning progress appears.
+- Available programmes and tracks appear.
+- Existing dashboard widgets remain available.
+- Existing Build Buds connection and sharing actions work.
+- Existing learning integrations work.
+
+### Learning
+- Student can open available courses.
+- Learning tracks display correctly.
+- Programme hierarchy remains intact.
+- Existing modules and topics remain accessible.
+- Syllabus topics work.
+- Learning progress is correct.
+- Existing academic history remains available.
+
+### Academic work
+- Assignments load correctly.
+- Existing assignment instructions are visible.
+- Submission workflows work.
+- Existing submission types remain available.
+- Assessment centre works.
+- Student examinations work.
+- Examination history remains accessible.
+- Assessment attempts open correctly.
+- Results and feedback appear according to existing release rules.
+
+### Progress
+- Milestones remain accessible.
+- Achievements and badges remain accessible.
+- Certificates remain accessible where supported.
+- Attendance and progress records load.
+- Analytics display actual records.
+- Historical information remains accessible as currently permitted.
+
+### Classes
+- Class schedules load correctly.
+- Calendar works.
+- Live classrooms open.
+- Meeting links work.
+- Delivery-mode restrictions remain in place.
+
+### Resources
+- Resource Library works.
+- Resource filtering remains intact.
+- Existing materials remain available.
+- Ed Club works for eligible students.
+- Coding Lab works for eligible students.
+- Build Buds SSO works.
+
+### Agreements and billing
+- Agreements open correctly.
+- Existing documents remain accessible.
+- Billing eligibility remains correct.
+- Student billing routes remain protected.
+- Existing payments work without modifications to the billing implementation.
+
+### Settings and account
+- Student profile loads.
+- Student username is accessible.
+- Username validation works.
+- Profile saving works.
+- Existing phone and WhatsApp fields remain.
+- Email verification works.
+- Change Password works.
+- Appearance settings work.
+- Notification preferences save correctly.
+- Account deletion remains available only to eligible users.
+- School-managed and parent-managed notices remain correct.
+
+## B. Restricted Student tests
+
+Test an independently registered student in restricted onboarding.
+
+Confirm:
+- Onboarding status loads.
+- Correct dashboard displays.
+- Relevant notifications appear.
+- Only currently permitted routes remain accessible.
+- Agreements remain accessible.
+- Billing remains subject to its existing eligibility gate.
+- Coding Lab remains subject to its existing configuration and entitlement.
+- Restricted users cannot bypass the guard by entering a URL manually.
+
+Also test a student after their onboarding state changes to an unrestricted state.
+
+## C. Student eligibility tests
+
+Test separately:
+
+1. School-enrolled student.
+2. Parent-managed student.
+3. Independently managed student.
+4. Restricted individual student.
+5. Online student.
+6. Physical student.
+7. Student with active programme access.
+8. Student with expired programme access.
+9. Student in a historical-only mode.
+10. Student whose account is locked or restricted.
+
+Verify that each student sees exactly the appropriate sections and actions.
+
+## D. Parent Portal tests
+
+### Dashboard
+- Parent dashboard opens.
+- Linked children are resolved correctly.
+- No duplicate child cards appear.
+- Deleted or unlinked children do not reappear.
+- Multiple children display correctly.
+- Progress information is accurate.
+- Parent schedules are matched to the correct children.
+- Parent reports remain accessible.
+- Existing payment and receipt details remain accessible.
+- Manual refresh works.
+
+### Children & Family
+- Linked children display.
+- Existing enrolment workflow works.
+- Programme selection works.
+- Delivery selection works.
+- Existing enrolment validation works.
+- Pending enrolment requests display correctly.
+- Child-specific information opens.
+- Child unlinking works.
+- Permanent deletion works with the existing confirmation.
+- Unlinking does not delete academic records.
+- Cache invalidation and refresh work after child changes.
+
+### Learning & Programmes
+- Children's Tracks loads.
+- Programme Explorer loads.
+- Existing programme hierarchy works.
+- Existing child-selection context works.
+- Programme requests can be submitted.
+- Existing success and error states work.
+- Query parameters and deep links work.
+
+### Academic Progress
+- Assignments load for the correct children.
+- Assessments and quizzes load.
+- Only authorised child information appears.
+- Examination results are correctly filtered.
+- Unreleased results remain hidden.
+- Official reports remain accessible.
+- PDF report generation works.
+- PDF downloads work.
+- Progress reports remain accessible.
+
+### Classes & Schedule
+- Parent calendar works.
+- Schedules display correctly.
+- Each class is matched to the appropriate child.
+- Online meeting links remain accessible where appropriate.
+- Invalid or unrelated schedules are not displayed.
+
+### Resources
+- Resource Library works.
+- Existing child-relevant resources remain accessible.
+- Access permissions remain unchanged.
+
+### Coding Lab Progress
+- Linked children load.
+- Individual child selection works.
+- Live Sync works.
+- Pause/resume works.
+- Manual Refresh works.
+- Progress updates correctly.
+- Lesson details work.
+- Completed-level information is accurate.
+- Comparisons work.
+- Sorting works.
+- Charts work.
+- Live completion notifications work.
+- Network errors display appropriately.
+- No unrelated child's data is exposed.
+
+### Family Finance and Agreements
+- Parent payments remain accessible.
+- Existing transaction details remain available.
+- Receipts remain available.
+- Agreements work.
+- Billing implementation is unchanged.
+
+### Settings
+- Parent profile loads.
+- All existing profile fields remain.
+- Profile saving works.
+- Photo upload works where currently supported.
+- Password changing works.
+- Email verification works.
+- Theme settings work.
+- Notification settings work.
+- Parent account deletion retains its existing permissions and workflow.
+
+## E. Shared and technical tests
+
+Confirm:
+- Existing route aliases work.
+- Deep links work.
+- Query parameters are preserved.
+- Dynamic record IDs are preserved.
+- Student route guards work.
+- Parent role restrictions work.
+- No cross-family data is exposed.
+- Other portals using the shared layout still work.
+- Sidebar counters remain functional.
+- Notifications remain functional.
+- PWA navigation remains functional.
+- Impersonation remains functional.
+- No broken imports or lazy-loaded routes.
+- No accidental billing changes.
+
+Run the project's available:
+- Build.
+- Type check.
+- Lint.
+- Automated tests.
+- Other relevant validation scripts.
+
+Resolve problems introduced by your changes.
+
+Do not disable checks just to achieve a successful build.
+
+---
+
+# 18. FINAL FEATURE-PRESERVATION VERIFICATION
+
+Before declaring the project complete, compare the original feature inventory with the redesigned portals.
+
+Produce a table:
+
+| Original feature | Original route/location | New location | Still accessible? | Operation tested? |
+|---|---|---|---|---|
+
+Prepare separate reports for:
+
+1. Student Portal features.
+2. Parent Portal features.
+3. Student settings.
+4. Parent settings.
+5. Existing routes.
+6. Student eligibility and access rules.
+7. Parent-child relationship functionality.
+8. Existing integrations.
+
+Every discovered feature must have a destination.
+
+Every discovered setting must have a destination.
+
+Every existing action must remain usable by the correct user.
+
+Do not mark a feature as preserved just because the component still exists in the source code.
+
+Verify that the user can actually reach and use it.
+
+If a particular feature cannot be tested because of unavailable credentials, missing external services or an environmental limitation, clearly mark it as unverified.
+
+Do not falsely claim complete preservation.
+
+---
+
+# 19. STRICT PROHIBITIONS
+
+Do not:
+
+1. Delete existing Student Portal functionality.
+2. Delete existing Parent Portal functionality.
+3. Remove existing settings.
+4. Remove student profile fields.
+5. Remove parent profile fields.
+6. Remove existing child-management operations.
+7. Remove student enrolment functionality.
+8. Remove programme exploration.
+9. Remove assessment functionality.
+10. Remove reports or PDF downloads.
+11. Remove class schedules.
+12. Remove learning resources.
+13. Remove Coding Lab functionality.
+14. Remove Ed Club functionality.
+15. Remove Build Buds integration.
+16. Bypass restricted onboarding.
+17. Weaken programme entitlement checks.
+18. Weaken child or student ownership restrictions.
+19. Expose another family's records.
+20. Expose unreleased examination results.
+21. Change the student access-code or username authentication system.
+22. Modify billing calculations or payment logic.
+23. Replace working backend functions with placeholders.
+24. Create mock data to disguise missing functionality.
+25. Delete old routes before their functionality has been migrated and verified.
+26. Turn functional buttons into decorative buttons.
+27. Remove features because they do not fit the proposed navigation.
+28. Modify Tutor or School Admin functionality unnecessarily.
+29. Deploy, publish, commit or push changes without explicit authorisation.
+
+If a feature does not fit the new structure, create another appropriate section.
+
+Preservation is more important than forcing every feature into a predefined menu.
+
+---
+
+# 20. FINAL DELIVERY REPORT
+
+When the implementation is complete, provide the following:
+
+## A. Student Portal changes
+- New navigation.
+- New workspace organisation.
+- Dashboard improvements.
+- Learning workspace improvements.
+- Class and scheduling improvements.
+- Progress and achievements organisation.
+- Settings organisation.
+- Visual improvements.
+
+## B. Parent Portal changes
+- New navigation.
+- Children and family workspace.
+- Programme and learning workspace.
+- Academic progress workspace.
+- Schedule and resource organisation.
+- Coding Lab progress organisation.
+- Settings organisation.
+- Visual improvements.
+
+## C. Feature preservation
+- Number of original features inventoried.
+- Number successfully mapped.
+- Number preserved and tested.
+- Any features still unverified.
+- Any additional sections created to preserve existing functionality.
+
+## D. Settings preservation
+- All settings discovered.
+- Their new locations.
+- Confirmation that each existing setting remains functional.
+
+## E. Technical changes
+- Files created.
+- Files modified.
+- Files removed and why.
+- Routes retained or redirected.
+- Shared components modified.
+- Any backend changes, with justification.
+
+## F. Testing
+- Build results.
+- Type-check results.
+- Lint results.
+- Automated test results.
+- Student workflow results.
+- Parent workflow results.
+- Access and entitlement test results.
+- Responsive and theme results.
+
+## G. Remaining issues
+- Features not verified.
+- External integrations requiring additional testing.
+- Any discovered defects.
+- Any unresolved risks.
+
+Do not report 100% completion if any existing feature remains unverified.
+
+Do not deploy or push to GitHub.
+
+Leave the implementation in the working environment for review.
+
+---
+
+# FINAL INSTRUCTION
+
+Treat this as a complete restructuring of two important user experiences within an existing educational platform.
+
+The Student Portal must become easier for learners to understand and use.
+
+The Parent Portal must become easier for parents to oversee their children's learning, manage enrolments and access important family information.
+
+Both should become more organised, consistent, professional and intuitive.
+
+But do not confuse a simpler interface with a less capable platform.
+
+**Do not remove an existing feature because it is inconvenient to organise. Do not remove an existing setting because it is not immediately visible. Do not weaken any existing permission because a new navigation structure makes it inconvenient. Do not replace a working workflow with a visual placeholder.**
+
+Inspect everything.
+
+Map everything.
+
+Preserve everything.
+
+Reorganise carefully.
+
+Test the actual workflows.
+
+**The finished portals must retain everything users could already do, with a much better experience for finding and using those capabilities.**

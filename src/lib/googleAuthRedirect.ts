@@ -163,6 +163,12 @@ const PRESERVED_PORTAL_ERROR_PATTERNS = [
   'account is currently disabled',
   'account is suspended',
   'account is banned',
+  'has not been connected to an existing student account',
+  'not connected to a student account',
+  'does not match the verified email on your student profile',
+  'already linked to another account',
+  'currently unavailable. please contact the platform administrator',
+  'google account email is not verified',
 ];
 
 /**

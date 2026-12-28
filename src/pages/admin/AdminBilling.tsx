@@ -7,7 +7,8 @@ import {
   Building2, Plus, Eye, EyeOff,
   Search, ChevronRight, FileText, Download, Calendar, Layers,
   Sliders, UserCheck, AlertCircle, ExternalLink,
-  ChevronDown, ChevronUp, Settings, User, BookOpen
+  ChevronDown, ChevronUp, Settings, User, BookOpen,
+  MessageSquareWarning, Scale, ShieldCheck, Link2
 } from 'lucide-react';
 import {
   billingGet,
@@ -37,6 +38,10 @@ import { FinancialReconciliationCenter } from '../../components/admin/FinancialR
 import { AdminFamilyLinkingPanel } from '../../components/admin/AdminFamilyLinkingPanel';
 import { AdminProgrammeTutorEarningsPanel } from '../../components/admin/AdminProgrammeTutorEarningsPanel';
 import { AdminAccountBillingDrawer, type AccountDrawerTarget } from '../../components/admin/AdminAccountBillingDrawer';
+import { ParentAccountWorkspace } from '../../components/admin/billing/ParentAccountWorkspace';
+import { BillingPaymentQueriesPanel } from '../../components/admin/billing/BillingPaymentQueriesPanel';
+import billingEditorialBanner from '../../assets/images/billing_fees_editorial_3d_1795295812678.jpg';
+import billingObsidianBanner from '../../assets/images/billing_fees_obsidian_3d_1795350258348.jpg';
 import { formatCurrency, generatePdfReceipt, generatePdfStatement } from '../../lib/receiptGenerator';
 import type { TransactionReceiptData } from '../../lib/receiptGenerator';
 import {
@@ -58,7 +63,65 @@ export interface ParentFamilyGroup {
 
 type Plan = Record<string, any> & { id: string };
 type Policy = { percentage: string; flat: string; cap: string; waiveFlatBelow?: string; enabled: boolean };
-type ActiveView = 'hub' | 'reconciliation' | 'transactions' | 'monthly' | 'schools' | 'tutors' | 'policies' | 'parents' | 'subscriptions';
+type ActiveView =
+  | 'hub'
+  | 'overview'
+  | 'accounts'
+  | 'payments'
+  | 'pricing'
+  | 'reconciliation'
+  | 'transactions'
+  | 'monthly'
+  | 'queries'
+  | 'schools'
+  | 'tutors'
+  | 'policies'
+  | 'parents'
+  | 'subscriptions';
+
+type PrimaryWorkspace = 'overview' | 'accounts' | 'payments' | 'tutors' | 'pricing' | 'reconciliation';
+
+const resolveWorkspaceFromView = (
+  view: string | null | undefined,
+  subtab?: string | null
+): {
+  workspace: PrimaryWorkspace;
+  accountsTab: 'families' | 'schools';
+  paymentsTab: 'ledger' | 'manual' | 'queries';
+  pricingTab: 'policies' | 'subscriptions';
+  legacyView: ActiveView;
+} => {
+  const v = String(view || 'overview').toLowerCase();
+  const s = String(subtab || '').toLowerCase();
+  if (v === 'parents' || (v === 'accounts' && s !== 'schools')) {
+    return { workspace: 'accounts', accountsTab: 'families', paymentsTab: 'ledger', pricingTab: 'policies', legacyView: 'parents' };
+  }
+  if (v === 'schools' || (v === 'accounts' && s === 'schools')) {
+    return { workspace: 'accounts', accountsTab: 'schools', paymentsTab: 'ledger', pricingTab: 'policies', legacyView: 'schools' };
+  }
+  if (v === 'queries' || (v === 'payments' && s === 'queries')) {
+    return { workspace: 'payments', accountsTab: 'families', paymentsTab: 'queries', pricingTab: 'policies', legacyView: 'queries' };
+  }
+  if (v === 'monthly' || (v === 'payments' && s === 'manual')) {
+    return { workspace: 'payments', accountsTab: 'families', paymentsTab: 'manual', pricingTab: 'policies', legacyView: 'monthly' };
+  }
+  if (v === 'transactions' || v === 'payments') {
+    return { workspace: 'payments', accountsTab: 'families', paymentsTab: 'ledger', pricingTab: 'policies', legacyView: 'transactions' };
+  }
+  if (v === 'tutors') {
+    return { workspace: 'tutors', accountsTab: 'families', paymentsTab: 'ledger', pricingTab: 'policies', legacyView: 'tutors' };
+  }
+  if (v === 'subscriptions' || (v === 'pricing' && s === 'subscriptions')) {
+    return { workspace: 'pricing', accountsTab: 'families', paymentsTab: 'ledger', pricingTab: 'subscriptions', legacyView: 'subscriptions' };
+  }
+  if (v === 'policies' || v === 'pricing') {
+    return { workspace: 'pricing', accountsTab: 'families', paymentsTab: 'ledger', pricingTab: 'policies', legacyView: 'policies' };
+  }
+  if (v === 'reconciliation') {
+    return { workspace: 'reconciliation', accountsTab: 'families', paymentsTab: 'ledger', pricingTab: 'policies', legacyView: 'reconciliation' };
+  }
+  return { workspace: 'overview', accountsTab: 'families', paymentsTab: 'ledger', pricingTab: 'policies', legacyView: 'hub' };
+};
 
 const money = (v: any) => formatNaira(Number(v || 0));
 const monthKey = (v: any) => { 
@@ -66,20 +129,19 @@ const monthKey = (v: any) => {
   return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 7); 
 };
 
-const inputClass = 'w-full px-3.5 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-sky-500';
+const inputClass = 'w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:ring-2 focus:ring-[#14284B]/30 focus:border-[#14284B]';
 
 export interface AdminBillingProps {
   initialView?: ActiveView;
 }
 
-const VALID_VIEWS: ActiveView[] = ['hub', 'reconciliation', 'transactions', 'monthly', 'schools', 'tutors', 'policies', 'parents', 'subscriptions'];
-
 const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
   const { toast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
-  const urlView = searchParams.get('view') as ActiveView | null;
-  const resolvedInitialView: ActiveView =
-    urlView && VALID_VIEWS.includes(urlView) ? urlView : initialView;
+  const initialResolved = resolveWorkspaceFromView(
+    searchParams.get('view') || initialView,
+    searchParams.get('subtab')
+  );
   const [data, setData] = useState<any>({
     config: { plans: {}, parentFeePolicy: {}, schoolFeePolicy: {}, withdrawalFeePolicy: {} },
     payments: [],
@@ -94,15 +156,85 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
   const [tutorEarningsSourceFilter, setTutorEarningsSourceFilter] = useState<'all' | 'programme' | 'school_direct'>('all');
   const [schools, setSchools] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeView, setActiveView] = useState<ActiveView>(resolvedInitialView);
+  const [activeView, setActiveView] = useState<ActiveView>(initialResolved.legacyView);
+  const [primaryWorkspace, setPrimaryWorkspace] = useState<PrimaryWorkspace>(initialResolved.workspace);
+  const [accountsSubTab, setAccountsSubTab] = useState<'families' | 'schools'>(initialResolved.accountsTab);
+  const [paymentsSubTab, setPaymentsSubTab] = useState<'ledger' | 'manual' | 'queries'>(initialResolved.paymentsTab);
+  const [pricingSubTab, setPricingSubTab] = useState<'policies' | 'subscriptions'>(initialResolved.pricingTab);
+  const [showFamilyLinking, setShowFamilyLinking] = useState(false);
+  const [openQueriesCount, setOpenQueriesCount] = useState(0);
+
+  const navigateWorkspace = useCallback(
+    (
+      workspace: PrimaryWorkspace,
+      opts?: {
+        accountsTab?: 'families' | 'schools';
+        paymentsTab?: 'ledger' | 'manual' | 'queries';
+        pricingTab?: 'policies' | 'subscriptions';
+      }
+    ) => {
+      setPrimaryWorkspace(workspace);
+      if (workspace === 'overview') {
+        setActiveView('hub');
+        setSearchParams({});
+      } else if (workspace === 'accounts') {
+        const tab = opts?.accountsTab || accountsSubTab;
+        setAccountsSubTab(tab);
+        setActiveView(tab === 'schools' ? 'schools' : 'parents');
+        setSearchParams({ view: tab === 'schools' ? 'schools' : 'parents' });
+      } else if (workspace === 'payments') {
+        const tab = opts?.paymentsTab || paymentsSubTab;
+        setPaymentsSubTab(tab);
+        setActiveView(tab === 'queries' ? 'queries' : tab === 'manual' ? 'monthly' : 'transactions');
+        setSearchParams(
+          tab === 'queries'
+            ? { view: 'payments', subtab: 'queries' }
+            : tab === 'manual'
+              ? { view: 'monthly' }
+              : { view: 'transactions' }
+        );
+      } else if (workspace === 'tutors') {
+        setActiveView('tutors');
+        setSearchParams({ view: 'tutors' });
+      } else if (workspace === 'pricing') {
+        const tab = opts?.pricingTab || pricingSubTab;
+        setPricingSubTab(tab);
+        setActiveView(tab === 'subscriptions' ? 'subscriptions' : 'policies');
+        setSearchParams({ view: tab === 'subscriptions' ? 'subscriptions' : 'policies' });
+      } else if (workspace === 'reconciliation') {
+        setActiveView('reconciliation');
+        setSearchParams({ view: 'reconciliation' });
+      }
+    },
+    [accountsSubTab, paymentsSubTab, pricingSubTab, setSearchParams]
+  );
+
+  const openParentWorkspaceByUid = useCallback((parentUid: string, parentName?: string) => {
+    setBillingDrawerTarget({
+      accountType: 'PARENT',
+      accountId: parentUid,
+      parentId: parentUid,
+      accountName: parentName || 'Parent Account',
+    });
+  }, []);
+
   useEffect(() => {
-    const requested = searchParams.get('view') as ActiveView | null;
-    if (requested && VALID_VIEWS.includes(requested)) {
-      setActiveView(requested);
-    } else if (!requested && initialView === 'hub') {
-      setActiveView('hub');
+    const requested = searchParams.get('view');
+    const subtab = searchParams.get('subtab');
+    const resolved = resolveWorkspaceFromView(requested || initialView, subtab);
+    setPrimaryWorkspace(resolved.workspace);
+    setActiveView(resolved.legacyView);
+    if (requested === 'parents' || requested === 'schools' || requested === 'accounts') {
+      setAccountsSubTab(resolved.accountsTab);
+    }
+    if (requested === 'transactions' || requested === 'monthly' || requested === 'queries' || requested === 'payments') {
+      setPaymentsSubTab(resolved.paymentsTab);
+    }
+    if (requested === 'policies' || requested === 'subscriptions' || requested === 'pricing') {
+      setPricingSubTab(resolved.pricingTab);
     }
   }, [searchParams, initialView]);
+
   const [saving, setSaving] = useState('');
   const [role, setRole] = useState('admin');
   const [showBalance, setShowBalance] = useState(true);
@@ -623,6 +755,17 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
       setSchoolPolicy({ ...mergedData.config.schoolFeePolicy });
       setWithdrawalPolicy({ ...mergedData.config.withdrawalFeePolicy });
       setMinimumWithdrawal(String(mergedData.config.minimumWithdrawalAmount || 1000));
+
+      // Non-blocking fetch of open parent payment queries count for Operational Attention Queue & tab badge
+      billingPost<any>('billing-queries', { action: 'list_queries', limit: 100 })
+        .then((res) => {
+          const list = Array.isArray(res?.queries) ? res.queries : [];
+          const unresolved = list.filter((q: any) =>
+            ['OPEN', 'IN_REVIEW', 'AWAITING_PARENT'].includes(String(q.status || '').toUpperCase())
+          ).length;
+          setOpenQueriesCount(unresolved);
+        })
+        .catch(() => undefined);
     } catch (e) {
       console.warn('Billing load error:', e);
       toast.error(e instanceof Error ? e.message : 'Unable to load billing operations.');
@@ -1413,95 +1556,278 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
     );
   }
 
+  const renderWorkspaceNav = () => {
+    const navItems: Array<{ id: PrimaryWorkspace; label: string; badge?: number }> = [
+      { id: 'overview', label: 'Overview' },
+      { id: 'accounts', label: 'Accounts' },
+      { id: 'payments', label: 'Payments & Queries', badge: openQueriesCount > 0 ? openQueriesCount : undefined },
+      { id: 'tutors', label: 'Tutor Finance' },
+      { id: 'pricing', label: 'Pricing & Access' },
+      { id: 'reconciliation', label: 'Reconciliation' },
+    ];
+
+    return (
+      <div className="space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+          <nav
+            aria-label="Billing workspaces"
+            className="flex items-center gap-1 overflow-x-auto pb-1 md:pb-0 -mx-1 px-1"
+          >
+            {navItems.map((item) => {
+              const active = primaryWorkspace === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => navigateWorkspace(item.id)}
+                  className={`shrink-0 px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-2 ${
+                    active
+                      ? 'bg-[#14284B] text-white dark:bg-white dark:text-[#14284B]'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80'
+                  }`}
+                >
+                  <span>{item.label}</span>
+                  {item.badge !== undefined && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums ${
+                        active
+                          ? 'bg-[#B91C1C] text-white'
+                          : 'bg-red-100 dark:bg-red-950/60 text-[#B91C1C] dark:text-red-300'
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowBalance((v) => !v)}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+              title={showBalance ? 'Hide figures' : 'Show figures'}
+            >
+              {showBalance ? <EyeOff size={13} /> : <Eye size={13} />}
+              <span className="hidden sm:inline">{showBalance ? 'Mask' : 'Show'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void load()}
+              disabled={loading}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
+              <span>Refresh</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Workspace-level segmented sub-tabs */}
+        {primaryWorkspace === 'accounts' && !selectedSchoolWorkspace && (
+          <div className="flex items-center justify-between flex-wrap gap-3">
+            <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-1">
+              <button
+                type="button"
+                onClick={() => navigateWorkspace('accounts', { accountsTab: 'families' })}
+                className={`px-3.5 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                  accountsSubTab === 'families'
+                    ? 'bg-white dark:bg-slate-800 text-[#14284B] dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                Families
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateWorkspace('accounts', { accountsTab: 'schools' })}
+                className={`px-3.5 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                  accountsSubTab === 'schools'
+                    ? 'bg-white dark:bg-slate-800 text-[#14284B] dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                Schools ({schools.length})
+              </button>
+            </div>
+            {accountsSubTab === 'families' && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowFamilyLinking((v) => !v)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Link2 size={13} />
+                  <span>{showFamilyLinking ? 'Hide Family Linking' : 'Link Child to Family'}</span>
+                </button>
+                <Link
+                  to="/admin/approvals"
+                  className="px-3 py-1.5 rounded-lg bg-[#14284B] hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <UserCheck size={13} />
+                  <span>Enrollment Approvals</span>
+                </Link>
+              </div>
+            )}
+          </div>
+        )}
+
+        {primaryWorkspace === 'payments' && (
+          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-1">
+            {[
+              { id: 'ledger' as const, label: 'Transaction Ledger' },
+              { id: 'manual' as const, label: 'Manual Settlements & Monthly' },
+              { id: 'queries' as const, label: `Payment Queries${openQueriesCount > 0 ? ` (${openQueriesCount})` : ''}` },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => navigateWorkspace('payments', { paymentsTab: tab.id })}
+                className={`px-3.5 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                  paymentsSubTab === tab.id
+                    ? 'bg-white dark:bg-slate-800 text-[#14284B] dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {primaryWorkspace === 'pricing' && (
+          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-1">
+            <button
+              type="button"
+              onClick={() => navigateWorkspace('pricing', { pricingTab: 'policies' })}
+              className={`px-3.5 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                pricingSubTab === 'policies'
+                  ? 'bg-white dark:bg-slate-800 text-[#14284B] dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              Plans &amp; Fee Policies
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateWorkspace('pricing', { pricingTab: 'subscriptions' })}
+              className={`px-3.5 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                pricingSubTab === 'subscriptions'
+                  ? 'bg-white dark:bg-slate-800 text-[#14284B] dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              Subscriptions, Overrides &amp; Restrictions
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const renderViewContent = () => {
-    if (activeView === 'reconciliation') {
+    if (primaryWorkspace === 'reconciliation' || activeView === 'reconciliation') {
       return (
         <FinancialReconciliationCenter
-          onBack={() => setActiveView('hub')}
+          onBack={() => navigateWorkspace('overview')}
           onLedgerUpdated={() => void load()}
         />
       );
     }
 
-    if (activeView === 'subscriptions') {
+    if (primaryWorkspace === 'pricing' && pricingSubTab === 'subscriptions') {
       return (
         <AdminSubscriptionGuardrailsPanel
-          onBack={() => {
-            setSearchParams({});
-            setActiveView('hub');
-          }}
+          onBack={() => navigateWorkspace('overview')}
           onRefreshParent={() => void load()}
         />
       );
     }
 
-    // SUB-VIEW: Transaction History Page
-    if (activeView === 'transactions') {
-    return (
-      <div className="space-y-6">
-        <SEO title="Verified Transactions Ledger | Admin" description="Complete verified platform statement records." noindex={true} />
-        
-        {/* Back Navigation Banner */}
-        <div className="flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => setActiveView('hub')}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shadow-xs"
-          >
-            <ArrowLeft size={16} />
-            <span>Back to Financial Operations</span>
-          </button>
-          
-          <div className="text-xs text-slate-500 font-mono">
-            Total Records: <strong className="text-slate-900 dark:text-white">{paid.length}</strong>
-          </div>
+    // PAYMENTS & QUERIES -> Payment Queries Tab
+    if (primaryWorkspace === 'payments' && paymentsSubTab === 'queries') {
+      return (
+        <div className="space-y-4">
+          <SEO title="Parent Payment Queries | Admin Billing" description="Review and resolve parent billing queries." noindex={true} />
+          <BillingPaymentQueriesPanel
+            onOpenParentAccount={(parentUid, parentName) => openParentWorkspaceByUid(parentUid, parentName)}
+            onQueriesLoaded={(count) => setOpenQueriesCount(count)}
+          />
         </div>
+      );
+    }
 
-        <FintechTransactionHistory 
-          transactions={formattedTransactions} 
-          title="Verified Transactions & Platform Invoices"
-          role="admin"
-          showBack={true}
-          onBack={() => setActiveView('hub')}
-          emptyMessage="No verified student, parent, or partner school payments on file"
-        />
-      </div>
-    );
-  }
+    // PAYMENTS & QUERIES -> Transaction Ledger
+    if (primaryWorkspace === 'payments' && paymentsSubTab === 'ledger') {
+      return (
+        <div className="space-y-4">
+          <SEO title="Verified Transactions Ledger | Admin" description="Complete verified platform statement records." noindex={true} />
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span>Verified platform receipts, Paystack payments, and manual bank settlements.</span>
+            <span className="font-mono tabular-nums">
+              Verified Records: <strong className="text-slate-900 dark:text-white">{paid.length}</strong>
+            </span>
+          </div>
+          <FintechTransactionHistory 
+            transactions={formattedTransactions} 
+            title="Verified Transactions & Platform Invoices"
+            role="admin"
+            showBack={false}
+            onBack={() => navigateWorkspace('overview')}
+            emptyMessage="No verified student, parent, or partner school payments on file"
+          />
+        </div>
+      );
+    }
 
-  // SUB-VIEW: Monthly Breakdown Page
-  if (activeView === 'monthly') {
+  // PAYMENTS & QUERIES -> Manual Settlements & Monthly Breakdown
+  if (primaryWorkspace === 'payments' && paymentsSubTab === 'manual') {
     return (
       <div className="space-y-6">
-        <SEO title="Monthly Financial Breakdown | Admin" description="Platform gross, fees, tutor allocations and net yield." noindex={true} />
-        
-        {/* Back Navigation */}
-        <div className="flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => setActiveView('hub')}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shadow-xs"
-          >
-            <ArrowLeft size={16} />
-            <span>Back to Financial Operations</span>
-          </button>
-          
-          <button
-            type="button"
-            onClick={() => {
-              if (formattedTransactions.length > 0) {
-                generatePdfStatement(formattedTransactions, {
-                  title: 'Platform Treasury & Monthly Statement'
-                });
-                toast.success(`Generated financial statement PDF (${formattedTransactions.length} transactions)`);
-              } else {
-                toast.error('No transactions available to export.');
-              }
-            }}
-            className="min-h-9 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-black text-xs inline-flex items-center gap-1.5 transition-all shadow-sm"
-          >
-            <Download size={14} /> Export Summary PDF
-          </button>
+        <SEO title="Manual Settlements & Monthly Breakdown | Admin" description="Record offline family or school settlements and review monthly financial totals." noindex={true} />
+
+        {/* Quick Manual Settlement Launcher */}
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">Manual &amp; Offline Settlements</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Record verified bank transfers, cash, or POS payments directly inside a family or partner school workspace with automatic partial-payment tracking and receipt generation.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => navigateWorkspace('accounts', { accountsTab: 'families' })}
+              className="px-3.5 py-2 rounded-lg bg-[#14284B] hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+            >
+              Settle Family Account
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateWorkspace('accounts', { accountsTab: 'schools' })}
+              className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold cursor-pointer"
+            >
+              Settle School Account
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (formattedTransactions.length > 0) {
+                  generatePdfStatement(formattedTransactions, {
+                    title: 'Platform Treasury & Monthly Statement'
+                  });
+                  toast.success(`Generated financial statement PDF (${formattedTransactions.length} transactions)`);
+                } else {
+                  toast.error('No transactions available to export.');
+                }
+              }}
+              className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download size={13} /> Export Summary PDF
+            </button>
+          </div>
         </div>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-6 md:p-8 shadow-sm space-y-6">
@@ -1559,8 +1885,8 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
     );
   }
 
-  // SUB-VIEW: Partner School Billings Page
-  if (activeView === 'schools') {
+  // ACCOUNTS -> Partner School Billings
+  if (primaryWorkspace === 'accounts' && accountsSubTab === 'schools') {
     // If a school is selected for full workspace management
     if (selectedSchoolWorkspace) {
       const sch = selectedSchoolWorkspace;
@@ -2228,20 +2554,11 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
       <div className="space-y-6">
         <SEO title="Partner School Billings &amp; Custom Fees | Admin" description="Manage school institutional subscriptions, custom fees, and renewal schedules." noindex={true} />
         
-        {/* Back Navigation & Summary Bar */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={() => setActiveView('hub')}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shadow-xs self-start"
-          >
-            <ArrowLeft size={16} />
-            <span>Back to Financial Operations</span>
-          </button>
-          
-          <div className="text-xs text-slate-500">
+        <div className="flex items-center justify-between text-xs text-slate-500">
+          <span>Partner school custom billing profiles, faculty margin splits, and offline settlements.</span>
+          <span>
             Total Partner Schools: <strong className="text-slate-900 dark:text-white">{schools.length}</strong>
-          </div>
+          </span>
         </div>
 
         {/* 4 Summary Cards */}
@@ -2397,24 +2714,19 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
     );
   }
 
-  // SUB-VIEW: Tutor Allocations & Disbursals Page
-  if (activeView === 'tutors') {
+  // TUTOR FINANCE WORKSPACE
+  if (primaryWorkspace === 'tutors') {
     const tutorsList = data.staff || [];
 
     return (
       <div className="space-y-6">
-        <SEO title="Tutor Allocations & Wallet Disbursals | Admin" description="Assign invoices to faculty and manage teaching credits." noindex={true} />
+        <SEO title="Tutor Finance & Disbursals | Admin" description="Assign invoices to faculty and manage teaching credits." noindex={true} />
         
-        {/* Back Navigation & Action Bar */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={() => setActiveView('hub')}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shadow-xs"
-          >
-            <ArrowLeft size={16} />
-            <span>Back to Financial Operations</span>
-          </button>
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">Tutor Finance &amp; Faculty Disbursals</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">Programme commissions, school allocations, wallet credits, and payout queue.</p>
+          </div>
           
           <div className="flex items-center gap-2">
             <button
@@ -2659,22 +2971,19 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
     );
   }
 
-  // SUB-VIEW: Fee Policies & Standard Plans Page
-  if (activeView === 'policies') {
+  // PRICING & ACCESS -> Plans & Fee Policies
+  if (primaryWorkspace === 'pricing' && pricingSubTab === 'policies') {
     return (
       <div className="space-y-6">
-        <SEO title="Fee Policies & Standard Plans | Admin" description="Platform transaction fees, withdrawal policies and pricing plans." noindex={true} />
-        
-        {/* Back Navigation */}
-        <div className="flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => setActiveView('hub')}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shadow-xs"
-          >
-            <ArrowLeft size={16} />
-            <span>Back to Financial Operations</span>
-          </button>
+        <SEO title="Pricing, Plans & Fee Policies | Admin" description="Platform transaction fees, withdrawal policies and pricing plans." noindex={true} />
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">Plans &amp; Platform Fee Policies</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">Configure gateway pass-through policies, withdrawal service fees, minimum thresholds, and default plans.</p>
+          </div>
+          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+            Role: <strong className="uppercase text-slate-900 dark:text-white">{role}</strong>
+          </span>
         </div>
 
         <div className="space-y-6">
@@ -2762,8 +3071,8 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
     );
   }
 
-  // SUB-VIEW: Parent Enrollment & Tuition Billing Page
-  if (activeView === 'parents') {
+  // ACCOUNTS -> Families
+  if (primaryWorkspace === 'accounts' && accountsSubTab === 'families') {
     const parentEnrollments: UnifiedParentStudent[] = data.enrollments || [];
     const pendingCount = parentEnrollments.filter((e: any) => String(e.status || '').toLowerCase() === 'pending').length;
     const approvedCount = parentEnrollments.filter((e: any) => String(e.status || '').toLowerCase() === 'approved').length;
@@ -2857,84 +3166,36 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
     });
 
     return (
-      <div className="space-y-6">
-        <SEO title="Parent Enrollments & Tuition Billing | Admin" description="Parent admissions, tuition billing, family plans and instructor allocations." noindex={true} />
+      <div className="space-y-5">
+        <SEO title="Family Accounts & Parent Billing | Admin" description="Manage parent family accounts, children pathways, agreed fees and manual settlements." noindex={true} />
 
-        {/* Top Back & Action Bar */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={() => setActiveView('hub')}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shadow-xs self-start"
-          >
-            <ArrowLeft size={16} />
-            <span>Back to Financial Operations</span>
-          </button>
-
-          <div className="flex items-center gap-2">
-            <Link
-              to="/admin/approvals"
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-brand-red text-white text-xs font-bold hover:bg-red-700 transition-all shadow-sm"
-            >
-              <UserCheck size={15} />
-              <span>Enrollment Approvals ({pendingCount})</span>
-              <ExternalLink size={13} />
-            </Link>
+        {/* Compact Summary Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+            <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Family &amp; Scholar Accounts</div>
+            <div className="text-xl font-bold tabular-nums text-slate-900 dark:text-white mt-1">{parentGroups.length}</div>
+          </div>
+          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+            <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Pending Approvals</div>
+            <div className="text-xl font-bold tabular-nums text-amber-700 dark:text-amber-400 mt-1">{pendingCount}</div>
+          </div>
+          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+            <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Verified Family Collections</div>
+            <div className="text-xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400 mt-1">{showBalance ? money(totalParentTuition) : '₦••••••'}</div>
+          </div>
+          <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+            <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Active Enrolments</div>
+            <div className="text-xl font-bold tabular-nums text-[#14284B] dark:text-white mt-1">{approvedCount}</div>
           </div>
         </div>
 
-        {/* 4 Summary Metric Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs">
-            <div className="flex items-center gap-2 text-slate-400 text-xs font-bold uppercase">
-              <Users size={16} className="text-brand-red" />
-              <span>Parent Accounts</span>
-            </div>
-            <div className="text-2xl font-black font-mono text-slate-900 dark:text-white mt-2">
-              {parentGroups.length}
-            </div>
-            <p className="text-[11px] text-slate-500 mt-0.5">Active family &amp; scholar records</p>
-          </div>
+        {/* Collapsible Family Account Linking & Billing Transfer */}
+        {showFamilyLinking && (
+          <AdminFamilyLinkingPanel onLinkedChanged={() => void load()} />
+        )}
 
-          <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs">
-            <div className="flex items-center gap-2 text-slate-400 text-xs font-bold uppercase">
-              <AlertCircle size={16} className="text-amber-500" />
-              <span>Pending Approvals</span>
-            </div>
-            <div className="text-2xl font-black font-mono text-amber-600 dark:text-amber-400 mt-2">
-              {pendingCount}
-            </div>
-            <p className="text-[11px] text-slate-500 mt-0.5">Awaiting plan configuration or tutor</p>
-          </div>
-
-          <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs">
-            <div className="flex items-center gap-2 text-slate-400 text-xs font-bold uppercase">
-              <DollarSign size={16} className="text-emerald-500" />
-              <span>Parent Tuition Volume</span>
-            </div>
-            <div className="text-2xl font-black font-mono text-emerald-600 dark:text-emerald-400 mt-2">
-              {money(totalParentTuition)}
-            </div>
-            <p className="text-[11px] text-slate-500 mt-0.5">Verified Paystack tuition gross</p>
-          </div>
-
-          <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs">
-            <div className="flex items-center gap-2 text-slate-400 text-xs font-bold uppercase">
-              <CheckCircle2 size={16} className="text-sky-500" />
-              <span>Approved &amp; Active</span>
-            </div>
-            <div className="text-2xl font-black font-mono text-sky-600 dark:text-sky-400 mt-2">
-              {approvedCount}
-            </div>
-            <p className="text-[11px] text-slate-500 mt-0.5">Enrolled with active instructor</p>
-          </div>
-        </div>
-
-        {/* Family Account Linking & Billing Transfer */}
-        <AdminFamilyLinkingPanel onLinkedChanged={() => void load()} />
-
-        {/* Enrollments & Billing Ledger Table */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-6 md:p-8 shadow-sm space-y-6">
+        {/* Families Table */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-4">
             <div>
               <h2 className="text-xl font-black text-slate-900 dark:text-white">
@@ -3041,15 +3302,28 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
 
                           <td className="p-3.5 text-right">
                             <div className="flex items-center justify-end gap-1.5">
+                              {group.type === 'parent' && group.parentId && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openParentWorkspaceByUid(group.parentId!, group.parentName);
+                                  }}
+                                  className="min-h-8 px-3 rounded-lg bg-[#14284B] hover:bg-slate-800 dark:bg-white dark:text-[#14284B] text-white text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                                >
+                                  <span>Open Workspace</span>
+                                  <ChevronRight size={13} />
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   toggleParentExpand(group.id);
                                 }}
-                                className="min-h-8 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors"
+                                className="min-h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
                               >
-                                <span>{isExpanded ? 'Hide Details' : 'View Children & Fees'}</span>
+                                <span>{isExpanded ? 'Hide' : 'Quick View'}</span>
                                 {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
                               </button>
                             </div>
@@ -3268,141 +3542,325 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
   }
 
   // =========================================================================
-  // MAIN FINTECH DASHBOARD VIEW ('hub')
+  // OVERVIEW WORKSPACE (Default)
+  const pendingWithdrawalQueue = (withdrawals || []).filter((w: any) =>
+    ['PENDING_ADMIN_PAYOUT', 'PROCESSING'].includes(String(w.status || '').toUpperCase())
+  );
+  const outstandingReceivables = (data.enrollments || []).reduce((sum: number, s: any) => {
+    if (s.isSchoolStudent) return sum;
+    const billed = Number(s.amount || 0);
+    const paidAmt = Number(s.amountPaid || 0);
+    const st = String(s.paymentStatus || '').toUpperCase();
+    if (st === 'PAID' || st === 'COMPLETED') return sum;
+    return sum + Math.max(0, billed - paidAmt);
+  }, 0);
+  const overdueOrUnpaidAccountsCount = (data.enrollments || []).filter((s: any) => {
+    if (s.isSchoolStudent) return false;
+    const billed = Number(s.amount || 0);
+    const paidAmt = Number(s.amountPaid || 0);
+    const st = String(s.paymentStatus || '').toUpperCase();
+    return billed > paidAmt && st !== 'PAID' && st !== 'COMPLETED';
+  }).length;
+  const tutorLiabilities = Math.max(0, tutorAllocated - totalDisbursed);
+
   return (
     <div className="space-y-6">
-      <SEO title="Billing, Invoicing & Treasury | Admin" description="Manage platform treasury, tuition billing and staff allocations." noindex={true} />
+      <SEO title="Billing Operations & Treasury | Admin" description="Manage platform treasury, family accounts, partner schools, payment queries, and tutor finance." noindex={true} />
 
-      <section className="relative overflow-hidden rounded-[28px] bg-gradient-to-br from-[#0F172A] via-[#0B1528] to-[#1E293B] border border-slate-700/60 text-white p-5 sm:p-6">
-        <div className="absolute -right-16 -top-16 w-56 h-56 rounded-full bg-brand-red/10 blur-3xl pointer-events-none" />
-        <div className="relative z-10 flex items-center justify-between gap-4">
-          <p className="text-xs text-slate-300">Live figures from financial records</p>
-          <button type="button" onClick={() => void load()} disabled={loading} className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-white/10 border border-white/15 text-xs font-black hover:bg-white/15">
-            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Refresh ledger
-          </button>
-        </div>
-        <div className="relative z-10 mt-4 grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="rounded-2xl bg-white/5 border border-white/10 p-4"><p className="text-[10px] uppercase tracking-wider text-slate-400 font-black">Available balance</p><p className="mt-1 text-xl font-black font-mono">{showBalance ? formatCurrency(calculatedAvailableBalance) : '₦••••••'}</p></div>
-          <div className="rounded-2xl bg-white/5 border border-white/10 p-4"><p className="text-[10px] uppercase tracking-wider text-slate-400 font-black">Verified invoices</p><p className="mt-1 text-xl font-black">{paid.length}</p></div>
-          <div className="rounded-2xl bg-white/5 border border-white/10 p-4"><p className="text-[10px] uppercase tracking-wider text-slate-400 font-black">Tutor allocations</p><p className="mt-1 text-xl font-black font-mono">{showBalance ? money(tutorAllocated) : '₦••••'}</p></div>
-          <div className="rounded-2xl bg-white/5 border border-white/10 p-4"><p className="text-[10px] uppercase tracking-wider text-slate-400 font-black">Platform net</p><p className="mt-1 text-xl font-black font-mono">{showBalance ? money(platformNet) : '₦••••'}</p></div>
+      {/* Subtle Editorial Header Banner (Light & Dark Parity) */}
+      <section className="relative overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-[#14284B] text-white">
+        <img
+          src={billingEditorialBanner}
+          alt=""
+          aria-hidden="true"
+          className="absolute inset-0 w-full h-full object-cover opacity-20 dark:hidden pointer-events-none"
+        />
+        <img
+          src={billingObsidianBanner}
+          alt=""
+          aria-hidden="true"
+          className="absolute inset-0 w-full h-full object-cover opacity-25 hidden dark:block pointer-events-none"
+        />
+        <div className="absolute inset-0 bg-gradient-to-r from-[#14284B]/95 via-[#14284B]/88 to-[#14284B]/75 pointer-events-none" />
+
+        <div className="relative z-10 p-5 sm:p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+                Jaystarbliss Studios Financial Operations
+              </p>
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white mt-0.5">
+                Billing Overview &amp; Treasury Control
+              </h1>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => navigateWorkspace('accounts', { accountsTab: 'families' })}
+                className="px-3.5 py-2 rounded-lg bg-white text-[#14284B] hover:bg-slate-100 text-xs font-bold transition-colors cursor-pointer"
+              >
+                Manage Families
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateWorkspace('reconciliation')}
+                className="px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs font-semibold transition-colors cursor-pointer"
+              >
+                Live Paystack Reconciliation
+              </button>
+            </div>
+          </div>
+
+          {/* 4 Primary Executive KPI Figures */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="rounded-xl bg-white/10 backdrop-blur-xs border border-white/15 p-4">
+              <p className="text-[11px] font-semibold text-slate-300">Total Verified Collections</p>
+              <p className="mt-1 text-xl font-bold tabular-nums text-white">
+                {showBalance ? formatCurrency(totalInflows) : '₦••••••'}
+              </p>
+              <p className="text-[11px] text-slate-300 mt-1 tabular-nums">{paid.length} verified records</p>
+            </div>
+            <div className="rounded-xl bg-white/10 backdrop-blur-xs border border-white/15 p-4">
+              <p className="text-[11px] font-semibold text-slate-300">Outstanding Receivables</p>
+              <p className="mt-1 text-xl font-bold tabular-nums text-white">
+                {showBalance ? formatCurrency(outstandingReceivables) : '₦••••••'}
+              </p>
+              <p className="text-[11px] text-slate-300 mt-1 tabular-nums">{overdueOrUnpaidAccountsCount} open student balances</p>
+            </div>
+            <div className="rounded-xl bg-white/10 backdrop-blur-xs border border-white/15 p-4">
+              <p className="text-[11px] font-semibold text-slate-300">Portal-Calculated Balance</p>
+              <p className="mt-1 text-xl font-bold tabular-nums text-white">
+                {showBalance ? formatCurrency(calculatedAvailableBalance) : '₦••••••'}
+              </p>
+              <p className="text-[11px] text-slate-300 mt-1">Compare with Live Paystack in Reconciliation</p>
+            </div>
+            <div className="rounded-xl bg-white/10 backdrop-blur-xs border border-white/15 p-4">
+              <p className="text-[11px] font-semibold text-slate-300">Tutor Liabilities</p>
+              <p className="mt-1 text-xl font-bold tabular-nums text-white">
+                {showBalance ? formatCurrency(tutorLiabilities) : '₦••••••'}
+              </p>
+              <p className="text-[11px] text-slate-300 mt-1 tabular-nums">{pendingWithdrawalQueue.length} pending withdrawal{pendingWithdrawalQueue.length === 1 ? '' : 's'}</p>
+            </div>
+          </div>
         </div>
       </section>
 
-      {(() => {
-        const pendingQueue = (withdrawals || []).filter((w: any) =>
-          ['PENDING_ADMIN_PAYOUT', 'PROCESSING'].includes(String(w.status || '').toUpperCase())
-        );
-        if (pendingQueue.length === 0) return null;
-        return (
-          <section className="rounded-2xl border border-amber-200 dark:border-amber-900/60 bg-white dark:bg-slate-900 p-5 shadow-xs space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
-              <div>
-                <h2 className="text-sm font-black text-slate-900 dark:text-white">
-                  Staff Withdrawal Requests Queue ({pendingQueue.length})
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Tutor withdrawals reserved from their wallet awaiting Paystack settlement or manual bank disbursement.
-                </p>
-              </div>
-              <span className="px-2.5 py-1 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 text-[11px] font-bold">
-                Action Required
-              </span>
-            </div>
-            <div className="divide-y divide-slate-100 dark:divide-slate-800">
-              {pendingQueue.map((w: any) => {
-                const isBusy = saving === w.id;
-                const netAmt = Number(w.netAmount ?? w.amount ?? w.grossAmount ?? 0);
-                const grossAmt = Number(w.grossAmount ?? w.amount ?? 0);
-                return (
-                  <div key={w.id} className="py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                    <div className="space-y-1 text-xs min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-black text-slate-900 dark:text-white">
-                          {w.staffName || 'Faculty Staff'}
-                        </span>
-                        <span className="font-mono font-bold text-[#B91C1C] dark:text-red-400">
-                          Net ₦{netAmt.toLocaleString('en-NG')}
-                        </span>
-                        {grossAmt !== netAmt && (
-                          <span className="text-[11px] text-slate-500">
-                            (Gross ₦{grossAmt.toLocaleString('en-NG')})
-                          </span>
-                        )}
-                        <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                          {String(w.status || '').replace(/_/g, ' ')}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                        Account: <strong className="text-slate-900 dark:text-white">{w.accountName || 'Verified Account'}</strong>
-                        {w.bankName ? ` · ${w.bankName}` : ''}
-                        {w.bankAccountNumber ? ` · ${w.bankAccountNumber}` : w.bankLast4 ? ` · ••••${w.bankLast4}` : ''}
-                        {' · '}Ref: <span className="font-mono">{w.transferReference || w.id}</span>
-                      </p>
-                      {w.adminDiagnostic && (
-                        <p className="text-[11px] text-amber-800 dark:text-amber-300">
-                          Gateway note: {w.adminDiagnostic}
-                        </p>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleAdminWithdrawalAction(w.id, 'mark_withdrawal_paid')}
-                        className="px-3 py-1.5 rounded-lg bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                      >
-                        {isBusy ? 'Saving...' : 'Mark Paid'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleAdminWithdrawalAction(w.id, 'retry_paystack_payout')}
-                        className="px-3 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                      >
-                        Retry Paystack
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleAdminWithdrawalAction(w.id, 'reject_withdrawal')}
-                        className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                      >
-                        Refund to Wallet
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        );
-      })()}
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-        {[
-          ['reconciliation', 'Financial Reconciliation & External Payouts', 'Compare live Paystack balances against portal records, log off-portal tutor payouts without initiating transfers, and audit adjustments.'],
-          ['subscriptions', 'Subscription Guardrails & Manual Payments', 'Manage 7-day grace periods, locked portals, record manual bank/cash payments, overrides, reminders, and test data reset.'],
-          ['parents', 'Parent Enrollment & Billing', 'Set student plans, billing and tutor allocations for parent-linked students.'],
-          ['transactions', 'Transaction History', 'Review verified financial transactions and receipts.'],
-          ['monthly', 'Monthly Breakdown', 'Review financial activity by period.'],
-          ['schools', 'Partner School Billings', 'Configure school billing, programmes and fee schedules.'],
-          ['tutors', 'Tutor Allocations & Disbursals', 'Allocate approved payouts and manage tutor settlement operations.'],
-          ['policies', 'Fee Policies & Plans', 'Configure platform billing rules, ₦1,000 minimum withdrawal, and pricing plans.']
-        ].map(([id, title, description]) => (
-          <button key={id} type="button" onClick={() => setActiveView(id as any)} className="text-left rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 hover:border-[#B91C1C]/60 dark:hover:border-slate-600 hover:shadow-sm transition-all cursor-pointer">
-            <h2 className="text-sm font-black text-slate-900 dark:text-white">{title}</h2>
-            <p className="mt-1.5 text-xs leading-5 text-slate-500 dark:text-slate-300">{description}</p>
-            <span className="mt-4 inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-[#B91C1C] dark:text-white">Open module <ChevronRight size={13} /></span>
-          </button>
-        ))}
+      {/* Secondary Financial Distinction Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3.5 flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Gateway Fees Processed</p>
+            <p className="text-base font-bold tabular-nums text-slate-900 dark:text-white mt-0.5">
+              {showBalance ? money(totalFees) : '₦••••'}
+            </p>
+          </div>
+          <CreditCard size={16} className="text-slate-400" />
+        </div>
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3.5 flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Tutor Allocations (Cumulative)</p>
+            <p className="text-base font-bold tabular-nums text-slate-900 dark:text-white mt-0.5">
+              {showBalance ? money(tutorAllocated) : '₦••••'}
+            </p>
+          </div>
+          <Users size={16} className="text-slate-400" />
+        </div>
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3.5 flex items-center justify-between">
+          <div>
+            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Platform Operational Revenue</p>
+            <p className="text-base font-bold tabular-nums text-emerald-700 dark:text-emerald-400 mt-0.5">
+              {showBalance ? money(platformNet) : '₦••••'}
+            </p>
+          </div>
+          <TrendingUp size={16} className="text-emerald-600 dark:text-emerald-400" />
+        </div>
       </div>
+
+      {/* Operational Attention Queue */}
+      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">Operational Attention Queue</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">Items requiring billing review, payout approval, or reconciliation.</p>
+          </div>
+        </div>
+        <div className="divide-y divide-slate-100 dark:divide-slate-800">
+          <button
+            type="button"
+            onClick={() => navigateWorkspace('payments', { paymentsTab: 'queries' })}
+            className="w-full px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <MessageSquareWarning size={16} className={openQueriesCount > 0 ? 'text-[#B91C1C]' : 'text-slate-400'} />
+              <div>
+                <p className="text-xs font-bold text-slate-900 dark:text-white">Open Parent Payment Queries</p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">Review parent questions on displayed fees before adjusting agreed amounts.</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className={`px-2 py-0.5 rounded text-xs font-bold tabular-nums ${openQueriesCount > 0 ? 'bg-red-100 dark:bg-red-950/60 text-[#B91C1C] dark:text-red-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>
+                {openQueriesCount}
+              </span>
+              <ChevronRight size={14} className="text-slate-400" />
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateWorkspace('accounts', { accountsTab: 'families' })}
+            className="w-full px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <AlertCircle size={16} className={overdueOrUnpaidAccountsCount > 0 ? 'text-amber-600' : 'text-slate-400'} />
+              <div>
+                <p className="text-xs font-bold text-slate-900 dark:text-white">Unpaid &amp; Partially Paid Student Accounts</p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">Open any family workspace to configure agreed fees, record manual settlements, or manage access.</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="px-2 py-0.5 rounded text-xs font-bold tabular-nums bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                {overdueOrUnpaidAccountsCount}
+              </span>
+              <ChevronRight size={14} className="text-slate-400" />
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateWorkspace('tutors')}
+            className="w-full px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <Wallet size={16} className={pendingWithdrawalQueue.length > 0 ? 'text-amber-600' : 'text-slate-400'} />
+              <div>
+                <p className="text-xs font-bold text-slate-900 dark:text-white">Pending Tutor Withdrawal Requests</p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">Approve Paystack settlements, mark manual payouts paid, or refund to tutor wallets.</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className={`px-2 py-0.5 rounded text-xs font-bold tabular-nums ${pendingWithdrawalQueue.length > 0 ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>
+                {pendingWithdrawalQueue.length}
+              </span>
+              <ChevronRight size={14} className="text-slate-400" />
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateWorkspace('reconciliation')}
+            className="w-full px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors text-left cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <Scale size={16} className="text-[#14284B] dark:text-slate-300" />
+              <div>
+                <p className="text-xs font-bold text-slate-900 dark:text-white">Paystack Balance &amp; Ledger Reconciliation</p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">Verify live Paystack balance against portal records and log external payouts.</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-[11px] font-semibold text-[#14284B] dark:text-slate-300">Inspect</span>
+              <ChevronRight size={14} className="text-slate-400" />
+            </div>
+          </button>
+        </div>
+      </section>
+
+      {/* Active Staff Withdrawal Queue (Actionable directly on Overview if non-empty) */}
+      {pendingWithdrawalQueue.length > 0 && (
+        <section className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-white dark:bg-slate-900 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                Staff Withdrawal Requests Queue ({pendingWithdrawalQueue.length})
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Tutor withdrawals reserved from their wallet awaiting Paystack settlement or manual bank disbursement.
+              </p>
+            </div>
+            <span className="px-2.5 py-1 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 text-[11px] font-bold">
+              Action Required
+            </span>
+          </div>
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {pendingWithdrawalQueue.map((w: any) => {
+              const isBusy = saving === w.id;
+              const netAmt = Number(w.netAmount ?? w.amount ?? w.grossAmount ?? 0);
+              const grossAmt = Number(w.grossAmount ?? w.amount ?? 0);
+              return (
+                <div key={w.id} className="py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="space-y-1 text-xs min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-slate-900 dark:text-white">
+                        {w.staffName || 'Faculty Staff'}
+                      </span>
+                      <span className="font-mono tabular-nums font-bold text-[#B91C1C] dark:text-red-400">
+                        Net ₦{netAmt.toLocaleString('en-NG')}
+                      </span>
+                      {grossAmt !== netAmt && (
+                        <span className="text-[11px] text-slate-500 tabular-nums">
+                          (Gross ₦{grossAmt.toLocaleString('en-NG')})
+                        </span>
+                      )}
+                      <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                        {String(w.status || '').replace(/_/g, ' ')}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                      Account: <strong className="text-slate-900 dark:text-white">{w.accountName || 'Verified Account'}</strong>
+                      {w.bankName ? ` · ${w.bankName}` : ''}
+                      {w.bankAccountNumber ? ` · ${w.bankAccountNumber}` : w.bankLast4 ? ` · ••••${w.bankLast4}` : ''}
+                      {' · '}Ref: <span className="font-mono">{w.transferReference || w.id}</span>
+                    </p>
+                    {w.adminDiagnostic && (
+                      <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                        Gateway note: {w.adminDiagnostic}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleAdminWithdrawalAction(w.id, 'mark_withdrawal_paid')}
+                      className="px-3 py-1.5 rounded-lg bg-[#14284B] hover:bg-slate-800 text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                    >
+                      {isBusy ? 'Saving...' : 'Mark Paid'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleAdminWithdrawalAction(w.id, 'retry_paystack_payout')}
+                      className="px-3 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                    >
+                      Retry Paystack
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleAdminWithdrawalAction(w.id, 'reject_withdrawal')}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                    >
+                      Refund to Wallet
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
     </div>
   );
   };
 
+  const isParentWorkspaceTarget = Boolean(
+    billingDrawerTarget &&
+      (billingDrawerTarget.accountType === 'PARENT' || billingDrawerTarget.accountType === 'PARENT_CHILD')
+  );
+
   return (
-    <>
+    <div className="space-y-6">
+      {renderWorkspaceNav()}
       {renderViewContent()}
 
       {/* Parent Tuition & Program Schedule Modal */}
@@ -3471,16 +3929,30 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
           }
         }}
       />
-      {/* Account Programmes, Payment Status & School vs Parent Payer Inspector */}
+      {/* Parent Account Workspace (Full-height 6-section parent billing management) */}
+      <ParentAccountWorkspace
+        open={isParentWorkspaceTarget}
+        target={isParentWorkspaceTarget ? billingDrawerTarget : null}
+        onClose={() => setBillingDrawerTarget(null)}
+        onRefreshParent={() => {
+          void load();
+        }}
+        onOpenManageRestrictions={() => {
+          setBillingDrawerTarget(null);
+          navigateWorkspace('pricing', { pricingTab: 'subscriptions' });
+        }}
+      />
+
+      {/* Non-Parent Account Billing Drawer (Schools / Independent Scholars) */}
       <AdminAccountBillingDrawer
-        open={Boolean(billingDrawerTarget)}
-        target={billingDrawerTarget}
+        open={Boolean(billingDrawerTarget) && !isParentWorkspaceTarget}
+        target={!isParentWorkspaceTarget ? billingDrawerTarget : null}
         onClose={() => setBillingDrawerTarget(null)}
         onRefreshParent={() => {
           void load();
         }}
       />
-    </>
+    </div>
   );
 };
 

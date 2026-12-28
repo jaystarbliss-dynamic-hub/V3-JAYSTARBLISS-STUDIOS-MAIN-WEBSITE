@@ -16,6 +16,7 @@ import {
   ExternalLink, Search, FileText, Edit3,
   X, Save, School, AlertTriangle, Loader2
 } from 'lucide-react';
+import { LearningOperationsWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 
 const AdminResources: React.FC = () => {
   const { toast } = useToast();
@@ -504,20 +505,21 @@ const AdminResources: React.FC = () => {
   );
 
   return (
-    <div className="space-y-8">
-      {/* Search Toolbar */}
-      <div className="flex items-center justify-end">
-        <div className="relative w-full sm:w-72">
-          <Search className="absolute left-3.5 top-3 text-gray-400" size={16} />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search items..."
-            className="w-full pl-10 pr-4 py-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-xl text-sm font-medium text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-red"
-          />
-        </div>
-      </div>
+    <div className="space-y-6">
+      <LearningOperationsWorkspaceNav
+        actions={
+          <div className="relative w-full sm:w-64">
+            <Search className="absolute left-3 top-2.5 text-slate-400" size={15} />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search resources..."
+              className="w-full pl-9 pr-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#14284B]"
+            />
+          </div>
+        }
+      />
 
       {/* Tabs */}
       <div className="flex border-b border-gray-200 dark:border-slate-800 space-x-4">

@@ -229,7 +229,7 @@ export const AdventureMapCompanion3D: React.FC<AdventureMapCompanion3DProps> = (
                 alpha: true,
                 powerPreference: 'high-performance',
               }}
-              camera={{ position: [0, 0.85, 2.35], fov: 36 }}
+              camera={{ position: [0, 0.82, 2.85], fov: 34 }}
               onCreated={({ gl }) => {
                 gl.outputColorSpace = THREE.SRGBColorSpace;
                 gl.toneMapping = THREE.ACESFilmicToneMapping;

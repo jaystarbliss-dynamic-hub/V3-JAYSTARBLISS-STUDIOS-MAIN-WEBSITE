@@ -338,7 +338,7 @@ export const TutorProposalsView: React.FC<TutorProposalsViewProps> = ({
                         {prop.proposedByName}
                       </td>
                       <td className="py-4 px-3">
-                        <span className="font-bold text-indigo-900 dark:text-indigo-200 underline decoration-indigo-300 underline-offset-2">
+                        <span className="font-bold text-[#14284B] dark:text-slate-200 underline decoration-slate-300 dark:decoration-slate-600 underline-offset-2">
                           {prop.parentProgramTitle ||
                             getShortCategoryLabel(prop.categoryId)}
                         </span>

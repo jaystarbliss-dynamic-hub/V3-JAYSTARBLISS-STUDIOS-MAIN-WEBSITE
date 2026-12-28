@@ -110,7 +110,11 @@ import {
   usePortalPageState,
   usePortalScrollRestoration,
 } from '../../hooks/usePortalPageState';
-import { billingPost } from '../../lib/billing';
+import { billingGet, billingPost, formatNaira } from '../../lib/billing';
+import {
+  resolveEarliestPayableDueDate,
+  resolveParentDisplayPaymentStatus,
+} from '../../../api/_lib/parent-billing-resolver';
 import { dispatchActionableAlert } from '../../lib/adminAlertDispatcher';
 import {
   createParentChildDeduplicator,
@@ -190,7 +194,12 @@ const formatDateShort = (val: unknown): string => {
   return d.toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' });
 };
 
-const ParentDashboard: React.FC = () => {
+export interface ParentDashboardProps {
+  viewMode?: 'overview' | 'children';
+}
+
+const ParentDashboard: React.FC<ParentDashboardProps> = ({ viewMode = 'overview' }) => {
+  const isChildrenView = viewMode === 'children';
   const navigate = useNavigate();
   const { toast } = useToast();
   const { entitlement, loading: entitlementLoading } = useSubscriptionEntitlement();
@@ -202,6 +211,11 @@ const ParentDashboard: React.FC = () => {
   const [schedules, setSchedules] = useState<any[]>([]);
   const [assessments, setAssessments] = useState<UnifiedAssessmentQuizRecord[]>([]);
   const [assignments, setAssignments] = useState<UnifiedAssignmentRecord[]>([]);
+  const [billingSummary, setBillingSummary] = useState<{
+    feeItems: any[];
+    schoolSponsoredItems: any[];
+    earliestNextDueDate: string | null;
+  }>({ feeItems: [], schoolSponsoredItems: [], earliestNextDueDate: null });
   const [loading, setLoading] = useState(true);
 
   const [parentUiState, setParentUiState] = usePortalPageState<{
@@ -847,6 +861,125 @@ const ParentDashboard: React.FC = () => {
     };
   }, [entitlementLoading, lockedChildIdsKey, allChildrenLocked, activeParentUid, refreshTick]);
 
+  // Non-blocking fetch of authoritative sanitized parent billing summary (strictly parent-safe fields)
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeParentUid) return;
+    billingGet<any>('billing-data')
+      .then((res) => {
+        if (cancelled || !res) return;
+        const feeItems = Array.isArray(res.feeItems) ? res.feeItems : [];
+        const schoolSponsoredItems = Array.isArray(res.schoolSponsoredItems)
+          ? res.schoolSponsoredItems
+          : [];
+        const earliestNextDueDate =
+          res.earliestNextDueDate || resolveEarliestPayableDueDate(feeItems) || null;
+        setBillingSummary({ feeItems, schoolSponsoredItems, earliestNextDueDate });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeParentUid, refreshTick]);
+
+  const familyBillingByChild = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        items: any[];
+        schoolSponsored: any[];
+        totalDue: number;
+        totalAgreed: number;
+        earliestDueDate: string | null;
+        statusLabel: string;
+        statusTone: 'paid' | 'due' | 'partial' | 'overdue' | 'school' | 'upcoming';
+      }
+    >();
+    const itemsByChild = new Map<string, any[]>();
+    billingSummary.feeItems.forEach((fi: any) => {
+      const cid = String(fi.childId || '');
+      if (!cid) return;
+      if (!itemsByChild.has(cid)) itemsByChild.set(cid, []);
+      itemsByChild.get(cid)!.push(fi);
+    });
+    const schoolByChild = new Map<string, any[]>();
+    billingSummary.schoolSponsoredItems.forEach((si: any) => {
+      const cid = String(si.childId || '');
+      if (!cid) return;
+      if (!schoolByChild.has(cid)) schoolByChild.set(cid, []);
+      schoolByChild.get(cid)!.push(si);
+    });
+
+    children.forEach((child) => {
+      const items = itemsByChild.get(child.id) || [];
+      const schoolSponsored = schoolByChild.get(child.id) || [];
+      if (items.length > 0) {
+        const totalDue = items.reduce(
+          (sum: number, fi: any) => (fi.status === 'PAID' ? sum : sum + Number(fi.amount || 0)),
+          0
+        );
+        const totalAgreed = items.reduce(
+          (sum: number, fi: any) => sum + Number(fi.contractAmount ?? fi.amount ?? 0),
+          0
+        );
+        const earliestDueDate = resolveEarliestPayableDueDate(items);
+        const statuses = items.map((fi: any) =>
+          resolveParentDisplayPaymentStatus({
+            billingSource: 'PARENT_FUNDED',
+            isPaid: String(fi.status || '').toUpperCase() === 'PAID',
+            remainingBalance: Number(fi.amount || 0),
+            amountPaid: Number(fi.amountPaid || 0),
+            rawStatus: fi.status,
+            nextDueDate: fi.nextDueDate || fi.paidThrough || null,
+          })
+        );
+        let statusLabel = 'Paid';
+        let statusTone: 'paid' | 'due' | 'partial' | 'overdue' | 'school' | 'upcoming' = 'paid';
+        if (statuses.includes('OVERDUE')) {
+          statusLabel = 'Overdue';
+          statusTone = 'overdue';
+        } else if (statuses.includes('PARTIALLY_PAID')) {
+          statusLabel = 'Partially Paid';
+          statusTone = 'partial';
+        } else if (statuses.includes('DUE_NOW')) {
+          statusLabel = 'Due Now';
+          statusTone = 'due';
+        } else if (statuses.includes('UPCOMING')) {
+          statusLabel = 'Upcoming';
+          statusTone = 'upcoming';
+        }
+        map.set(child.id, {
+          items,
+          schoolSponsored,
+          totalDue,
+          totalAgreed,
+          earliestDueDate,
+          statusLabel,
+          statusTone,
+        });
+      } else if (schoolSponsored.length > 0 || classifyProgrammeBillingSource(null, child) === 'SCHOOL_FUNDED') {
+        map.set(child.id, {
+          items: [],
+          schoolSponsored,
+          totalDue: 0,
+          totalAgreed: 0,
+          earliestDueDate: null,
+          statusLabel: 'School-Sponsored',
+          statusTone: 'school',
+        });
+      }
+    });
+    return map;
+  }, [children, billingSummary]);
+
+  const familyTotalDue = useMemo(() => {
+    let sum = 0;
+    familyBillingByChild.forEach((entry) => {
+      sum += entry.totalDue;
+    });
+    return sum;
+  }, [familyBillingByChild]);
+
   const pendingEnrollmentCount = useMemo(
     () => enrollments.filter((item) => String(item.status || '').toLowerCase() === 'pending').length,
     [enrollments]
@@ -1160,48 +1293,87 @@ const ParentDashboard: React.FC = () => {
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
       <SEO
-        title="Parent Portal & Progress Dashboard"
+        title={isChildrenView ? 'Children & Family | Parent Portal' : 'Parent Portal & Progress Dashboard'}
         description="Monitor child progress, attendance, mentor assessments, and billing at Jaystarbliss Studios."
         noindex={true}
       />
 
-      <DashboardGreeting role="Parent / Guardian" />
-
-      <PortalHeroBanner
-        role="parent"
-        title={parentDisplayName}
-        actions={
-          <>
+      {isChildrenView ? (
+        <div className="rounded-2xl border border-slate-200/80 dark:border-zinc-800 bg-white dark:bg-[#111114] px-5 py-5 sm:px-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div className="min-w-0 space-y-1">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#B91C1C] dark:text-red-400">
+              Parent Portal
+            </p>
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#14284B] dark:text-white leading-tight">
+              Children &amp; Family
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-zinc-400 max-w-2xl leading-relaxed">
+              Manage linked student accounts, copy portal access codes, submit child enrolments, unlink or remove student records, and read official progress reports.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => {
                 setShowEnrollModal(true);
                 setEnrollError('');
               }}
-              className={PORTAL_BANNER_BTN_PRIMARY}
+              className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] px-3.5 py-2 text-xs font-bold text-white cursor-pointer whitespace-nowrap transition-colors"
             >
-              <PlusCircle size={13} aria-hidden="true" />
+              <PlusCircle size={14} aria-hidden="true" />
               <span>Enroll New Child</span>
             </button>
             <button
               type="button"
-              onClick={() => navigate('/portal/parent/coding-lab')}
-              className={PORTAL_BANNER_BTN_LIGHT}
+              onClick={() => navigate('/portal/parent/learning-tracks')}
+              className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-900 hover:bg-slate-100 dark:hover:bg-zinc-800 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-zinc-200 cursor-pointer whitespace-nowrap transition-colors"
             >
-              <Code2 size={13} aria-hidden="true" />
-              <span>Coding Lab Progress</span>
+              <GraduationCap size={14} aria-hidden="true" />
+              <span>Learning &amp; Tracks</span>
             </button>
-            <button
-              type="button"
-              onClick={() => navigate('/portal/parent/support')}
-              className={PORTAL_BANNER_BTN_LIGHT}
-            >
-              <Headphones size={13} aria-hidden="true" />
-              <span>Support Desk</span>
-            </button>
-          </>
-        }
-      />
+          </div>
+        </div>
+      ) : (
+        <>
+          <DashboardGreeting role="Parent / Guardian" />
+
+          <PortalHeroBanner
+            role="parent"
+            title={parentDisplayName}
+            actions={
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowEnrollModal(true);
+                    setEnrollError('');
+                  }}
+                  className={PORTAL_BANNER_BTN_PRIMARY}
+                >
+                  <PlusCircle size={13} aria-hidden="true" />
+                  <span>Enroll New Child</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('/portal/parent/coding-lab')}
+                  className={PORTAL_BANNER_BTN_LIGHT}
+                >
+                  <Code2 size={13} aria-hidden="true" />
+                  <span>Coding Lab Progress</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('/portal/parent/support')}
+                  className={PORTAL_BANNER_BTN_LIGHT}
+                >
+                  <Headphones size={13} aria-hidden="true" />
+                  <span>Support Desk</span>
+                </button>
+              </>
+            }
+          />
+        </>
+      )}
 
       {entitlement?.isLocked && (
         <PortalLockdownView entitlement={entitlement} compact />
@@ -1228,7 +1400,7 @@ const ParentDashboard: React.FC = () => {
       )}
 
       {/* Compact Institutional Metrics Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 bg-white dark:bg-[#111827] rounded-xl border border-slate-200 dark:border-slate-800">
+      <div className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 bg-white dark:bg-[#111827] rounded-xl border border-slate-200 dark:border-slate-800">
         <div className="p-4 sm:px-5">
           <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
             Linked Children
@@ -1262,6 +1434,28 @@ const ParentDashboard: React.FC = () => {
             Confirmed payment records
           </p>
         </div>
+        <button
+          type="button"
+          onClick={() => navigate(PORTAL_BILLING_ROUTES.parent)}
+          className="p-4 sm:px-5 text-left hover:bg-slate-50/80 dark:hover:bg-slate-900/60 transition-colors cursor-pointer"
+        >
+          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center justify-between">
+            <span>Next Payment Due</span>
+            <ChevronRight size={13} className="text-slate-400" aria-hidden="true" />
+          </p>
+          <p className="mt-1 text-base sm:text-lg font-bold text-slate-900 dark:text-white tabular-nums tracking-tight truncate">
+            {billingSummary.earliestNextDueDate
+              ? formatDateShort(billingSummary.earliestNextDueDate)
+              : familyTotalDue > 0
+                ? 'Schedule not configured'
+                : 'No Balance Due'}
+          </p>
+          <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+            {familyTotalDue > 0
+              ? `${formatNaira(familyTotalDue)} total due · Open Billing`
+              : 'View Billing Center'}
+          </p>
+        </button>
       </div>
 
       {/* Expandable Enrolled Students Directory (Single-Expand Accordion) */}
@@ -1322,25 +1516,26 @@ const ParentDashboard: React.FC = () => {
                     .split(',')
                     .map((s) => s.trim())
                     .filter(Boolean);
-              const epFeeSum = Array.isArray(child.enrolledPrograms)
-                ? child.enrolledPrograms.reduce((sum: number, ep: any) => {
-                    if (!ep || typeof ep !== 'object') return sum;
-                    return classifyProgrammeBillingSource(ep, child) === 'PARENT_FUNDED'
-                      ? sum + resolveProgrammeContractFee(ep)
-                      : sum;
-                  }, 0)
-                : 0;
-              const feeAmount =
-                epFeeSum > 0
-                  ? epFeeSum
-                  : classifyProgrammeBillingSource(null, child) === 'PARENT_FUNDED'
-                    ? resolveProgrammeContractFee(child)
-                    : 0;
+              const childBilling = familyBillingByChild.get(child.id);
+              const fallbackFeeAmount =
+                classifyProgrammeBillingSource(null, child) === 'PARENT_FUNDED'
+                  ? resolveProgrammeContractFee(child)
+                  : 0;
+              const feeAmount = childBilling ? childBilling.totalDue : fallbackFeeAmount;
+              const nextDueDateStr = childBilling?.earliestDueDate
+                ? formatDateShort(childBilling.earliestDueDate)
+                : (child as any).nextDueDate
+                  ? formatDateShort((child as any).nextDueDate)
+                  : 'Schedule not configured';
+              const paymentStatusLabel = childBilling?.statusLabel || (feeAmount > 0 ? 'Due' : 'Active');
               const classDisplay =
                 child.class || child.grade
                   ? formatNormalizedClassDisplay(child.class || child.grade, 'Grade 1')
                   : 'Unassigned Class';
-              const programDisplay = child.plan || child.programTitle || subjects[0] || 'Programme Pending';
+              const programDisplay =
+                (childBilling && childBilling.items.length > 0
+                  ? childBilling.items.map((i: any) => i.programName).join(' · ')
+                  : child.plan || child.programTitle || subjects[0]) || 'Programme Pending';
               const statusText = String(child.status || 'Active');
               const isInactive = ['inactive', 'suspended', 'disabled', 'rejected'].includes(
                 statusText.toLowerCase()
@@ -1607,12 +1802,59 @@ const ParentDashboard: React.FC = () => {
                               {meetingInfo.cleanScheduleText && (
                                 <InfoRow label="Assigned Slot" value={meetingInfo.cleanScheduleText} />
                               )}
-                              {child.plan && <InfoRow label="Programme Track" value={child.plan} />}
+                              <InfoRow label="Current Programme" value={programDisplay} />
                               <InfoRow
-                                label="Tuition Fee"
-                                value={feeAmount > 0 ? `₦${feeAmount.toLocaleString()}` : 'Configured in Billing'}
+                                label="Tuition Due"
+                                value={
+                                  childBilling?.statusTone === 'school'
+                                    ? 'School-Sponsored (₦0)'
+                                    : feeAmount > 0
+                                      ? formatNaira(feeAmount)
+                                      : '₦0 (Settled)'
+                                }
                               />
+                              <InfoRow
+                                label="Next Payment Due"
+                                value={
+                                  childBilling?.statusTone === 'school'
+                                    ? 'Managed by School'
+                                    : nextDueDateStr
+                                }
+                              />
+                              <InfoRow label="Payment Status" value={paymentStatusLabel} />
                             </div>
+
+                            {/* Multi-enrolment breakdown when a child has 2+ active parent-payable programmes */}
+                            {childBilling && childBilling.items.length > 1 && (
+                              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-2.5 space-y-1.5">
+                                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                  Active Payable Programmes ({childBilling.items.length})
+                                </p>
+                                {childBilling.items.map((fi: any) => (
+                                  <div
+                                    key={fi.id}
+                                    className="flex items-center justify-between gap-2 text-[11px]"
+                                  >
+                                    <span className="truncate text-slate-700 dark:text-slate-300 font-medium">
+                                      {fi.programName}
+                                    </span>
+                                    <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white shrink-0">
+                                      {formatNaira(fi.amount)} ·{' '}
+                                      {fi.nextDueDate ? formatDateShort(fi.nextDueDate) : 'No date'}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => navigate(PORTAL_BILLING_ROUTES.parent)}
+                              className="w-full py-2 px-3 rounded-lg bg-[#14284B] hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                            >
+                              <CreditCard size={13} aria-hidden="true" />
+                              <span>Open Billing Center</span>
+                            </button>
 
                             {/* Dedicated Live Class / Microsoft Teams Link Box */}
                             {meetingInfo.meetingUrl && (
@@ -1697,7 +1939,7 @@ const ParentDashboard: React.FC = () => {
       </section>
 
       {/* Parent Learning Progress & Assessment Analytics (Recharts) */}
-      {children.length > 0 && (
+      {!isChildrenView && children.length > 0 && (
         <section className="bg-white dark:bg-[#111827] rounded-xl p-5 sm:p-6 border border-slate-200 dark:border-slate-800 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
             <div>
@@ -1871,6 +2113,7 @@ const ParentDashboard: React.FC = () => {
       )}
 
       {/* Chronological Class Schedules Agenda */}
+      {!isChildrenView && (
       <section className="bg-white dark:bg-[#111827] rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
           <div>
@@ -1974,9 +2217,10 @@ const ParentDashboard: React.FC = () => {
           </div>
         )}
       </section>
+      )}
 
       {/* Recursive Programme Learning Pathways */}
-      {children.length > 0 && (
+      {!isChildrenView && children.length > 0 && (
         <section className="bg-white dark:bg-[#111827] rounded-xl p-5 sm:p-6 border border-slate-200 dark:border-slate-800">
           <ParentLearningTracks students={children} />
         </section>

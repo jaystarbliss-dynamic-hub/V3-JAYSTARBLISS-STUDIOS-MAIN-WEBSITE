@@ -38,6 +38,7 @@ export interface ProgramHierarchySelectorProps {
   allowPriorLearningToggle?: boolean;
   allowOptionalToggle?: boolean;
   compact?: boolean;
+  defaultCollapsed?: boolean;
   label?: string;
 }
 
@@ -54,10 +55,12 @@ export const ProgramHierarchySelector: React.FC<ProgramHierarchySelectorProps> =
   allowPriorLearningToggle = false,
   allowOptionalToggle = false,
   compact = false,
+  defaultCollapsed = false,
   label = 'Select Programme Pathway (Root, Branch, or Specific Nested Sub-Programmes)',
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => {
+    if (defaultCollapsed) return new Set<string>();
     const init = new Set<string>();
     for (const p of programsMap.values()) {
       if (!p.parentProgramId || p.isPrimaryRoot) {
@@ -259,7 +262,7 @@ export const ProgramHierarchySelector: React.FC<ProgramHierarchySelectorProps> =
                       </span>
                     )
                   ) : p.nodeType === 'HYBRID' ? (
-                    <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
+                    <span className="text-[10px] font-semibold text-[#14284B] dark:text-slate-300">
                       · Hybrid
                     </span>
                   ) : resolveProgramPathwayScope(p.id, programsMap)?.kind === 'standalone' ? (

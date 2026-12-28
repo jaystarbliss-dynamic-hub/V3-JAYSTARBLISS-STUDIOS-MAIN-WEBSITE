@@ -134,7 +134,7 @@ export const PreviewAdminShell: React.FC<PreviewAdminShellProps> = ({
             </button>
 
             <div className="flex items-center gap-2.5 pl-2 border-l border-slate-200 dark:border-slate-800">
-              <div className="w-8 h-8 rounded-full bg-indigo-100 dark:bg-indigo-950/50 text-indigo-900 dark:text-indigo-200 font-bold text-xs flex items-center justify-center">
+              <div className="w-8 h-8 rounded-full bg-[#14284B]/10 dark:bg-slate-800 text-[#14284B] dark:text-slate-200 font-bold text-xs flex items-center justify-center">
                 SA
               </div>
               <span className="hidden sm:inline text-xs font-semibold text-slate-800 dark:text-slate-100">

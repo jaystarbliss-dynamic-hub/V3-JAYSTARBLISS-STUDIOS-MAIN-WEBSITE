@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { CMS_PAGES } from '../../lib/cms';
+import { WebsiteContentWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 
 const AdminPages: React.FC = () => {
   const [pages, setPages] = useState<any[]>([]);
@@ -98,7 +99,7 @@ const AdminPages: React.FC = () => {
       count: `${cmsStats.programs} Programs`,
       link: '/admin/programs',
       actionText: 'Manage Programs',
-      color: 'from-blue-600 to-indigo-600',
+      color: 'from-[#14284B] to-slate-800',
       badge: 'Curriculum'
     },
     {
@@ -128,7 +129,7 @@ const AdminPages: React.FC = () => {
       count: `${cmsStats.kidsProjects} Builds`,
       link: '/admin/kids-projects',
       actionText: 'Manage Kids Projects',
-      color: 'from-purple-600 to-pink-600',
+      color: 'from-[#B91C1C] to-red-800',
       badge: 'Young Makers'
     },
     {
@@ -154,19 +155,18 @@ const AdminPages: React.FC = () => {
   ];
 
   return (
-    <div className="space-y-8">
-      {/* Action Bar */}
-      <div className="flex items-center justify-end">
-        <div className="flex items-center gap-3">
+    <div className="space-y-6">
+      <WebsiteContentWorkspaceNav
+        actions={
           <Link
             to="/admin/settings"
-            className="flex items-center gap-2 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 px-4 py-2.5 rounded-xl text-xs font-bold hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors shadow-xs"
+            className="flex items-center gap-2 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 px-3.5 py-2 rounded-xl text-xs font-bold hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors shadow-xs"
           >
-            <ImageIcon size={16} className="text-brand-red" />
+            <ImageIcon size={15} className="text-[#B91C1C]" />
             Cloud Storage Settings
           </Link>
-        </div>
-      </div>
+        }
+      />
 
       {/* Navigation Tabs */}
       <div className="flex border-b border-gray-200 dark:border-slate-800 space-x-4">

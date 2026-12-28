@@ -1,4 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useLocation } from 'react-router-dom';
+import {
+  LearningOperationsWorkspaceNav,
+  AssessmentsSubWorkspaceNav,
+} from '../../components/admin/ui/AdminWorkspacePrimitives';
 import {
   FileText,
   Search,
@@ -87,6 +92,7 @@ const ALL_WORK_TYPES: AcademicWorkSourceType[] = [
 ];
 
 export const AcademicReportingCenter: React.FC = () => {
+  const location = useLocation();
   const [activeTab, setActiveTab] = useState<ReportingTabKey>('OVERVIEW');
   const [authority, setAuthority] = useState<ReportAuthorityContext | null>(null);
   const [schools, setSchools] = useState<ReportingSchoolDirectoryItem[]>([]);
@@ -758,6 +764,12 @@ export const AcademicReportingCenter: React.FC = () => {
 
   return (
     <div className="space-y-6 pb-12">
+      {location.pathname.startsWith('/admin') && !(activeTab === 'TUTOR_UPDATES' && isEditingManualReport) && (
+        <div className="space-y-2.5">
+          <LearningOperationsWorkspaceNav />
+          <AssessmentsSubWorkspaceNav />
+        </div>
+      )}
       {/* Top Institutional Header (Hidden while in full-page Document Studio mode) */}
       {!(activeTab === 'TUTOR_UPDATES' && isEditingManualReport) && (
         <div className="bg-white dark:bg-[#0F172A] border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-6 shadow-xs">

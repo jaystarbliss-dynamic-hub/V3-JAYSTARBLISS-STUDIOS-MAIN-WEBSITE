@@ -422,16 +422,16 @@ export const AdminFamilyLinkingPanel: React.FC<AdminFamilyLinkingPanelProps> = (
 
           {/* 3. Duplicate Parent Docs */}
           {repairReport.duplicateParents.length > 0 && (
-            <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-900/50 bg-indigo-50/60 dark:bg-indigo-950/20 p-3 space-y-2">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-900/60 p-3 space-y-2">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <p className="font-bold text-indigo-900 dark:text-indigo-200">
+                <p className="font-bold text-[#14284B] dark:text-white">
                   {repairReport.duplicateParents.length} parent email(s) have duplicate Firestore documents
                 </p>
                 <button
                   type="button"
                   disabled={Boolean(busyKey)}
                   onClick={() => void handleMergeDuplicates()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 px-3 py-1.5 text-[11px] font-bold text-white cursor-pointer disabled:opacity-50 shrink-0"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#14284B] hover:bg-[#1e3a6e] px-3 py-1.5 text-[11px] font-bold text-white cursor-pointer disabled:opacity-50 shrink-0"
                 >
                   {busyKey === 'merge_dups' ? <Loader2 size={12} className="animate-spin" /> : <Users size={12} />}
                   <span>Hide &amp; Clean Duplicates</span>
@@ -543,7 +543,7 @@ export const AdminFamilyLinkingPanel: React.FC<AdminFamilyLinkingPanelProps> = (
                             {isSelected && <CheckCircle2 size={13} className="text-[#B91C1C] shrink-0" />}
                             <span className="truncate">{p.fullName}</span>
                             {dupCount > 0 && (
-                              <span className="text-[9px] font-bold uppercase text-indigo-600 dark:text-indigo-300 shrink-0">
+                              <span className="text-[9px] font-bold uppercase text-[#14284B] dark:text-slate-300 shrink-0">
                                 {dupCount} dup
                               </span>
                             )}

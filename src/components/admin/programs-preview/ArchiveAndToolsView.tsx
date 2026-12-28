@@ -231,7 +231,7 @@ export const ArchiveAndToolsView: React.FC<ArchiveAndToolsViewProps> = ({
                           key={prog.id}
                           className="hover:bg-slate-50/80 dark:hover:bg-slate-800/60 transition-colors"
                         >
-                          <td className="py-4 pl-5 pr-3 font-extrabold text-indigo-950 dark:text-indigo-200">
+                          <td className="py-4 pl-5 pr-3 font-extrabold text-[#14284B] dark:text-white">
                             {prog.title}
                           </td>
                           <td className="py-4 px-3 text-slate-600 dark:text-slate-300 font-medium">
@@ -248,7 +248,7 @@ export const ArchiveAndToolsView: React.FC<ArchiveAndToolsViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => onRestoreArchived(prog.id)}
-                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/40 dark:bg-indigo-950/30 text-indigo-900 dark:text-indigo-200 text-xs font-bold hover:bg-indigo-100/70 dark:hover:bg-indigo-950/60 transition-colors cursor-pointer"
+                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[#14284B] dark:text-slate-200 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
                               >
                                 <RotateCcw size={13} />
                                 <span>Restore</span>

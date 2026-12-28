@@ -25,6 +25,7 @@ import {
   CheckCircle2,
   AlertCircle,
   Users,
+  Image as ImageIcon,
 } from 'lucide-react';
 import SEO from '../../components/ui/SEO';
 import { auth, db, getDatabaseHeaders, getStandbyFirestore } from '../../lib/firebase';
@@ -74,6 +75,7 @@ const SchoolStudentOnboardingV2: React.FC = () => {
     username: '',
     email: '',
     class: 'Grade 7',
+    track: '',
     programId: '',
     parentId: '',
   });
@@ -209,7 +211,7 @@ const SchoolStudentOnboardingV2: React.FC = () => {
       }
 
       const program = programs.find((p) => p.id === form.programId);
-      const programName = program?.name || program?.title || 'General School Programme';
+      const programName = program?.name || program?.title || form.track.trim() || 'General School Programme';
       let issuedCredentials: { username: string; accessCode: string; portal: string } | null =
         null;
 
@@ -281,7 +283,7 @@ const SchoolStudentOnboardingV2: React.FC = () => {
           schoolName: targetSchoolName,
           class: canonicalClass,
           grade: canonicalClass,
-          track: programName,
+          track: form.track.trim() || programName,
           programId: form.programId || null,
           programName: programName || null,
           email: form.email.trim().toLowerCase() || null,
@@ -374,6 +376,7 @@ const SchoolStudentOnboardingV2: React.FC = () => {
         username: '',
         email: '',
         class: 'Grade 7',
+        track: '',
         programId: '',
         parentId: '',
       });
@@ -651,6 +654,45 @@ const SchoolStudentOnboardingV2: React.FC = () => {
     if (!credentials) return;
     window.print();
   };
+  const downloadImage = () => {
+    if (!credentials) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = 1200;
+    canvas.height = 700;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#14284b';
+    ctx.fillRect(0, 0, canvas.width, 110);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 34px Arial';
+    ctx.fillText('JAYSTARBLISS STUDIOS', 60, 70);
+    ctx.fillStyle = '#14284b';
+    ctx.font = 'bold 46px Arial';
+    ctx.fillText('Student Portal Access', 60, 190);
+    ctx.font = '22px Arial';
+    ctx.fillStyle = '#64748b';
+    ctx.fillText('Username', 60, 260);
+    ctx.fillStyle = '#1e293b';
+    ctx.font = 'bold 34px Arial';
+    ctx.fillText(credentials.username, 60, 305);
+    ctx.fillStyle = '#64748b';
+    ctx.font = '22px Arial';
+    ctx.fillText('Access Code', 60, 375);
+    ctx.fillStyle = '#b91c1c';
+    ctx.font = 'bold 38px Arial';
+    ctx.fillText(credentials.accessCode, 60, 425);
+    ctx.fillStyle = '#64748b';
+    ctx.font = '20px Arial';
+    ctx.fillText(`Portal: ${window.location.origin}${credentials.portal}`, 60, 500);
+    ctx.font = '18px Arial';
+    ctx.fillText('Keep these credentials private.', 60, 590);
+    const a = document.createElement('a');
+    a.href = canvas.toDataURL('image/png');
+    a.download = `${credentials.username}-student-access.png`;
+    a.click();
+  };
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto pb-12">
@@ -761,6 +803,13 @@ const SchoolStudentOnboardingV2: React.FC = () => {
               </label>
 
               <Field
+                label="Learning track / notes (optional)"
+                value={form.track}
+                onChange={(v) => update('track', v)}
+                placeholder="e.g. Robotics & IoT Track"
+              />
+
+              <Field
                 label="Parent account ID (optional)"
                 value={form.parentId}
                 onChange={(v) => update('parentId', v)}
@@ -824,14 +873,21 @@ const SchoolStudentOnboardingV2: React.FC = () => {
                 <button
                   type="button"
                   onClick={print}
-                  className="min-h-10 rounded-xl border border-slate-200 dark:border-slate-700 px-3.5 text-xs font-bold inline-flex items-center gap-2 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-slate-100"
+                  className="min-h-10 rounded-xl border border-slate-200 dark:border-slate-700 px-3.5 text-xs font-bold inline-flex items-center gap-2 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-slate-100 cursor-pointer"
                 >
                   <Printer size={14} /> Print / PDF
                 </button>
                 <button
                   type="button"
+                  onClick={downloadImage}
+                  className="min-h-10 rounded-xl border border-slate-200 dark:border-slate-700 px-3.5 text-xs font-bold inline-flex items-center gap-2 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-slate-100 cursor-pointer"
+                >
+                  <ImageIcon size={14} /> PNG Card
+                </button>
+                <button
+                  type="button"
                   onClick={() => setCredentials(null)}
-                  className="min-h-10 rounded-xl border border-slate-200 dark:border-slate-700 px-3.5 text-xs font-bold bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50"
+                  className="min-h-10 rounded-xl border border-slate-200 dark:border-slate-700 px-3.5 text-xs font-bold bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 cursor-pointer"
                 >
                   Done
                 </button>

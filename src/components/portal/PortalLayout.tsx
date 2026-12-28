@@ -2,19 +2,18 @@ import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import {
-  BookOpen, LogOut, LayoutDashboard, CreditCard, Moon, Sun, Radio, Trophy,
+  BookOpen, LogOut, LayoutDashboard, CreditCard, Radio, Trophy,
   GraduationCap, ClipboardCheck, CalendarDays, KeyRound, Users, FileCheck2,
-  Library, SlidersHorizontal, WalletCards, Award, Headphones,
-  HelpCircle, Keyboard, ChevronDown, PanelLeftClose, FileText, History,
-  ChartNoAxesColumn, UserRoundCog, Wallet, Headset, Settings, Menu, Lock, Loader2,
-  Pin, PinOff, Code2, Compass, ShieldCheck
+  Library, SlidersHorizontal, WalletCards,
+  HelpCircle, PanelLeftClose,
+  Wallet, Headset, Settings, Menu, Lock, Loader2,
+  Pin, PinOff, Code2, Compass, ArrowLeftRight, Building2, UserCircle2
 } from 'lucide-react';
 import { BuildBudsLogoContainer, BuildBudsWordmark } from '../common/BuildBudsBrand';
 import { CODING_LAB_CONFIG } from '../../config/codingLabConfig';
-import { signOut } from 'firebase/auth';
 import { auth, db } from '../../lib/firebase';
 import { collection, doc, getDoc, getDocs, limit, onSnapshot, query, where } from 'firebase/firestore';
-import { useTheme } from '../../contexts/ThemeContext';
+import { ThemeModeMenu } from '../common/ThemeModeMenu';
 import { useToast } from '../../contexts/ToastContext';
 import {
   SubscriptionEntitlementProvider,
@@ -38,7 +37,6 @@ import {
 import {
   PORTAL_CACHE_TTL,
   buildActiveSessionScopeKey,
-  clearAllPortalCaches,
   deduplicatePendingRequest,
   getPortalCache,
   setPortalCache,
@@ -50,7 +48,8 @@ import type { PortalTourRole } from '../../lib/portalTour';
 import { useIndividualStudentOnboarding } from '../../hooks/useIndividualStudentOnboarding';
 import { isRouteAllowedForRestrictedIndividualStudent } from '../../lib/individualOnboarding';
 import { checkCurrentUserCodingStudioAccess } from '../../services/codingLab/CodingLabGameService';
-import { notifyBuildBudsStudentLogout } from '../../services/ecosystemService';
+import { useAuth } from '../../contexts/AuthContext';
+import { performUnifiedLogout } from '../../lib/unifiedAuthService';
 import './portal-polish.css';
 
 type NavItem = {
@@ -89,40 +88,51 @@ function resolvePortalPageTitle(pathname: string, role: string, navGroups: NavGr
   const clean = pathname.replace(/\/+$/, '') || `/portal/${role}`;
   if (clean === `/portal/${role}`) return 'Dashboard';
   if (clean.startsWith('/portal/student/exams/')) return 'Assessment Attempt';
-  if (clean.startsWith('/portal/staff/students/')) return 'Student Details';
-  if (clean.endsWith('/onboard-student')) return 'Onboard Student';
-  if (clean.endsWith('/agreements')) return 'Agreements';
-  if (clean.endsWith('/exam-history')) return 'Assessment History';
-  if (clean.endsWith('/academic-reporting')) return 'Academic Reporting';
-  if (clean.endsWith('/reference-lookup')) return 'Reference Lookup';
+  if (clean.startsWith('/portal/staff/students/') || clean.startsWith('/portal/staff/student/')) return 'Learner Profile';
+  if (clean.endsWith('/profile')) return role === 'school' ? 'School Profile' : 'My Profile';
+  if (clean.endsWith('/teaching')) return 'Teaching & Learners';
+  if (clean.endsWith('/learners')) return 'Learners';
+  if (clean.endsWith('/children')) return 'Children & Family';
+  if (clean.endsWith('/learning')) return 'My Learning';
+  if (clean.endsWith('/hub')) return 'Resources & Studios';
+  if (clean.endsWith('/finance')) return 'Billing & Agreements';
+  if (clean.endsWith('/academics')) return role === 'parent' ? 'Academic Progress' : 'Academic Management';
+  if (clean.endsWith('/classes-schedule')) return 'Classes & Schedule';
+  if (clean.endsWith('/earnings')) return 'Earnings & Payments';
+  if (clean.endsWith('/agreement-billing')) return 'School Agreement & Billing';
+  if (clean.endsWith('/onboard-student')) return 'Learners';
+  if (clean.endsWith('/agreements')) return role === 'school' ? 'School Agreement & Billing' : role === 'staff' ? 'Earnings & Payments' : role === 'parent' ? 'Billing & Agreements' : 'Agreements & Billing';
+  if (clean.endsWith('/exam-history')) return role === 'school' ? 'Academic Management' : role === 'staff' ? 'Teaching & Learners' : 'Assessment History';
+  if (clean.endsWith('/academic-reporting')) return 'Teaching & Learners';
+  if (clean.endsWith('/reference-lookup')) return role === 'school' ? 'Academic Management' : 'Teaching & Learners';
   if (clean.endsWith('/exam-authoring') || clean.endsWith('/exams')) {
-    if (role === 'school') return 'Assessment Overview';
-    if (role === 'staff') return 'Assessments';
-    return 'Assessments';
+    if (role === 'school') return 'Academic Management';
+    if (role === 'staff') return 'Teaching & Learners';
+    return 'My Learning';
   }
-  if (clean.endsWith('/examinations')) return 'Assessment Results';
-  if (clean.endsWith('/credentials')) return 'Student Access';
-  if (clean.endsWith('/payments')) return 'Billing';
+  if (clean.endsWith('/examinations')) return role === 'parent' ? 'Academic Progress' : 'Assessment Results';
+  if (clean.endsWith('/credentials')) return role === 'school' ? 'Learners' : role === 'staff' ? 'Teaching & Learners' : 'Student Access';
+  if (clean.endsWith('/payments') || clean.endsWith('/billing')) return role === 'school' ? 'School Agreement & Billing' : role === 'staff' ? 'Earnings & Payments' : role === 'parent' ? 'Billing & Agreements' : 'Agreements & Billing';
   if (clean.endsWith('/settings')) return 'Settings';
-  if (clean.endsWith('/support')) return 'Support';
-  if (clean.endsWith('/milestones')) return 'Milestones';
-  if (clean.endsWith('/assignments')) return 'Assignments';
-  if (clean.endsWith('/assessments')) return 'Assessments';
-  if (clean.endsWith('/resources')) return 'Resources';
-  if (clean.endsWith('/schedules') || clean.endsWith('/calendar')) return 'Class Schedules';
-  if (clean.endsWith('/live-classrooms') || clean.endsWith('/live-classes')) return 'Live Classrooms';
-  if (clean.endsWith('/classes')) return 'Live Classes';
-  if (clean.endsWith('/subjects')) return 'Subjects I Teach';
-  if (clean.endsWith('/courses') || clean.endsWith('/learning-tracks')) return 'Learning & Tracks';
-  if (clean.endsWith('/achievements')) return 'Achievements';
-  if (clean.endsWith('/edge-club')) return 'Ed Club';
-  if (clean === '/portal/staff/coding-lab') return 'Coding Lab Studio';
+  if (clean.endsWith('/support')) return 'Help & Support';
+  if (clean.endsWith('/milestones')) return role === 'staff' ? 'Teaching & Learners' : role === 'parent' ? 'Academic Progress' : 'My Learning';
+  if (clean.endsWith('/assignments')) return role === 'staff' ? 'Teaching & Learners' : role === 'parent' ? 'Academic Progress' : 'My Learning';
+  if (clean.endsWith('/assessments')) return role === 'school' ? 'Academic Management' : role === 'staff' ? 'Teaching & Learners' : role === 'parent' ? 'Academic Progress' : 'My Learning';
+  if (clean.endsWith('/resources')) return role === 'student' ? 'Resources & Studios' : 'Resources';
+  if (clean.endsWith('/schedules') || clean.endsWith('/calendar')) return role === 'student' ? 'Classes & Sessions' : 'Classes & Schedule';
+  if (clean.endsWith('/live-classrooms') || clean.endsWith('/live-classes')) return 'Classes & Sessions';
+  if (clean.endsWith('/classes')) return role === 'staff' ? 'Classes & Schedule' : 'Classes & Sessions';
+  if (clean.endsWith('/subjects')) return 'My Profile';
+  if (clean.endsWith('/courses')) return role === 'student' ? 'My Learning' : 'Learning & Tracks';
+  if (clean.endsWith('/learning-tracks')) return 'Learning & Programmes';
+  if (clean.endsWith('/achievements')) return 'Achievements & Badges';
+  if (clean.endsWith('/edge-club')) return 'Resources & Studios';
+  if (clean === '/portal/staff/coding-lab') return 'Teaching & Learners';
   if (clean === '/portal/parent/coding-lab') return 'Coding Lab Progress';
   if (clean.endsWith('/coding-lab')) return 'Coding Lab';
-  if (clean.endsWith('/roster')) return 'Learners Roster';
-  if (clean.endsWith('/learner-progress')) return 'Learner Progress';
-  if (clean.endsWith('/links')) return 'Class Links';
-  if (clean.endsWith('/partnership')) return 'Programme & Billing';
+  if (clean.endsWith('/roster') || clean.endsWith('/learner-progress')) return 'Learners';
+  if (clean.endsWith('/links')) return 'Classes & Schedule';
+  if (clean.endsWith('/partnership')) return 'School Agreement & Billing';
 
   for (const group of navGroups) {
     for (const item of group.items) {
@@ -154,8 +164,8 @@ const isAlwaysPermittedRoute = (pathname: string): boolean => {
 const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { theme, toggleTheme } = useTheme();
   const { toast } = useToast();
+  const { workspaces } = useAuth();
   const {
     entitlement,
     loading: entitlementLoading,
@@ -437,14 +447,11 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
   }, [role]);
 
   const logout = async () => {
-    if (role === 'student' && !getActiveImpersonation()?.isMasquerading) {
-      await notifyBuildBudsStudentLogout();
-    }
-    await signOut(auth).catch(() => undefined);
-    clearAllPortalCaches();
-    window.dispatchEvent(new Event('jaystar:session-scope-changed'));
-    sessionStorage.clear();
-    navigate('/portal');
+    await performUnifiedLogout({
+      role,
+      skipBuildBudsNotify: Boolean(getActiveImpersonation()?.isMasquerading),
+    });
+    navigate('/portal', { replace: true });
   };
 
   useEffect(() => {
@@ -757,6 +764,7 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
               '/portal/staff/milestones': pendingPlr,
               '/portal/staff/assignments': pendingSub,
               '/portal/staff/exam-history': examAlerts,
+              '/portal/staff/students': pendingPlr + pendingSub + examAlerts,
             }));
           }
 
@@ -862,48 +870,27 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
   // Navigation Groups structured by task
   const navGroups: NavGroup[] = (() => {
     if (role === 'school') {
+      const schoolAcademicBadge =
+        (sidebarBadgeCounts['/portal/school/exams'] || 0) +
+        (sidebarBadgeCounts['/portal/school/exam-history'] || 0);
       return [
         {
-          label: 'Overview',
+          label: 'Workspace',
           items: [
             { name: 'Dashboard', path: '/portal/school', icon: <LayoutDashboard size={19} />, desc: 'School administration overview', tourId: 'nav-dashboard' },
-            { name: 'Class Schedules', path: '/portal/school/schedules', icon: <CalendarDays size={19} />, desc: 'Programme timetables & sessions', tourId: 'nav-schedules' }
+            { name: 'Learners', path: '/portal/school/roster', icon: <Users size={19} />, desc: 'Roster, onboarding, access codes & learner insights', tourId: 'nav-roster' },
+            { name: 'Academic Management', path: '/portal/school/exams', icon: <ClipboardCheck size={19} />, desc: 'Assessments, history, performance reports & verification', tourId: 'nav-exams', badgeCount: schoolAcademicBadge },
+            { name: 'Classes & Schedule', path: '/portal/school/schedules', icon: <CalendarDays size={19} />, desc: 'Timetables, school calendar & educational portals', tourId: 'nav-schedules' },
+            { name: 'Resources', path: '/portal/school/resources', icon: <Library size={19} />, desc: 'Institutional curriculum and learning materials', tourId: 'nav-resources' },
+            { name: 'School Agreement & Billing', path: '/portal/school/payments', icon: <Wallet size={19} />, desc: 'Invoices, school agreements & partnership summary', tourId: 'nav-payments' }
           ]
         },
         {
-          label: 'Academics',
+          label: 'Account',
           items: [
-            { name: 'Assessment Overview', path: '/portal/school/exams', icon: <FileText size={19} />, desc: 'School assessment management', tourId: 'nav-exams' },
-            { name: 'Assessment History', path: '/portal/school/exam-history', icon: <History size={19} />, desc: 'Submissions & past assessment records', tourId: 'nav-exam-history' },
-            { name: 'Learner Progress', path: '/portal/school/learner-progress', icon: <ChartNoAxesColumn size={19} />, desc: 'Assignments, activities, tests, assessments & attendance', tourId: 'nav-learner-progress' },
-            { name: 'Reference Lookup', path: '/portal/school/reference-lookup', icon: <ShieldCheck size={19} />, desc: 'Search & verify JDI report and resource reference numbers', tourId: 'nav-reference-lookup' }
-          ]
-        },
-        {
-          label: 'People',
-          items: [
-            { name: 'Learners Roster', path: '/portal/school/roster', icon: <Users size={19} />, desc: 'Student directory and class assignments', tourId: 'nav-roster' },
-            { name: 'Student Access', path: '/portal/school/credentials', icon: <UserRoundCog size={19} />, desc: 'Access credentials & passcodes', tourId: 'nav-credentials' }
-          ]
-        },
-        {
-          label: 'Finance & Agreements',
-          items: [
-            { name: 'Fees & Payments', path: '/portal/school/payments', icon: <Wallet size={19} />, desc: 'Institutional fees & payments', tourId: 'nav-payments' },
-            { name: 'Agreements', path: '/portal/school/agreements', icon: <FileCheck2 size={19} />, desc: 'Proposals, communiqués & school contracts', tourId: 'nav-agreements' }
-          ]
-        },
-        {
-          label: 'Institutional Resources',
-          items: [
-            { name: 'Institutional Resources', path: '/portal/school/resources', icon: <Library size={19} />, desc: 'Learning resources & curriculum material', tourId: 'nav-resources' }
-          ]
-        },
-        {
-          label: 'Administration',
-          items: [
-            { name: 'Help & Support', path: '/portal/school/support', icon: <Headset size={19} />, desc: 'Institutional support & help desk', tourId: 'nav-support' },
-            { name: 'Settings', path: '/portal/school/settings', icon: <Settings size={19} />, desc: 'School preferences & configuration', tourId: 'nav-settings' }
+            { name: 'School Profile', path: '/portal/school/profile', icon: <Building2 size={19} />, desc: 'School identity, logo & contact details', tourId: 'nav-profile' },
+            { name: 'Settings', path: '/portal/school/settings', icon: <Settings size={19} />, desc: 'Account preferences, security & notifications', tourId: 'nav-settings' },
+            { name: 'Help & Support', path: '/portal/school/support', icon: <Headset size={19} />, desc: 'Institutional support & help desk', tourId: 'nav-support' }
           ]
         }
       ];
@@ -952,129 +939,119 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
         ];
       }
 
-      const academicItems: NavItem[] = [
-        { name: 'Learning & Tracks', path: '/portal/student/courses', icon: <GraduationCap size={19} />, desc: 'Curriculum, tracks & discovery', tourId: 'nav-courses' },
-        { name: 'Assessments & Work', path: '/portal/student/assessments', icon: <ClipboardCheck size={19} />, desc: 'Assignments, activities, tests & exams', tourId: 'nav-assessments' }
-      ];
-      if (showEdClubNav) {
-        academicItems.push({ name: 'Ed Club', path: '/portal/student/edge-club', icon: <Keyboard size={19} />, desc: 'Keyboarding & speed typing portal', tourId: 'nav-edge-club' });
-      }
-      if (CODING_LAB_CONFIG.enabled) {
-        academicItems.push({ name: 'Coding Lab', path: '/coding-lab', icon: <Code2 size={19} />, desc: '3D game-based programming centre', tourId: 'nav-coding-lab' });
-      }
-
-      const scheduleItems: NavItem[] = [];
-      if (!onlineStudent) {
-        scheduleItems.push({ name: 'Class Schedules', path: '/portal/student/schedules', icon: <CalendarDays size={19} />, desc: 'Programme timetable & class status', tourId: 'nav-schedules' });
-      }
-      if (!physicalStudent) {
-        scheduleItems.push({ name: 'Live Classrooms', path: '/portal/student/live-classrooms', icon: <Radio size={19} />, desc: 'Live online lessons & sessions', tourId: 'nav-live-classrooms' });
-      }
-
-      const groups: NavGroup[] = [
+      const studentWorkspaceItems: NavItem[] = [
         {
-          label: 'Overview',
-          items: [{ name: 'Dashboard', path: '/portal/student', icon: <LayoutDashboard size={19} />, desc: 'Student portal overview', tourId: 'nav-dashboard' }]
+          name: 'Dashboard',
+          path: '/portal/student',
+          icon: <LayoutDashboard size={19} />,
+          desc: 'Student portal overview & today’s agenda',
+          tourId: 'nav-dashboard',
         },
         {
-          label: 'Academics',
-          items: academicItems
-        }
+          name: 'My Learning',
+          path: '/portal/student/courses',
+          icon: <GraduationCap size={19} />,
+          desc: 'Learning tracks, assessments, assignments & milestones',
+          tourId: 'nav-courses',
+        },
+        {
+          name: 'Classes & Sessions',
+          path: onlineStudent ? '/portal/student/live-classrooms' : '/portal/student/schedules',
+          icon: onlineStudent ? <Radio size={19} /> : <CalendarDays size={19} />,
+          desc: onlineStudent
+            ? 'Live online classrooms & lesson join links'
+            : physicalStudent
+            ? 'Studio timetable & class schedule'
+            : 'Class schedules, calendar & live classrooms',
+          tourId: onlineStudent ? 'nav-live-classrooms' : 'nav-schedules',
+        },
+        {
+          name: 'Achievements & Badges',
+          path: '/portal/student/achievements',
+          icon: <Trophy size={19} />,
+          desc: 'Mastery milestones, badges & certificates',
+          tourId: 'nav-achievements',
+        },
+        {
+          name: 'Resources & Studios',
+          path: '/portal/student/resources',
+          icon: <BookOpen size={19} />,
+          desc: showEdClubNav
+            ? 'Lesson notes, study files & Ed Club typing studio'
+            : 'Lesson notes, guides & study materials',
+          tourId: 'nav-resources',
+        },
       ];
 
-      if (scheduleItems.length > 0) {
-        groups.push({ label: 'Classes & Sessions', items: scheduleItems });
-      }
-
-      groups.push({
-        label: 'Progress & Materials',
-        items: [
-          { name: 'Achievements & Badges', path: '/portal/student/achievements', icon: <Trophy size={19} />, desc: 'Mastery, badges & certificates', tourId: 'nav-achievements' },
-          { name: 'Lesson Resources', path: '/portal/student/resources', icon: <BookOpen size={19} />, desc: 'Lesson notes & materials', tourId: 'nav-resources' },
-          { name: 'Build Buds', path: '/sso/build-buds', icon: <BuildBudsLogoContainer size="xs" />, desc: 'Linked student community & project showcase', tourId: 'nav-build-buds' }
-        ]
-      });
-
-      if ((studentBillingUnlocked || individualOnboarding.isIndividualSelfRegistered) && !parentEnrolledStudent) {
-        groups.push({
-          label: 'Finance & Agreements',
-          items: [
-            { name: 'Agreements & Documents', path: '/portal/student/agreements', icon: <FileCheck2 size={19} />, desc: 'Programme contracts & signed documents', tourId: 'nav-agreements' },
-            { name: 'Billing Center', path: '/portal/student/payments', icon: <CreditCard size={19} />, desc: 'Personal billing & programme fees', tourId: 'nav-payments' }
-          ]
+      if (CODING_LAB_CONFIG.enabled) {
+        studentWorkspaceItems.push({
+          name: 'Coding Lab',
+          path: '/coding-lab',
+          icon: <Code2 size={19} />,
+          desc: '3D game-based programming centre',
+          tourId: 'nav-coding-lab',
         });
       }
 
-      groups.push({
-        label: 'Administration',
-        items: [
-          { name: 'Help & Support', path: '/portal/student/support', icon: <Headset size={19} />, desc: 'Help desk & live support chat', tourId: 'nav-support' },
-          { name: 'Settings', path: '/portal/student/settings', icon: <Settings size={19} />, desc: 'Account preferences', tourId: 'nav-settings' }
-        ]
+      studentWorkspaceItems.push({
+        name: 'Build Buds',
+        path: '/sso/build-buds',
+        icon: <BuildBudsLogoContainer size="xs" />,
+        desc: 'Linked student community & project showcase',
+        tourId: 'nav-build-buds',
       });
 
-      return groups;
+      if ((studentBillingUnlocked || individualOnboarding.isIndividualSelfRegistered) && !parentEnrolledStudent) {
+        studentWorkspaceItems.push({
+          name: 'Agreements & Billing',
+          path: '/portal/student/payments',
+          icon: <CreditCard size={19} />,
+          desc: 'Programme agreements, personal fees & receipts',
+          tourId: 'nav-payments',
+        });
+      }
+
+      return [
+        {
+          label: 'Learning',
+          items: studentWorkspaceItems,
+        },
+        {
+          label: 'Account',
+          items: [
+            { name: 'Settings', path: '/portal/student/settings', icon: <Settings size={19} />, desc: 'Profile, appearance & account security', tourId: 'nav-settings' },
+            { name: 'Help & Support', path: '/portal/student/support', icon: <Headset size={19} />, desc: 'Help desk & live support chat', tourId: 'nav-support' },
+          ],
+        },
+      ];
     }
 
     if (role === 'staff') {
       return [
         {
-          label: 'Overview',
+          label: 'Workspace',
           items: [
-            { name: 'Dashboard', path: '/portal/staff', icon: <LayoutDashboard size={19} />, desc: 'Assigned schools, schedules & reminders', tourId: 'nav-dashboard' },
-            { name: 'Assigned Learners', path: '/portal/staff/students', icon: <Users size={19} />, desc: 'School-assigned & private learners roster', tourId: 'nav-students' }
+            { name: 'Dashboard', path: '/portal/staff', icon: <LayoutDashboard size={19} />, desc: 'Assigned schools, analytics & upcoming sessions', tourId: 'nav-dashboard' },
+            {
+              name: 'Teaching & Learners',
+              path: '/portal/staff/students',
+              icon: <Users size={19} />,
+              desc: staffCodingStudioAccess
+                ? 'Learners, assessments, milestones, Coding Studio & reports'
+                : 'Learners, assessments, assignments, milestones & reports',
+              tourId: 'nav-students',
+            },
+            { name: 'Classes & Schedule', path: '/portal/staff/classes', icon: <CalendarDays size={19} />, desc: 'Class schedules, attendance, live rooms & calendar', tourId: 'nav-classes' },
+            { name: 'Resources', path: '/portal/staff/resources', icon: <BookOpen size={19} />, desc: 'Distribute documents, videos, guides & links', tourId: 'nav-resources' },
+            { name: 'Earnings & Payments', path: '/portal/staff/payments', icon: <WalletCards size={19} />, desc: 'Tutor wallet, payouts & agreements', tourId: 'nav-payments' }
           ]
         },
         {
-          label: 'Teaching & Schedule',
+          label: 'Account',
           items: [
-            { name: 'Live Classes', path: '/portal/staff/classes', icon: <Radio size={19} />, desc: 'Teaching roster, schedules & attendance', tourId: 'nav-classes' },
-            { name: 'Calendar', path: '/portal/staff/calendar', icon: <CalendarDays size={19} />, desc: 'Teaching timetable', tourId: 'nav-calendar' }
-          ]
-        },
-        {
-          label: 'Academics & Assessments',
-          items: [
-            { name: 'Assessments', path: '/portal/staff/assessments', icon: <ClipboardCheck size={19} />, desc: 'Create & manage assignments, activities, tests & assessments', tourId: 'nav-assessments' },
-            ...(CODING_LAB_CONFIG.enabled
-              ? [
-                  {
-                    name: 'Coding Lab',
-                    path: '/coding-lab',
-                    icon: <Code2 size={19} />,
-                    desc: staffCodingStudioAccess
-                      ? 'Play 3D coding challenges & access Coding Studio'
-                      : 'Play 3D coding challenges & experience what learners see',
-                    tourId: 'nav-coding-lab',
-                  },
-                ]
-              : []),
-            { name: 'Assessment History', path: '/portal/staff/exam-history', icon: <History size={19} />, desc: 'Review history across assignments, activities, tests & assessments', tourId: 'nav-exam-history' },
-            { name: 'Academic Reporting', path: '/portal/staff/academic-reporting', icon: <FileText size={19} />, desc: 'Grading profiles, reference lookup & official performance reports', tourId: 'nav-academic-reporting' },
-            { name: 'Reference Lookup', path: '/portal/staff/reference-lookup', icon: <ShieldCheck size={19} />, desc: 'Search & verify JDI report and resource reference numbers', tourId: 'nav-reference-lookup' },
-            { name: 'Assignments & Review', path: '/portal/staff/assignments', icon: <FileText size={19} />, desc: 'Assign & grade individual student coursework', tourId: 'nav-assignments' },
-            { name: 'Milestone Roadmap', path: '/portal/staff/milestones', icon: <GraduationCap size={19} />, desc: 'Track learner & school curriculum milestones', tourId: 'nav-milestones' }
-          ]
-        },
-        {
-          label: 'People & Resources',
-          items: [
-            { name: 'Student Access', path: '/portal/staff/credentials', icon: <KeyRound size={19} />, desc: 'Issue & manage learner access codes', tourId: 'nav-credentials' },
-            { name: 'Lesson Resources', path: '/portal/staff/resources', icon: <BookOpen size={19} />, desc: 'Distribute documents, images, videos & links', tourId: 'nav-resources' }
-          ]
-        },
-        {
-          label: 'Finance & Agreements',
-          items: [
-            { name: 'Billing / Fees', path: '/portal/staff/payments', icon: <WalletCards size={19} />, desc: 'Tutor ledger & payouts', tourId: 'nav-payments' },
-            { name: 'Agreements', path: '/portal/staff/agreements', icon: <FileCheck2 size={19} />, desc: 'Proposals, communiqués & tutor contracts', tourId: 'nav-agreements' }
-          ]
-        },
-        {
-          label: 'Administration',
-          items: [
-            { name: 'Help & Support', path: '/portal/staff/support', icon: <Headset size={19} />, desc: 'Help desk & live support chat', tourId: 'nav-support' },
-            { name: 'Settings', path: '/portal/staff/settings', icon: <Settings size={19} />, desc: 'Account preferences', tourId: 'nav-settings' }
+            { name: 'My Profile', path: '/portal/staff/profile', icon: <UserCircle2 size={19} />, desc: 'Tutor profile, portrait & subjects you teach', tourId: 'nav-profile' },
+            { name: 'Settings', path: '/portal/staff/settings', icon: <Settings size={19} />, desc: 'Appearance, security & notification preferences', tourId: 'nav-settings' },
+            { name: 'Help & Support', path: '/portal/staff/support', icon: <Headset size={19} />, desc: 'Help desk & live support chat', tourId: 'nav-support' }
           ]
         }
       ];
@@ -1083,20 +1060,14 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
     if (role === 'parent') {
       return [
         {
-          label: 'Overview',
-          items: [{ name: 'Dashboard', path: '/portal/parent', icon: <LayoutDashboard size={19} />, desc: 'Parent dashboard', tourId: 'nav-dashboard' }]
-        },
-        {
-          label: 'Learning & Schedules',
+          label: 'Family & Learning',
           items: [
-            { name: 'Learning & Tracks', path: '/portal/parent/learning-tracks', icon: <GraduationCap size={19} />, desc: 'Linked children tracks & programme enrolment', tourId: 'nav-learning-tracks' },
-            { name: 'Class Schedules', path: '/portal/parent/schedules', icon: <CalendarDays size={19} />, desc: 'Class timetable and session status', tourId: 'nav-schedules' },
-            { name: 'Resources', path: '/portal/parent/resources', icon: <BookOpen size={19} />, desc: 'Learning materials', tourId: 'nav-resources' }
-          ]
-        },
-        {
-          label: 'Academics & Performance',
-          items: [
+            { name: 'Dashboard', path: '/portal/parent', icon: <LayoutDashboard size={19} />, desc: 'Family overview, upcoming classes & alerts', tourId: 'nav-dashboard' },
+            { name: 'Children & Family', path: '/portal/parent/children', icon: <Users size={19} />, desc: 'Linked children, access codes, enrolments & reports', tourId: 'nav-children' },
+            { name: 'Learning & Programmes', path: '/portal/parent/learning-tracks', icon: <GraduationCap size={19} />, desc: 'Children’s learning tracks & programme enrolment', tourId: 'nav-learning-tracks' },
+            { name: 'Academic Progress', path: '/portal/parent/examinations', icon: <ClipboardCheck size={19} />, desc: 'Released results, assessments, assignments & milestones', tourId: 'nav-examinations' },
+            { name: 'Classes & Schedule', path: '/portal/parent/schedules', icon: <CalendarDays size={19} />, desc: 'Weekly timetables & session status', tourId: 'nav-schedules' },
+            { name: 'Resources', path: '/portal/parent/resources', icon: <BookOpen size={19} />, desc: 'Shared lesson notes & learning materials', tourId: 'nav-resources' },
             ...(CODING_LAB_CONFIG.enabled
               ? [
                   {
@@ -1108,25 +1079,16 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
                   },
                 ]
               : []),
-            { name: 'Assignments', path: '/portal/parent/assignments', icon: <ClipboardCheck size={19} />, desc: 'Track assigned work', tourId: 'nav-assignments' },
-            { name: 'Assessments & Quizzes', path: '/portal/parent/assessments', icon: <ClipboardCheck size={19} />, desc: 'View learning assessments', tourId: 'nav-assessments' },
-            { name: 'Assessment Results', path: '/portal/parent/examinations', icon: <FileCheck2 size={19} />, desc: 'View released results for linked children', tourId: 'nav-examinations' }
-          ]
+            { name: 'Billing & Agreements', path: '/portal/parent/payments', icon: <CreditCard size={19} />, desc: 'Tuition invoices, verified receipts & family agreements', tourId: 'nav-payments' },
+          ],
         },
         {
-          label: 'Finance & Agreements',
+          label: 'Account',
           items: [
-            { name: 'Payments & Fees', path: '/portal/parent/payments', icon: <CreditCard size={19} />, desc: 'Invoices & statements', tourId: 'nav-payments' },
-            { name: 'Agreements', path: '/portal/parent/agreements', icon: <FileCheck2 size={19} />, desc: 'Proposals, communiqués & family agreements', tourId: 'nav-agreements' }
-          ]
-        },
-        {
-          label: 'Administration',
-          items: [
+            { name: 'Settings', path: '/portal/parent/settings', icon: <Settings size={19} />, desc: 'Family profile, appearance & account security', tourId: 'nav-settings' },
             { name: 'Help & Support', path: '/portal/parent/support', icon: <Headset size={19} />, desc: 'Help desk & live support chat', tourId: 'nav-support' },
-            { name: 'Settings', path: '/portal/parent/settings', icon: <Settings size={19} />, desc: 'Account preferences', tourId: 'nav-settings' }
-          ]
-        }
+          ],
+        },
       ];
     }
 
@@ -1137,23 +1099,168 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
   const currentPageTitle = resolvePortalPageTitle(location.pathname, role, navGroups);
 
   const isItemActive = (path: string) => {
-    if (location.pathname === path) return true;
+    const clean = location.pathname.replace(/\/+$/, '') || `/portal/${role}`;
+    if (clean === path) return true;
     if (
       path === '/coding-lab' &&
-      (location.pathname === '/portal/staff/coding-lab' ||
-        location.pathname.startsWith('/portal/staff/coding-lab/'))
+      (clean === '/portal/staff/coding-lab' ||
+        clean.startsWith('/portal/staff/coding-lab/'))
     ) {
       return true;
     }
-    // Highlight Assessments in tutor sidebar when on /portal/staff/exams, /portal/staff/assignments, or /portal/staff/exam-authoring
-    if (
-      role === 'staff' &&
-      path === '/portal/staff/assessments' &&
-      (['/portal/staff/exams', '/portal/staff/assignments', '/portal/staff/exam-authoring'].includes(location.pathname))
-    ) {
-      return true;
+
+    if (role === 'staff') {
+      if (
+        path === '/portal/staff/students' &&
+        (
+          clean.startsWith('/portal/staff/students/') ||
+          clean.startsWith('/portal/staff/student/') ||
+          [
+            '/portal/staff/teaching',
+            '/portal/staff/credentials',
+            '/portal/staff/assessments',
+            '/portal/staff/exams',
+            '/portal/staff/exam-authoring',
+            '/portal/staff/assignments',
+            '/portal/staff/exam-history',
+            '/portal/staff/coding-lab',
+            '/portal/staff/milestones',
+            '/portal/staff/academic-reporting',
+            '/portal/staff/reference-lookup',
+          ].includes(clean)
+        )
+      ) {
+        return true;
+      }
+      if (
+        path === '/portal/staff/classes' &&
+        ['/portal/staff/calendar', '/portal/staff/classes-schedule'].includes(clean)
+      ) {
+        return true;
+      }
+      if (
+        path === '/portal/staff/payments' &&
+        ['/portal/staff/agreements', '/portal/staff/earnings'].includes(clean)
+      ) {
+        return true;
+      }
+      if (path === '/portal/staff/profile' && clean === '/portal/staff/subjects') {
+        return true;
+      }
     }
-    if (path !== `/portal/${role}` && location.pathname.startsWith(path + '/')) return true;
+
+    if (role === 'school') {
+      if (
+        path === '/portal/school/roster' &&
+        [
+          '/portal/school/learners',
+          '/portal/school/onboard-student',
+          '/portal/school/credentials',
+          '/portal/school/learner-progress',
+        ].includes(clean)
+      ) {
+        return true;
+      }
+      if (
+        path === '/portal/school/exams' &&
+        [
+          '/portal/school/academics',
+          '/portal/school/exam-history',
+          '/portal/school/assessments',
+          '/portal/school/reference-lookup',
+        ].includes(clean)
+      ) {
+        return true;
+      }
+      if (
+        path === '/portal/school/schedules' &&
+        [
+          '/portal/school/classes-schedule',
+          '/portal/school/calendar',
+          '/portal/school/links',
+        ].includes(clean)
+      ) {
+        return true;
+      }
+      if (
+        path === '/portal/school/payments' &&
+        [
+          '/portal/school/agreement-billing',
+          '/portal/school/agreements',
+          '/portal/school/partnership',
+        ].includes(clean)
+      ) {
+        return true;
+      }
+    }
+
+    if (role === 'student') {
+      if (
+        path === '/portal/student/courses' &&
+        [
+          '/portal/student/learning',
+          '/portal/student/assessments',
+          '/portal/student/exams',
+          '/portal/student/assignments',
+          '/portal/student/milestones',
+        ].includes(clean)
+      ) {
+        return true;
+      }
+      if (
+        (path === '/portal/student/schedules' || path === '/portal/student/live-classrooms') &&
+        [
+          '/portal/student/classes',
+          '/portal/student/schedules',
+          '/portal/student/calendar',
+          '/portal/student/live-classrooms',
+          '/portal/student/live-classes',
+        ].includes(clean)
+      ) {
+        return true;
+      }
+      if (
+        path === '/portal/student/resources' &&
+        ['/portal/student/hub', '/portal/student/edge-club'].includes(clean)
+      ) {
+        return true;
+      }
+      if (
+        !isRestrictedIndividualStudent &&
+        path === '/portal/student/payments' &&
+        ['/portal/student/billing', '/portal/student/agreements'].includes(clean)
+      ) {
+        return true;
+      }
+    }
+
+    if (role === 'parent') {
+      if (
+        path === '/portal/parent/examinations' &&
+        [
+          '/portal/parent/academics',
+          '/portal/parent/assessments',
+          '/portal/parent/assignments',
+          '/portal/parent/milestones',
+        ].includes(clean)
+      ) {
+        return true;
+      }
+      if (
+        path === '/portal/parent/schedules' &&
+        clean === '/portal/parent/calendar'
+      ) {
+        return true;
+      }
+      if (
+        path === '/portal/parent/payments' &&
+        ['/portal/parent/finance', '/portal/parent/agreements'].includes(clean)
+      ) {
+        return true;
+      }
+    }
+
+    if (path !== `/portal/${role}` && clean.startsWith(path + '/')) return true;
     return false;
   };
 
@@ -1529,16 +1636,10 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
               </Link>
             </Tooltip>
 
-            <Tooltip content={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} placement="bottom">
-              <button
-                type="button"
-                onClick={toggleTheme}
-                className="p-2 rounded-xl text-[#64748B] hover:text-[#1E293B] dark:text-slate-300 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                aria-label="Toggle theme"
-              >
-                {theme === 'dark' ? <Sun size={18} className="text-slate-200" /> : <Moon size={18} />}
-              </button>
-            </Tooltip>
+            <ThemeModeMenu
+              buttonClassName="p-2 rounded-xl text-[#64748B] hover:text-[#1E293B] dark:text-slate-300 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              iconSize={18}
+            />
 
             <div data-tour-id="header-notifications" className="flex items-center">
               <NotificationBell role={role} />
@@ -1575,6 +1676,15 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
                       <p className="font-bold text-[#14284B] dark:text-white truncate">{displayName}</p>
                       <p className="text-[11px] text-[#64748B] dark:text-slate-400 truncate">{userEmail || `${role} account`}</p>
                     </div>
+                    {(role === 'staff' || role === 'school') && (
+                      <Link
+                        to={`/portal/${role}/profile`}
+                        onClick={() => setShowProfileMenu(false)}
+                        className="flex items-center gap-2.5 px-4 py-2 text-[#14284B] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
+                        <UserCircle2 size={14} /> {role === 'school' ? 'School Profile' : 'My Profile'}
+                      </Link>
+                    )}
                     <Link
                       to={`/portal/${role}/settings`}
                       onClick={() => setShowProfileMenu(false)}
@@ -1582,6 +1692,15 @@ const PortalLayoutInner: React.FC<{ role: string }> = ({ role }) => {
                     >
                       <SlidersHorizontal size={14} /> Account Settings
                     </Link>
+                    {workspaces.length > 1 && !impersonation?.isMasquerading && (
+                      <Link
+                        to="/portal?switch=1"
+                        onClick={() => setShowProfileMenu(false)}
+                        className="flex items-center gap-2.5 px-4 py-2 text-[#14284B] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
+                        <ArrowLeftRight size={14} /> Switch workspace
+                      </Link>
+                    )}
                     <button
                       type="button"
                       onClick={() => {

@@ -23,6 +23,7 @@ import {
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
+import { WebsiteContentWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 import CloudinaryImageUpload from '../../components/common/CloudinaryImageUpload';
 import {
   PRIMARY_PROGRAM_ROOTS,
@@ -377,6 +378,7 @@ export const AdminPromotions: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      <WebsiteContentWorkspaceNav />
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { 
   collection, getDocs, getDoc, addDoc, deleteDoc, doc, 
   setDoc, query, serverTimestamp, updateDoc, where, limit
@@ -18,7 +18,7 @@ import {
   CreditCard, Bell, ShieldCheck, Check,
   Users, Code, ChevronRight, ChevronLeft, Edit3, Send, UserCheck, AlertTriangle,
   Calendar, CheckCircle2, History as HistoryIcon, Lock, Unlock,
-  RotateCcw, Keyboard, Video, ClipboardCheck, Sliders
+  RotateCcw, Keyboard, Video, ClipboardCheck, Sliders, Archive
 } from 'lucide-react';
 import { formatNaira, billingPost } from '../../lib/billing';
 import { invalidatePortalCacheByTag } from '../../lib/portalDataCache';
@@ -229,8 +229,27 @@ const DEFAULT_SCHOOLS: SchoolData[] = [];
 const inputClass = 'w-full px-3.5 py-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-950/80 text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:ring-2 focus:ring-brand-red focus:border-brand-red transition-all';
 const labelClass = 'block text-[11px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5';
 
+const redactDiagnosticObject = (value: unknown, depth = 0): unknown => {
+  if (depth > 6 || value === null || value === undefined) return value;
+  if (Array.isArray(value)) return value.map((item) => redactDiagnosticObject(item, depth + 1));
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (/(secret|token|password|hash|apikey|privatekey|credential)/i.test(k)) {
+        out[k] = '[REDACTED]';
+      } else {
+        out[k] = redactDiagnosticObject(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return value;
+};
+
 const AdminSchools: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const deepLinkSchoolId = searchParams.get('schoolId');
   const { toast } = useToast();
   const isSuperAdmin =
     ['super_admin', 'superadmin'].includes(String(sessionStorage.getItem('userRole') || '').toLowerCase()) ||
@@ -241,7 +260,22 @@ const AdminSchools: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [selectedSchoolId, setSelectedSchoolId] = useState<string | null>(null);
-  const [activeSchoolTab, setActiveSchoolTab] = useState<'profile' | 'programs' | 'tutors' | 'billing' | 'passcodes' | 'resources' | 'cadets' | 'raw'>('profile');
+  const [activeSchoolTab, setActiveSchoolTab] = useState<'profile' | 'programs' | 'tutors' | 'billing' | 'passcodes' | 'resources' | 'cadets'>('profile');
+  const [showDiagnosticsModal, setShowDiagnosticsModal] = useState(false);
+  const [archivingSchool, setArchivingSchool] = useState(false);
+
+  // Canonical School 360 deep-link support (/admin/schools?schoolId=...)
+  useEffect(() => {
+    if (!deepLinkSchoolId || schools.length === 0) return;
+    const match = schools.find(
+      (s) =>
+        s.id === deepLinkSchoolId ||
+        String(s.schoolCode || '').toLowerCase() === deepLinkSchoolId.toLowerCase()
+    );
+    if (match) {
+      setSelectedSchoolId(match.id);
+    }
+  }, [deepLinkSchoolId, schools]);
 
   // Sub-stores for selected school
   const [passcodes, setPasscodes] = useState<ExamPasscode[]>([]);
@@ -531,9 +565,48 @@ const AdminSchools: React.FC = () => {
     }
   };
 
-  // Delete a school and its linked portal data through the super-admin backend.
+  // Safe primary lifecycle action: Archive or Restore school while preserving all historical student, payment, and assessment records.
+  const handleArchiveOrRestoreSchool = async () => {
+    if (!selectedSchool) return;
+    const isCurrentlyArchived = String(selectedSchool.status || '').toUpperCase() === 'ARCHIVED';
+    const nextStatus = isCurrentlyArchived ? 'ACTIVE' : 'ARCHIVED';
+    setArchivingSchool(true);
+    try {
+      await setDoc(
+        doc(db, 'schools', selectedSchool.id),
+        sanitizeForFirestore({
+          status: nextStatus,
+          archivedAt: isCurrentlyArchived ? null : serverTimestamp(),
+          archivedBy: isCurrentlyArchived ? null : auth.currentUser?.uid || 'admin',
+          updatedAt: serverTimestamp(),
+        }),
+        { merge: true }
+      );
+      setSchools((prev) =>
+        prev.map((s) => (s.id === selectedSchool.id ? { ...s, status: nextStatus } : s))
+      );
+      setProfileForm((prev) => ({ ...prev, status: nextStatus }));
+      toast.success(
+        isCurrentlyArchived
+          ? `${selectedSchool.name} restored to ACTIVE status.`
+          : `${selectedSchool.name} archived. Portal access is suspended while preserving all historical student, assessment, and payment records.`
+      );
+      setShowDeleteSchoolModal(false);
+    } catch (err) {
+      console.error('Archive/restore school failed:', err);
+      toast.error(err instanceof Error ? err.message : 'Unable to update school lifecycle status.');
+    } finally {
+      setArchivingSchool(false);
+    }
+  };
+
+  // Super-Admin-only permanent deletion: blocks silent destruction when historical student, assessment, or payment records exist.
   const handleDeleteSchool = async () => {
     if (!selectedSchool) return;
+    if (!isSuperAdmin) {
+      toast.error('Only Super Administrators can permanently remove a school record.');
+      return;
+    }
     if (deleteConfirmationInput.trim() !== selectedSchool.name.trim()) {
       toast.error('Type the exact school name to confirm deletion.');
       return;
@@ -541,10 +614,28 @@ const AdminSchools: React.FC = () => {
 
     setDeletingSchool(true);
     try {
-      // Cascade the school's Firestore portal records before deleting the school document.
-      // Firebase Auth accounts are intentionally not deleted from the client; their portal profile is removed.
-      const linkedCollections = ['students', 'individualStudents', 'users', 'schoolPasscodes', 'schoolLinks', 'schoolExams', 'schoolResources', 'schoolOnboarding', 'classSchedules', 'payments', 'schoolPrograms'];
-      for (const collectionName of linkedCollections) {
+      const [studentsSnap, indStudentsSnap, paymentsSnap, examsSnap] = await Promise.all([
+        getDocs(query(collection(db, 'students'), where('schoolId', '==', selectedSchool.id), limit(1))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'individualStudents'), where('schoolId', '==', selectedSchool.id), limit(1))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'payments'), where('schoolId', '==', selectedSchool.id), limit(1))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'schoolExams'), where('schoolId', '==', selectedSchool.id), limit(1))).catch(() => ({ docs: [] } as any)),
+      ]);
+
+      const hasProtectedHistory =
+        studentsSnap.docs.length > 0 ||
+        indStudentsSnap.docs.length > 0 ||
+        paymentsSnap.docs.length > 0 ||
+        examsSnap.docs.length > 0;
+
+      if (hasProtectedHistory) {
+        toast.error(
+          'Permanent deletion blocked because this school has linked historical student, assessment, or payment records. Use Archive School instead to preserve institutional history.'
+        );
+        return;
+      }
+
+      const safeShellCollections = ['schoolPasscodes', 'schoolOnboarding'];
+      for (const collectionName of safeShellCollections) {
         const snap = await getDocs(query(collection(db, collectionName), where('schoolId', '==', selectedSchool.id))).catch(() => ({ docs: [] } as any));
         for (const item of snap.docs) await deleteDoc(doc(db, collectionName, item.id));
       }
@@ -555,7 +646,12 @@ const AdminSchools: React.FC = () => {
       setSelectedSchoolId(null);
       setShowDeleteSchoolModal(false);
       setDeleteConfirmationInput('');
-      toast.success(`${deletedName} and its linked school portal records were deleted.`);
+      if (searchParams.has('schoolId')) {
+        const next = new URLSearchParams(searchParams);
+        next.delete('schoolId');
+        setSearchParams(next, { replace: true });
+      }
+      toast.success(`${deletedName} (empty shell record) was permanently removed.`);
     } catch (err) {
       console.error('Delete school failed:', err);
       toast.error(err instanceof Error ? err.message : 'Unable to delete school.');
@@ -1474,14 +1570,37 @@ const AdminSchools: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setShowDeleteSchoolModal(true)}
-                className="min-h-10 px-3.5 rounded-xl border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer"
+                disabled={archivingSchool}
+                onClick={() => void handleArchiveOrRestoreSchool()}
+                className="min-h-10 px-3.5 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/50 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-60"
               >
-                <Trash2 size={14} /> Delete School
+                {archivingSchool ? <Loader2 size={14} className="animate-spin" /> : <Archive size={14} />}
+                {String(selectedSchool.status || '').toUpperCase() === 'ARCHIVED' ? 'Restore School' : 'Archive School'}
               </button>
+
+              {isSuperAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setShowDiagnosticsModal(true)}
+                  className="min-h-10 px-3 rounded-xl border border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer"
+                  title="Super-Admin read-only diagnostics"
+                >
+                  <Code size={14} /> Diagnostics
+                </button>
+              )}
+
+              {isSuperAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteSchoolModal(true)}
+                  className="min-h-10 px-3.5 rounded-xl border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+                >
+                  <Trash2 size={14} /> Remove School
+                </button>
+              )}
 
               <button
                 type="button"
@@ -1497,7 +1616,7 @@ const AdminSchools: React.FC = () => {
                     phone: selectedSchool.phone,
                   });
                 }}
-                className="min-h-10 px-3.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs shadow-2xs flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+                className="min-h-10 px-3.5 rounded-xl bg-[#14284B] hover:bg-[#1E3A6D] text-white font-bold text-xs shadow-2xs flex items-center gap-1.5 transition-all cursor-pointer"
               >
                 <UserCheck size={14} /> Support Access
               </button>
@@ -1522,26 +1641,25 @@ const AdminSchools: React.FC = () => {
             </div>
           </div>
 
-          {/* School Workspace Scoped Tabs */}
-          <div className="flex items-center gap-2 border-b border-slate-200/80 dark:border-slate-800 pb-2 overflow-x-auto">
+          {/* School 360 Workspace Tabs (7 Billing-Aligned Operational Sections — Diagnostics Separated for Super Admin) */}
+          <div className="flex items-center gap-1 border-b border-slate-200 dark:border-zinc-800 pb-3 overflow-x-auto">
             {[
-              { id: 'profile', label: 'Overview & Profile', icon: <School size={15} /> },
-              { id: 'programs', label: `Undergoing Programmes (${programsList.length})`, icon: <BookOpen size={15} /> },
-              { id: 'tutors', label: `Assigned Tutors & Payouts`, icon: <Users size={15} /> },
-              { id: 'billing', label: 'Billing & Custom Fees', icon: <CreditCard size={15} /> },
-              { id: 'passcodes', label: `Exam Passcodes (${passcodes.length})`, icon: <Key size={15} /> },
-              { id: 'resources', label: `Curriculum & Links (${resources.length})`, icon: <FileText size={15} /> },
-              { id: 'cadets', label: `Enrolled Students (${cadets.length})`, icon: <Users size={15} /> },
-              { id: 'raw', label: 'Firestore Data', icon: <Code size={15} /> }
+              { id: 'profile', label: 'Overview & Profile', icon: <School size={14} /> },
+              { id: 'programs', label: `Programmes & Curriculum (${programsList.length})`, icon: <BookOpen size={14} /> },
+              { id: 'tutors', label: 'Faculty & Assignments', icon: <Users size={14} /> },
+              { id: 'cadets', label: `Enrolled Students (${cadets.length})`, icon: <Users size={14} /> },
+              { id: 'passcodes', label: `Assessments & Access (${passcodes.length})`, icon: <Key size={14} /> },
+              { id: 'resources', label: `Resources (${resources.length})`, icon: <FileText size={14} /> },
+              { id: 'billing', label: 'Institutional Billing', icon: <CreditCard size={14} /> },
             ].map(tab => (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveSchoolTab(tab.id as any)}
-                className={`min-h-10 px-4 py-2 rounded-xl text-xs font-black whitespace-nowrap flex items-center gap-2 transition-all ${
+                className={`shrink-0 px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap flex items-center gap-2 transition-colors cursor-pointer ${
                   activeSchoolTab === tab.id
-                    ? 'bg-brand-red text-white shadow-sm shadow-red-500/20'
-                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    ? 'bg-[#14284B] text-white dark:bg-white dark:text-[#14284B]'
+                    : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800/80'
                 }`}
               >
                 {tab.icon} {tab.label}
@@ -1551,61 +1669,86 @@ const AdminSchools: React.FC = () => {
 
           {showDeleteSchoolModal && selectedSchool && (
             <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-              <div className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl border border-red-200 dark:border-red-900/50 shadow-2xl p-6 md:p-7">
+              <div className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-zinc-800 shadow-2xl p-6 md:p-7">
                 <div className="flex items-start gap-4">
-                  <div className="w-11 h-11 rounded-2xl bg-red-100 dark:bg-red-950/50 text-red-700 dark:text-red-400 flex items-center justify-center shrink-0">
+                  <div className="w-11 h-11 rounded-2xl bg-red-100 dark:bg-red-950/50 text-[#B91C1C] dark:text-red-400 flex items-center justify-center shrink-0">
                     <AlertTriangle size={22} />
                   </div>
                   <div className="min-w-0">
-                    <h2 className="text-lg font-black text-slate-900 dark:text-white">Delete school permanently?</h2>
+                    <h2 className="text-lg font-black text-slate-900 dark:text-white">School Lifecycle &amp; Removal</h2>
                     <p className="text-xs leading-5 text-slate-500 dark:text-slate-400 mt-1">
-                      This removes <strong className="text-slate-900 dark:text-white">{selectedSchool.name}</strong>, its onboarded students, linked school users, school resources, sessions, payments and other school-scoped portal records. Linked Firebase login accounts are also removed.
+                      <strong className="text-slate-900 dark:text-white">Archiving is strongly recommended</strong> so all historical student records, assessments, payments, and audit logs remain intact.
                     </p>
                   </div>
                 </div>
 
-                <div className="mt-5 p-4 rounded-2xl bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/50">
-                  <p className="text-[11px] font-black uppercase tracking-wider text-red-700 dark:text-red-400">Permanent action</p>
-                  <p className="text-xs text-red-800 dark:text-red-300 mt-1">
-                    This cannot be undone from the admin portal.
-                  </p>
+                {/* Dependency Safety Summary */}
+                <div className="mt-4 grid grid-cols-2 gap-2.5">
+                  <div className="p-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950/60">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Enrolled Students</p>
+                    <p className="text-base font-black tabular-nums text-[#14284B] dark:text-white mt-0.5">{cadets.length}</p>
+                  </div>
+                  <div className="p-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950/60">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Payment Records</p>
+                    <p className="text-base font-black tabular-nums text-[#14284B] dark:text-white mt-0.5">{payments.length}</p>
+                  </div>
                 </div>
 
-                <div className="mt-5">
-                  <label className={labelClass}>
-                    Type <span className="text-red-600 dark:text-red-400 normal-case tracking-normal">{selectedSchool.name}</span> to confirm
-                  </label>
-                  <input
-                    autoFocus
-                    value={deleteConfirmationInput}
-                    onChange={e => setDeleteConfirmationInput(e.target.value)}
-                    placeholder={selectedSchool.name}
-                    className={inputClass}
-                    disabled={deletingSchool}
-                  />
-                </div>
+                {(cadets.length > 0 || payments.length > 0) ? (
+                  <div className="mt-4 p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-900/50">
+                    <p className="text-[11px] font-black uppercase tracking-wider text-amber-800 dark:text-amber-300">Historical Records Protected</p>
+                    <p className="text-xs text-amber-900 dark:text-amber-200 mt-1 leading-relaxed">
+                      Because <strong className="font-bold">{selectedSchool.name}</strong> has historical students or payment records, permanent deletion is disabled to prevent data loss. Archive the school instead to suspend portal access safely.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="mt-4">
+                    <label className={labelClass}>
+                      Type <span className="text-[#B91C1C] dark:text-red-400 normal-case tracking-normal">{selectedSchool.name}</span> to permanently remove this empty school record
+                    </label>
+                    <input
+                      autoFocus
+                      value={deleteConfirmationInput}
+                      onChange={e => setDeleteConfirmationInput(e.target.value)}
+                      placeholder={selectedSchool.name}
+                      className={inputClass}
+                      disabled={deletingSchool}
+                    />
+                  </div>
+                )}
 
-                <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-3 mt-6">
+                <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 mt-6">
                   <button
                     type="button"
                     onClick={() => {
                       setShowDeleteSchoolModal(false);
                       setDeleteConfirmationInput('');
                     }}
-                    disabled={deletingSchool}
-                    className="min-h-11 px-5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    disabled={deletingSchool || archivingSchool}
+                    className="min-h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="button"
-                    onClick={() => void handleDeleteSchool()}
-                    disabled={deletingSchool || deleteConfirmationInput.trim() !== selectedSchool.name.trim()}
-                    className="min-h-11 px-5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-black inline-flex items-center justify-center gap-2"
+                    onClick={() => void handleArchiveOrRestoreSchool()}
+                    disabled={archivingSchool}
+                    className="min-h-10 px-4 rounded-xl bg-[#14284B] hover:bg-[#1E3A6D] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    {deletingSchool ? <Loader2 className="animate-spin" size={16} /> : <Trash2 size={16} />}
-                    {deletingSchool ? 'Deleting School…' : 'Delete School Permanently'}
+                    {archivingSchool ? <Loader2 className="animate-spin" size={14} /> : <Archive size={14} />}
+                    Archive School (Recommended)
                   </button>
+                  {cadets.length === 0 && payments.length === 0 && isSuperAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteSchool()}
+                      disabled={deletingSchool || deleteConfirmationInput.trim() !== selectedSchool.name.trim()}
+                      className="min-h-10 px-4 rounded-xl bg-[#B91C1C] hover:bg-red-800 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      {deletingSchool ? <Loader2 className="animate-spin" size={14} /> : <Trash2 size={14} />}
+                      {deletingSchool ? 'Removing…' : 'Remove Permanently'}
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -3724,7 +3867,7 @@ const AdminSchools: React.FC = () => {
                                 <span className={`px-2 py-0.5 rounded-md text-[9px] font-black uppercase ${
                                   item.billingModel === 'per_head' 
                                     ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400 border border-blue-500/20' 
-                                    : 'bg-purple-500/15 text-purple-600 dark:text-purple-400 border border-purple-500/20'
+                                    : 'bg-[#14284B]/10 text-[#14284B] dark:bg-slate-800 dark:text-slate-200 border border-[#14284B]/20 dark:border-slate-700'
                                 }`}>
                                   {item.billingModel === 'per_head' ? 'Per-Head Rate' : 'Package Fee'}
                                 </span>
@@ -4355,14 +4498,20 @@ const AdminSchools: React.FC = () => {
                       <th className="py-3 px-3">Username / Identifier</th>
                       <th className="py-3 px-3">Class / Level</th>
                       <th className="py-3 px-3">Status</th>
+                      <th className="py-3 px-3 text-right">Profile</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
                     {cadets.length ? (
                       cadets.map(c => (
-                        <tr key={c.id}>
+                        <tr key={c.id} className="hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 transition-colors">
                           <td className="py-3.5 px-3 font-bold text-slate-900 dark:text-white">
-                            {c.fullName || c.studentName || 'Student'}
+                            <Link
+                              to={`/admin/students?studentId=${encodeURIComponent(c.id)}`}
+                              className="hover:text-[#B91C1C] transition-colors"
+                            >
+                              {c.fullName || c.studentName || 'Student'}
+                            </Link>
                           </td>
                           <td className="py-3.5 px-3 font-mono text-slate-500">
                             {c.username || c.email || c.id}
@@ -4371,15 +4520,24 @@ const AdminSchools: React.FC = () => {
                             {formatNormalizedClassDisplay(c.class || c.grade, 'Grade 1')}
                           </td>
                           <td className="py-3.5 px-3">
-                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40">
-                              Active Student
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900/60">
+                              Active
                             </span>
+                          </td>
+                          <td className="py-3.5 px-3 text-right">
+                            <Link
+                              to={`/admin/students?studentId=${encodeURIComponent(c.id)}`}
+                              className="inline-flex items-center gap-1 text-xs font-bold text-[#14284B] dark:text-slate-200 hover:text-[#B91C1C]"
+                            >
+                              <span>Student 360</span>
+                              <ExternalLink size={12} />
+                            </Link>
                           </td>
                         </tr>
                       ))
                     ) : (
                       <tr>
-                        <td colSpan={4} className="py-8 text-center text-slate-400">
+                        <td colSpan={5} className="py-8 text-center text-slate-400">
                           No students currently enrolled in the roster for this school.
                         </td>
                       </tr>
@@ -4390,23 +4548,49 @@ const AdminSchools: React.FC = () => {
             </div>
           )}
 
-          {/* TAB 7: Firestore Live Document Raw Data */}
-          {activeSchoolTab === 'raw' && (
-            <div className="bg-slate-950 text-slate-200 rounded-3xl p-6 border border-slate-800 font-mono text-xs overflow-x-auto shadow-sm">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-4">
-                <span className="text-emerald-400 font-bold">Firestore Document: schools/{selectedSchool.id}</span>
-                <button
-                  type="button"
-                  onClick={() => handleCopy(JSON.stringify(selectedSchool, null, 2), 'raw-json')}
-                  className="px-3 py-1 bg-slate-800 hover:bg-slate-700 rounded-lg text-[11px] text-white flex items-center gap-1.5"
-                >
-                  {copiedId === 'raw-json' ? <Check size={12} /> : <Copy size={12} />}
-                  Copy JSON
-                </button>
+          {/* Super-Admin-Only Read-Only Diagnostics Modal (Removed from ordinary school tabs; sensitive keys redacted) */}
+          {showDiagnosticsModal && isSuperAdmin && selectedSchool && (
+            <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+              <div className="w-full max-w-3xl max-h-[85vh] flex flex-col bg-slate-950 text-slate-200 rounded-2xl border border-slate-800 shadow-2xl overflow-hidden">
+                <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800">
+                  <div>
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                      Super-Admin Advanced Diagnostics (Read-Only · Sensitive Fields Redacted)
+                    </p>
+                    <p className="text-xs font-mono text-emerald-400 mt-0.5">
+                      schools/{selectedSchool.id}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopy(
+                          JSON.stringify(redactDiagnosticObject(selectedSchool), null, 2),
+                          'raw-json'
+                        )
+                      }
+                      className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded-lg text-[11px] text-white flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {copiedId === 'raw-json' ? <Check size={12} /> : <Copy size={12} />}
+                      Copy Redacted JSON
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowDiagnosticsModal(false)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+                      aria-label="Close diagnostics"
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                </div>
+                <div className="flex-1 overflow-auto p-5 font-mono text-[11px]">
+                  <pre className="whitespace-pre-wrap leading-relaxed">
+                    {JSON.stringify(redactDiagnosticObject(selectedSchool), null, 2)}
+                  </pre>
+                </div>
               </div>
-              <pre className="whitespace-pre-wrap leading-relaxed text-[11px]">
-                {JSON.stringify(selectedSchool, null, 2)}
-              </pre>
             </div>
           )}
         </div>

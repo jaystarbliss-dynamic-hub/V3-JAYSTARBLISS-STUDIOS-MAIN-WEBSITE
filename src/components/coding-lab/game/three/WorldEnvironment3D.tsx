@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { WorldVisualTheme3D } from './worldThemes';
-import { createSkyDomeTexture, createWorldSurfaceTexture } from './proceduralTextures';
+import { createSkyDomeTexture, getCachedPbrMaps } from './proceduralTextures';
 
 interface WorldEnvironment3DProps {
   theme: WorldVisualTheme3D;
@@ -53,17 +53,22 @@ const DriftingClouds3D: React.FC<{
     <group ref={groupRef}>
       {clouds.map((c, idx) => (
         <group key={idx} position={[c.x, c.y, c.z]} rotation={[0, c.rotY, 0]} scale={c.scale}>
-          <mesh position={[0, 0, 0]}>
-            <sphereGeometry args={[1.15, 10, 10]} />
-            <meshStandardMaterial color={tint} roughness={0.92} metalness={0} />
+          {/* Sunlit upper volumetric cumulus domes + cool soft underside base */}
+          <mesh position={[0, 0.08, 0]} scale={[1.25, 0.78, 0.96]}>
+            <sphereGeometry args={[1.18, 16, 14]} />
+            <meshPhysicalMaterial color={tint} roughness={0.94} metalness={0} sheen={0.3} />
           </mesh>
-          <mesh position={[1.05, -0.18, 0.12]}>
-            <sphereGeometry args={[0.82, 10, 10]} />
-            <meshStandardMaterial color={tint} roughness={0.92} metalness={0} />
+          <mesh position={[1.08, -0.12, 0.14]} scale={[1.15, 0.74, 0.9]}>
+            <sphereGeometry args={[0.88, 14, 12]} />
+            <meshStandardMaterial color={tint} roughness={0.95} metalness={0} />
           </mesh>
-          <mesh position={[-0.98, -0.22, -0.1]}>
-            <sphereGeometry args={[0.78, 10, 10]} />
-            <meshStandardMaterial color={tint} roughness={0.92} metalness={0} />
+          <mesh position={[-1.02, -0.16, -0.12]} scale={[1.1, 0.72, 0.9]}>
+            <sphereGeometry args={[0.84, 14, 12]} />
+            <meshStandardMaterial color={tint} roughness={0.95} metalness={0} />
+          </mesh>
+          <mesh position={[0.25, -0.26, -0.2]} scale={[1.55, 0.52, 1.05]}>
+            <sphereGeometry args={[0.92, 14, 12]} />
+            <meshStandardMaterial color="#CBD5E1" roughness={0.98} metalness={0} />
           </mesh>
         </group>
       ))}
@@ -72,7 +77,7 @@ const DriftingClouds3D: React.FC<{
 };
 
 /**
- * Instanced lush surrounding pine/broadleaf tree ring outside the playable stage.
+ * Instanced realistic surrounding broadleaf/conifer tree ring with furrowed bark & layered foliage.
  */
 const SurroundingTreeRing: React.FC<{
   radiusMin: number;
@@ -96,14 +101,14 @@ const SurroundingTreeRing: React.FC<{
   const trunkRef = useRef<THREE.InstancedMesh>(null);
   const crownLowRef = useRef<THREE.InstancedMesh>(null);
   const crownHighRef = useRef<THREE.InstancedMesh>(null);
+  const barkPbr = useMemo(() => getCachedPbrMaps('bark_natural', 1, 2, 4), []);
 
-  const safeCount = Math.max(1, Math.min(count, 5));
+  const safeCount = Math.max(1, Math.min(count, 7));
 
   const trees = useMemo(() => {
     const list: Array<{ x: number; z: number; s: number; rot: number; tintIdx: number }> = [];
-    // Place only a handful of scenic distant backdrop trees along the far rear horizon arc (never circling the front/sides!)
-    const arcStart = -Math.PI * 0.84;
-    const arcEnd = -Math.PI * 0.16;
+    const arcStart = -Math.PI * 0.86;
+    const arcEnd = -Math.PI * 0.14;
     for (let i = 0; i < safeCount; i++) {
       const t = safeCount === 1 ? 0.5 : i / (safeCount - 1);
       const a = arcStart + t * (arcEnd - arcStart) + ((i % 3) - 1) * 0.05;
@@ -111,7 +116,7 @@ const SurroundingTreeRing: React.FC<{
       list.push({
         x: Math.cos(a) * r,
         z: Math.sin(a) * r,
-        s: (0.76 + ((i * 19) % 8) * 0.065) * scaleBoost,
+        s: (0.78 + ((i * 19) % 8) * 0.065) * scaleBoost,
         rot: (i * 1.7) % (Math.PI * 2),
         tintIdx: i % 2,
       });
@@ -122,21 +127,21 @@ const SurroundingTreeRing: React.FC<{
   useEffect(() => {
     if (!trunkRef.current || !crownLowRef.current || !crownHighRef.current) return;
     trees.forEach((tr, i) => {
-      _dummy.position.set(tr.x, baseY + 0.7 * tr.s, tr.z);
+      _dummy.position.set(tr.x, baseY + 0.72 * tr.s, tr.z);
       _dummy.rotation.set(0, tr.rot, 0);
       _dummy.scale.set(tr.s, tr.s, tr.s);
       _dummy.updateMatrix();
       trunkRef.current!.setMatrixAt(i, _dummy.matrix);
 
       _dummy.position.set(tr.x, baseY + 1.65 * tr.s, tr.z);
-      _dummy.scale.set(tr.s, tr.s, tr.s);
+      _dummy.scale.set(tr.s * 1.12, tr.s * 0.92, tr.s * 1.12);
       _dummy.updateMatrix();
       crownLowRef.current!.setMatrixAt(i, _dummy.matrix);
       _color.set(tr.tintIdx === 0 ? foliageA : foliageB);
       crownLowRef.current!.setColorAt(i, _color);
 
-      _dummy.position.set(tr.x, baseY + 2.45 * tr.s, tr.z);
-      _dummy.scale.set(tr.s * 0.72, tr.s * 0.85, tr.s * 0.72);
+      _dummy.position.set(tr.x + 0.18 * tr.s, baseY + 2.35 * tr.s, tr.z - 0.12 * tr.s);
+      _dummy.scale.set(tr.s * 0.78, tr.s * 0.74, tr.s * 0.78);
       _dummy.updateMatrix();
       crownHighRef.current!.setMatrixAt(i, _dummy.matrix);
       _color.set(tr.tintIdx === 0 ? foliageB : foliageA);
@@ -152,16 +157,22 @@ const SurroundingTreeRing: React.FC<{
   return (
     <group>
       <instancedMesh ref={trunkRef} args={[undefined, undefined, safeCount]} frustumCulled={false}>
-        <cylinderGeometry args={[0.16, 0.26, 1.45, 7]} />
-        <meshStandardMaterial color={trunkColor} roughness={0.92} />
+        <cylinderGeometry args={[0.16, 0.28, 1.5, 10]} />
+        <meshStandardMaterial
+          map={barkPbr?.map}
+          bumpMap={barkPbr?.bumpMap}
+          bumpScale={0.04}
+          color={trunkColor}
+          roughness={0.92}
+        />
       </instancedMesh>
       <instancedMesh ref={crownLowRef} args={[undefined, undefined, safeCount]} frustumCulled={false}>
-        <coneGeometry args={[1.05, 1.75, 8]} />
-        <meshStandardMaterial roughness={0.72} metalness={0.04} />
+        <dodecahedronGeometry args={[1.05, 1]} />
+        <meshStandardMaterial roughness={0.76} metalness={0.02} />
       </instancedMesh>
       <instancedMesh ref={crownHighRef} args={[undefined, undefined, safeCount]} frustumCulled={false}>
-        <coneGeometry args={[0.92, 1.5, 8]} />
-        <meshStandardMaterial roughness={0.68} metalness={0.04} />
+        <dodecahedronGeometry args={[0.88, 1]} />
+        <meshStandardMaterial roughness={0.72} metalness={0.02} />
       </instancedMesh>
     </group>
   );
@@ -570,23 +581,20 @@ export const WorldEnvironment3D: React.FC<WorldEnvironment3DProps> = ({
     );
   }, [theme.sceneryStyle, isSpace, isDark]);
 
-  // Procedural Terrain / Ground textures
-  const textures = useMemo(() => {
-    const grass = createWorldSurfaceTexture('grass', 18, 18, maxAniso);
-    const forest = createWorldSurfaceTexture('forest_floor', 18, 18, maxAniso);
-    const sandstone = createWorldSurfaceTexture('sandstone', 14, 14, maxAniso);
-    const concrete = createWorldSurfaceTexture('factory_concrete', 14, 14, maxAniso);
-    const tech = createWorldSurfaceTexture('tech_deck', 14, 14, maxAniso);
-    const water = createWorldSurfaceTexture('water', 16, 16, maxAniso);
-    return { grass, forest, sandstone, concrete, tech, water };
-  }, [maxAniso]);
-
-  useEffect(() => {
-    return () => {
-      skyTexture?.dispose();
-      Object.values(textures).forEach((t) => t?.dispose());
-    };
-  }, [skyTexture, textures]);
+  // Cached REALISM-inspired paired PBR terrain & water texture sets (albedo + bump + roughness)
+  const pbrSets = useMemo(
+    () => ({
+      grass: getCachedPbrMaps('grass', 18, 18, maxAniso),
+      forest: getCachedPbrMaps('forest_floor', 18, 18, maxAniso),
+      sandstone: getCachedPbrMaps('sandstone', 14, 14, maxAniso),
+      concrete: getCachedPbrMaps('factory_concrete', 14, 14, maxAniso),
+      tech: getCachedPbrMaps('tech_deck', 14, 14, maxAniso),
+      water: getCachedPbrMaps('water', 16, 16, maxAniso),
+      marble: getCachedPbrMaps('marble', 6, 6, maxAniso),
+      rock: getCachedPbrMaps('mossy_rock', 6, 6, maxAniso),
+    }),
+    [maxAniso]
+  );
 
   useFrame((state, rawDelta) => {
     if (reducedMotion) return;
@@ -596,9 +604,11 @@ export const WorldEnvironment3D: React.FC<WorldEnvironment3DProps> = ({
     if (craneJibRef.current) craneJibRef.current.rotation.y = Math.sin(t * 0.35) * 0.45;
     if (starMonumentRef.current) starMonumentRef.current.rotation.y += dt * 1.1;
     if (robotArmRef.current) robotArmRef.current.rotation.y = Math.sin(t * 1.2) * 0.55;
-    if (waterRef.current && textures.water) {
-      textures.water.offset.x = (t * 0.03) % 1;
-      textures.water.offset.y = (t * 0.018) % 1;
+    if (waterRef.current && pbrSets.water) {
+      pbrSets.water.map.offset.x = (t * 0.026) % 1;
+      pbrSets.water.map.offset.y = (t * 0.016) % 1;
+      pbrSets.water.bumpMap.offset.x = (-t * 0.02) % 1;
+      pbrSets.water.bumpMap.offset.y = (t * 0.024) % 1;
     }
   });
 
@@ -606,9 +616,9 @@ export const WorldEnvironment3D: React.FC<WorldEnvironment3DProps> = ({
 
   return (
     <group>
-      {/* 1. Panoramic 360° Atmospheric Sky / Cosmic Nebula Dome */}
+      {/* 1. Panoramic 360° Rayleigh/Mie Atmospheric Sky / Cosmic Nebula Dome */}
       <mesh scale={[-1, 1, 1]}>
-        <sphereGeometry args={[56, 28, 18]} />
+        <sphereGeometry args={[56, 32, 22]} />
         <meshBasicMaterial
           map={skyTexture ?? undefined}
           color={skyTexture ? '#FFFFFF' : theme.skyBg}
@@ -624,28 +634,42 @@ export const WorldEnvironment3D: React.FC<WorldEnvironment3DProps> = ({
       {/* 3. COASTAL MEADOW (World 1: Explorer's Launchpad) */}
       {!isSpace && theme.sceneryStyle === 'coastal_meadow' && (
         <group>
-          {/* Vast Shimmering Ocean stretching to horizon */}
+          {/* Vast Photorealistic Caustic Reflective Ocean stretching to horizon */}
           <mesh ref={waterRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, -1.25, 0]} receiveShadow>
-            <circleGeometry args={[54, 48]} />
-            <meshStandardMaterial
-              map={textures.water ?? undefined}
+            <circleGeometry args={[54, 56]} />
+            <meshPhysicalMaterial
+              map={pbrSets.water?.map}
+              bumpMap={pbrSets.water?.bumpMap}
+              bumpScale={0.04}
+              roughnessMap={pbrSets.water?.roughnessMap}
               color="#0EA5E9"
-              roughness={0.18}
-              metalness={0.28}
+              roughness={0.09}
+              metalness={0.14}
+              clearcoat={1.0}
+              clearcoatRoughness={0.05}
             />
           </mesh>
           {/* Soft coastal sandy shoreline apron under the playable green island */}
           <mesh position={[0, -0.92, 0]} receiveShadow>
-            <cylinderGeometry args={[stageRadius + 2.4, stageRadius + 3.9, 0.72, 28]} />
-            <meshStandardMaterial color="#FDE68A" roughness={0.85} />
+            <cylinderGeometry args={[stageRadius + 2.4, stageRadius + 3.9, 0.72, 32]} />
+            <meshStandardMaterial
+              map={pbrSets.sandstone?.map}
+              bumpMap={pbrSets.sandstone?.bumpMap}
+              bumpScale={0.025}
+              color="#FDE68A"
+              roughness={0.86}
+            />
           </mesh>
           {/* Sculpted grassy rolling island rim surrounding the play trail */}
           <mesh position={[0, -0.42, 0]} receiveShadow>
-            <cylinderGeometry args={[stageRadius + 1.5, stageRadius + 2.2, 0.64, 28]} />
+            <cylinderGeometry args={[stageRadius + 1.5, stageRadius + 2.2, 0.64, 32]} />
             <meshStandardMaterial
-              map={textures.grass ?? undefined}
-              color="#7ED957"
-              roughness={0.78}
+              map={pbrSets.grass?.map}
+              bumpMap={pbrSets.grass?.bumpMap}
+              bumpScale={0.03}
+              roughnessMap={pbrSets.grass?.roughnessMap}
+              color="#9AE682"
+              roughness={0.84}
             />
           </mesh>
 
@@ -724,8 +748,11 @@ export const WorldEnvironment3D: React.FC<WorldEnvironment3DProps> = ({
           <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.32, 0]} receiveShadow>
             <circleGeometry args={[54, 48]} />
             <meshStandardMaterial
-              map={textures.forest ?? undefined}
-              color="#4ADE80"
+              map={pbrSets.forest?.map}
+              bumpMap={pbrSets.forest?.bumpMap}
+              bumpScale={0.032}
+              roughnessMap={pbrSets.forest?.roughnessMap}
+              color="#6EE7B7"
               roughness={0.86}
             />
           </mesh>
@@ -736,8 +763,14 @@ export const WorldEnvironment3D: React.FC<WorldEnvironment3DProps> = ({
             const h = 6 + (i % 4) * 2.5;
             return (
               <mesh key={i} position={[Math.cos(a) * r, h * 0.4 - 0.5, Math.sin(a) * r]}>
-                <coneGeometry args={[5.5 + (i % 3) * 1.4, h, 7]} />
-                <meshStandardMaterial color={i % 2 === 0 ? '#15803D' : '#0F766E'} roughness={0.92} />
+                <coneGeometry args={[5.5 + (i % 3) * 1.4, h, 9]} />
+                <meshStandardMaterial
+                  map={pbrSets.rock?.map}
+                  bumpMap={pbrSets.rock?.bumpMap}
+                  bumpScale={0.04}
+                  color={i % 2 === 0 ? '#15803D' : '#0F766E'}
+                  roughness={0.92}
+                />
               </mesh>
             );
           })}
@@ -765,16 +798,25 @@ export const WorldEnvironment3D: React.FC<WorldEnvironment3DProps> = ({
             <circleGeometry args={[54, 40]} />
             <meshStandardMaterial color="#F5D0FE" roughness={0.95} />
           </mesh>
-          {/* Sculpted circular marble temple base under the mosaic plaza */}
+          {/* Sculpted veined Carrara marble temple base under the mosaic plaza */}
           <mesh position={[0, -0.58, 0]} receiveShadow>
-            <cylinderGeometry args={[stageRadius + 1.6, stageRadius + 0.9, 0.85, 36]} />
-            <meshStandardMaterial color="#FAF5FF" roughness={0.28} metalness={0.14} />
+            <cylinderGeometry args={[stageRadius + 1.6, stageRadius + 0.9, 0.85, 42]} />
+            <meshPhysicalMaterial
+              map={pbrSets.marble?.map}
+              bumpMap={pbrSets.marble?.bumpMap}
+              bumpScale={0.012}
+              color="#FAF5FF"
+              roughness={0.18}
+              metalness={0.08}
+              clearcoat={0.75}
+              clearcoatRoughness={0.12}
+            />
           </mesh>
           <mesh position={[0, -0.14, 0]}>
-            <torusGeometry args={[stageRadius + 1.55, 0.08, 10, 48]} />
-            <meshStandardMaterial color="#F59E0B" roughness={0.22} metalness={0.78} />
+            <torusGeometry args={[stageRadius + 1.55, 0.08, 12, 52]} />
+            <meshPhysicalMaterial color="#F59E0B" roughness={0.2} metalness={0.85} clearcoat={0.6} />
           </mesh>
-          {/* Towering Faceted Crystal Spires surrounding the sanctuary */}
+          {/* Towering Refractive Faceted Crystal Spires surrounding the sanctuary */}
           {Array.from({ length: 12 }, (_, i) => {
             const a = (i / 12) * Math.PI * 2;
             const r = stageRadius + 4.5 + (i % 3) * 2.5;
@@ -784,12 +826,14 @@ export const WorldEnvironment3D: React.FC<WorldEnvironment3DProps> = ({
               <group key={i} position={[Math.cos(a) * r, -1.2 + (i % 3) * 0.6, Math.sin(a) * r]}>
                 <mesh rotation={[0, i * 0.5, (i % 2 === 0 ? 1 : -1) * 0.1]}>
                   <octahedronGeometry args={[h * 0.45, 0]} />
-                  <meshStandardMaterial
+                  <meshPhysicalMaterial
                     color={hex}
                     emissive={hex}
-                    emissiveIntensity={0.35}
-                    roughness={0.16}
-                    metalness={0.35}
+                    emissiveIntensity={0.32}
+                    roughness={0.08}
+                    metalness={0.16}
+                    clearcoat={1.0}
+                    clearcoatRoughness={0.04}
                   />
                 </mesh>
               </group>
@@ -805,21 +849,40 @@ export const WorldEnvironment3D: React.FC<WorldEnvironment3DProps> = ({
           {/* Sparkling Turquoise Canyon River deep in the gorge */}
           <mesh ref={waterRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, -1.85, 0]} receiveShadow>
             <planeGeometry args={[100, 100]} />
-            <meshStandardMaterial
-              map={textures.water ?? undefined}
+            <meshPhysicalMaterial
+              map={pbrSets.water?.map}
+              bumpMap={pbrSets.water?.bumpMap}
+              bumpScale={0.04}
+              roughnessMap={pbrSets.water?.roughnessMap}
               color="#0284C7"
-              roughness={0.18}
-              metalness={0.28}
+              roughness={0.09}
+              metalness={0.14}
+              clearcoat={1.0}
+              clearcoatRoughness={0.05}
             />
           </mesh>
           {/* Massive Red-Rock Terracotta Canyon Plateaus flanking left & right of the river gorge */}
           <mesh position={[-stageRadius - 10.5, -0.95, 0]} receiveShadow>
             <boxGeometry args={[20, 2.3, 60]} />
-            <meshStandardMaterial map={textures.sandstone ?? undefined} color="#D97706" roughness={0.85} />
+            <meshStandardMaterial
+              map={pbrSets.sandstone?.map}
+              bumpMap={pbrSets.sandstone?.bumpMap}
+              bumpScale={0.045}
+              roughnessMap={pbrSets.sandstone?.roughnessMap}
+              color="#D97706"
+              roughness={0.86}
+            />
           </mesh>
           <mesh position={[stageRadius + 10.5, -0.95, 0]} receiveShadow>
             <boxGeometry args={[20, 2.3, 60]} />
-            <meshStandardMaterial map={textures.sandstone ?? undefined} color="#D97706" roughness={0.85} />
+            <meshStandardMaterial
+              map={pbrSets.sandstone?.map}
+              bumpMap={pbrSets.sandstone?.bumpMap}
+              bumpScale={0.045}
+              roughnessMap={pbrSets.sandstone?.roughnessMap}
+              color="#D97706"
+              roughness={0.86}
+            />
           </mesh>
           {/* Towering Layered Terracotta Mesas on the horizon */}
           {[
@@ -831,12 +894,24 @@ export const WorldEnvironment3D: React.FC<WorldEnvironment3DProps> = ({
           ].map((m, idx) => (
             <group key={idx} position={[m.x, -1.8, m.z]}>
               <mesh position={[0, m.h * 0.5, 0]}>
-                <cylinderGeometry args={[m.r * 0.7, m.r, m.h, 8]} />
-                <meshStandardMaterial color={idx % 2 === 0 ? '#B45309' : '#C2410C'} roughness={0.88} />
+                <cylinderGeometry args={[m.r * 0.7, m.r, m.h, 10]} />
+                <meshStandardMaterial
+                  map={pbrSets.sandstone?.map}
+                  bumpMap={pbrSets.sandstone?.bumpMap}
+                  bumpScale={0.045}
+                  color={idx % 2 === 0 ? '#B45309' : '#C2410C'}
+                  roughness={0.88}
+                />
               </mesh>
               <mesh position={[0, m.h + 0.25, 0]}>
-                <cylinderGeometry args={[m.r * 0.66, m.r * 0.72, 0.5, 8]} />
-                <meshStandardMaterial color="#F59E0B" roughness={0.82} />
+                <cylinderGeometry args={[m.r * 0.66, m.r * 0.72, 0.5, 10]} />
+                <meshStandardMaterial
+                  map={pbrSets.sandstone?.map}
+                  bumpMap={pbrSets.sandstone?.bumpMap}
+                  bumpScale={0.03}
+                  color="#F59E0B"
+                  roughness={0.82}
+                />
               </mesh>
             </group>
           ))}
@@ -871,9 +946,12 @@ export const WorldEnvironment3D: React.FC<WorldEnvironment3DProps> = ({
           <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.35, 0]} receiveShadow>
             <circleGeometry args={[54, 48]} />
             <meshStandardMaterial
-              map={textures.forest ?? undefined}
-              color="#2DD4BF"
-              roughness={0.82}
+              map={pbrSets.forest?.map}
+              bumpMap={pbrSets.forest?.bumpMap}
+              bumpScale={0.03}
+              roughnessMap={pbrSets.forest?.roughnessMap}
+              color="#4FD1C5"
+              roughness={0.84}
             />
           </mesh>
           {/* Ancient Mossy Monolith Pillars with Glowing Cyan Rune Rings */}
@@ -884,7 +962,13 @@ export const WorldEnvironment3D: React.FC<WorldEnvironment3DProps> = ({
               <group key={i} position={[Math.cos(a) * r, -0.35, Math.sin(a) * r]} rotation={[0, -a, 0]}>
                 <mesh position={[0, 1.8, 0]} castShadow>
                   <boxGeometry args={[0.95, 3.6, 0.95]} />
-                  <meshStandardMaterial color="#334155" roughness={0.86} />
+                  <meshStandardMaterial
+                    map={pbrSets.rock?.map}
+                    bumpMap={pbrSets.rock?.bumpMap}
+                    bumpScale={0.035}
+                    color="#475569"
+                    roughness={0.86}
+                  />
                 </mesh>
                 <mesh position={[0, 2.3, 0]}>
                   <boxGeometry args={[1.02, 0.22, 1.02]} />
@@ -912,11 +996,15 @@ export const WorldEnvironment3D: React.FC<WorldEnvironment3DProps> = ({
           {/* Continuous Bright Industrial Polished Concrete Hall Floor */}
           <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.18, 0]} receiveShadow>
             <planeGeometry args={[100, 100]} />
-            <meshStandardMaterial
-              map={textures.concrete ?? undefined}
+            <meshPhysicalMaterial
+              map={pbrSets.concrete?.map}
+              bumpMap={pbrSets.concrete?.bumpMap}
+              bumpScale={0.02}
+              roughnessMap={pbrSets.concrete?.roughnessMap}
               color={isDark ? '#64748B' : '#E2E8F0'}
-              roughness={0.45}
-              metalness={0.18}
+              roughness={0.44}
+              metalness={0.2}
+              clearcoat={0.25}
             />
           </mesh>
           {/* Yellow safety bay border frame around the assembly workcell */}
@@ -933,7 +1021,7 @@ export const WorldEnvironment3D: React.FC<WorldEnvironment3DProps> = ({
             <group key={i} position={[xPos, 0, -7.5]}>
               <mesh position={[0, 3.6, 0]} castShadow>
                 <boxGeometry args={[0.55, 7.6, 0.55]} />
-                <meshStandardMaterial color="#334155" roughness={0.42} metalness={0.62} />
+                <meshStandardMaterial color="#334155" roughness={0.38} metalness={0.72} />
               </mesh>
               <mesh position={[0, 7.2, 7.5]}>
                 <boxGeometry args={[0.42, 0.55, 16]} />
@@ -981,16 +1069,20 @@ export const WorldEnvironment3D: React.FC<WorldEnvironment3DProps> = ({
           </mesh>
           {/* Elevated futuristic sky-plaza pedestal */}
           <mesh position={[0, -0.52, 0]} receiveShadow>
-            <cylinderGeometry args={[stageRadius + 1.8, stageRadius + 1.2, 0.72, 32]} />
-            <meshStandardMaterial
-              map={textures.tech ?? undefined}
+            <cylinderGeometry args={[stageRadius + 1.8, stageRadius + 1.2, 0.72, 36]} />
+            <meshPhysicalMaterial
+              map={pbrSets.tech?.map}
+              bumpMap={pbrSets.tech?.bumpMap}
+              bumpScale={0.015}
+              roughnessMap={pbrSets.tech?.roughnessMap}
               color="#334155"
-              roughness={0.35}
-              metalness={0.55}
+              roughness={0.32}
+              metalness={0.6}
+              clearcoat={0.35}
             />
           </mesh>
           <mesh position={[0, -0.14, 0]}>
-            <torusGeometry args={[stageRadius + 1.75, 0.06, 8, 48]} />
+            <torusGeometry args={[stageRadius + 1.75, 0.06, 10, 48]} />
             <meshStandardMaterial color="#38BDF8" emissive="#0EA5E9" emissiveIntensity={1.4} />
           </mesh>
           <CitySkylineRing reducedMotion={reducedMotion} />
@@ -1003,11 +1095,15 @@ export const WorldEnvironment3D: React.FC<WorldEnvironment3DProps> = ({
           {/* Continuous Dark Anodized Diagnostic Hangar Floor */}
           <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.22, 0]} receiveShadow>
             <circleGeometry args={[54, 48]} />
-            <meshStandardMaterial
-              map={textures.tech ?? undefined}
+            <meshPhysicalMaterial
+              map={pbrSets.tech?.map}
+              bumpMap={pbrSets.tech?.bumpMap}
+              bumpScale={0.015}
+              roughnessMap={pbrSets.tech?.roughnessMap}
               color="#1E293B"
-              roughness={0.38}
-              metalness={0.55}
+              roughness={0.34}
+              metalness={0.58}
+              clearcoat={0.35}
             />
           </mesh>
           {/* Concentric Holographic Telemetry Rings */}
@@ -1050,22 +1146,38 @@ export const WorldEnvironment3D: React.FC<WorldEnvironment3DProps> = ({
         <group>
           {/* Sparkling sky-ocean far below */}
           <mesh ref={waterRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, -2.6, 0]}>
-            <circleGeometry args={[54, 40]} />
-            <meshStandardMaterial
-              map={textures.water ?? undefined}
+            <circleGeometry args={[54, 48]} />
+            <meshPhysicalMaterial
+              map={pbrSets.water?.map}
+              bumpMap={pbrSets.water?.bumpMap}
+              bumpScale={0.04}
               color="#38BDF8"
-              roughness={0.22}
-              metalness={0.22}
+              roughness={0.09}
+              metalness={0.14}
+              clearcoat={1.0}
+              clearcoatRoughness={0.05}
             />
           </mesh>
           {/* Lush floating park island base */}
           <mesh position={[0, -0.46, 0]} receiveShadow>
-            <cylinderGeometry args={[stageRadius + 1.8, stageRadius + 1.1, 0.78, 32]} />
-            <meshStandardMaterial map={textures.grass ?? undefined} color="#4ADE80" roughness={0.72} />
+            <cylinderGeometry args={[stageRadius + 1.8, stageRadius + 1.1, 0.78, 36]} />
+            <meshStandardMaterial
+              map={pbrSets.grass?.map}
+              bumpMap={pbrSets.grass?.bumpMap}
+              bumpScale={0.03}
+              color="#6EE787"
+              roughness={0.82}
+            />
           </mesh>
           <mesh position={[0, -1.15, 0]}>
             <coneGeometry args={[stageRadius + 1.1, 1.2, 24]} />
-            <meshStandardMaterial color="#B45309" roughness={0.9} />
+            <meshStandardMaterial
+              map={pbrSets.rock?.map}
+              bumpMap={pbrSets.rock?.bumpMap}
+              bumpScale={0.035}
+              color="#B45309"
+              roughness={0.9}
+            />
           </mesh>
           {/* Festive Golden Star Monument Arch on the horizon */}
           <group position={[0, 0.2, -stageRadius - 3.6]}>

@@ -1,0 +1,1094 @@
+# MASTER IMPLEMENTATION PROMPT
+# JAYSTARBLISS DYNAMIC HUB — UNIFIED AUTHENTICATION & LOGIN SYSTEM
+
+## PROJECT OVERVIEW
+
+We are upgrading the authentication experience of Jaystarbliss Dynamic Hub.
+
+The current platform supports multiple user categories and portals, including:
+
+- Platform Administrators
+- Staff
+- Tutors
+- Parents
+- Students
+- Individual Students
+- School Administrators
+- School Students
+
+Currently, the login experience has different entry points and login flows for different user categories.
+
+We want to introduce a **Unified Authentication System** that provides one central login experience for everyone, while preserving the existing account structures, Firebase Authentication identities, role permissions, Firestore records and individual portal experiences.
+
+The new system should also integrate Google's One Tap authentication experience.
+
+When someone visits the website, the system should be able to display Google's account-selection prompt where supported, allowing returning users to sign in conveniently using an existing Google session.
+
+The overall goal is:
+
+**One login experience. One authenticated identity per account. The correct workspace for every user.**
+
+This is an architectural upgrade, not merely a visual redesign of the login page.
+
+---
+
+# PART 1 — AUDIT THE EXISTING AUTHENTICATION ARCHITECTURE FIRST
+
+Before modifying anything, inspect the repository thoroughly.
+
+The existing application uses a React/TypeScript frontend and Firebase services, with Firebase Authentication, Firestore and existing backend functions. However, do not assume that every portal uses exactly the same authentication implementation.
+
+Identify:
+
+1. Every existing login page, component and authentication form.
+2. Every existing authentication utility, context, hook and service.
+3. How Firebase Authentication is initialised.
+4. How authentication sessions are persisted and restored.
+5. How users are represented in Firestore.
+6. How Firebase Authentication UIDs correspond to Firestore user records.
+7. How the application currently distinguishes parents, students, tutors, staff, administrators and school users.
+8. Whether role information is stored in `users`, `students`, `individualStudents` or other collections.
+9. Whether some users have multiple roles.
+10. How school administrators and school students are distinguished.
+11. How protected routes and route guards work.
+12. How login redirection currently works.
+13. How password resets, email verification and account recovery work.
+14. How account activation, suspension, approval and access restrictions are enforced.
+15. How existing Google authentication or provider-linking functionality is currently implemented, if any.
+16. Whether any portal uses a separate Firebase Authentication configuration or a different authentication mechanism.
+17. Existing logout behaviour and session-expiration handling.
+18. Existing registration and onboarding flows for each role.
+
+Inspect the actual code paths instead of relying on component names or assumptions.
+
+Produce a concise internal architecture assessment before implementation.
+
+### Important preservation rule
+
+Do not create a new authentication system alongside the existing Firebase Authentication implementation.
+
+Do not create another user collection simply to support unified login.
+
+Do not migrate existing users to new Firebase UIDs.
+
+Do not merge different user records simply because they belong to the same person.
+
+The purpose is to create a central entry point and a consistent authentication-resolution layer while preserving the existing identity infrastructure.
+
+---
+
+# PART 2 — CREATE ONE UNIFIED LOGIN PAGE
+
+Replace the different role-specific login experiences with one central login interface.
+
+All users should access the same login page regardless of their account category.
+
+Suggested page heading:
+
+**Welcome back**
+
+Suggested supporting text:
+
+"Sign in to continue to your Jaystarbliss workspace."
+
+The page should contain:
+
+### A. Google sign-in
+
+A prominently displayed Google authentication option:
+
+**Continue with Google**
+
+This should be integrated with Google One Tap where supported, with a conventional Google sign-in button as a fallback.
+
+### B. Existing credential-based login
+
+Retain the existing login methods currently supported by the platform.
+
+Depending on the existing authentication architecture, this could include:
+
+- Email address.
+- Username.
+- Student ID.
+- Password.
+
+Do not remove a login method simply because Google authentication has been introduced.
+
+Existing users must continue to access their accounts using their established credentials.
+
+### C. Account recovery
+
+Preserve the existing password reset and recovery functionality.
+
+Ensure users who no longer remember their password can still recover their existing accounts.
+
+### D. Registration
+
+Preserve existing registration and onboarding processes.
+
+This task is primarily about unifying authentication and login, not redesigning all registration flows.
+
+Existing registration links should remain accessible from the unified login page.
+
+### E. No role selector before login
+
+Do not make users choose:
+
+- Student Login
+- Parent Login
+- Tutor Login
+- Admin Login
+- School Login
+
+before authenticating.
+
+The application should identify the authenticated account and determine its authorised workspace after authentication.
+
+There should be no manually selectable role field that controls access.
+
+---
+
+# PART 3 — CENTRAL AUTHENTICATION SERVICE
+
+Introduce or consolidate a reusable central authentication service.
+
+The exact file structure should be determined by the repository audit.
+
+The intention is to establish one reliable authentication entry point that all login methods use.
+
+The central authentication layer should be responsible for:
+
+1. Authenticating the user.
+2. Identifying the Firebase Authentication UID.
+3. Retrieving the canonical account information.
+4. Resolving authorised roles and workspaces.
+5. Checking account status and permissions.
+6. Determining the correct post-login destination.
+7. Establishing the authenticated application session.
+8. Handling multi-role accounts.
+9. Handling authentication and account-resolution failures.
+
+All existing login methods should eventually feed into this shared resolution process.
+
+For example:
+
+- Email/password authentication.
+- Username/password authentication, where supported.
+- Student ID/password authentication, where supported.
+- Google One Tap.
+- Standard Google sign-in.
+
+Do not duplicate role-resolution logic inside individual login buttons or pages.
+
+Create reusable authentication and account-resolution utilities.
+
+### Important distinction
+
+Authentication establishes who the user is.
+
+Authorisation determines what that person is permitted to access.
+
+The new implementation must preserve this distinction throughout the application.
+
+---
+
+# PART 4 — CENTRAL ROLE AND WORKSPACE RESOLUTION
+
+After successful authentication, the application must determine the user's actual authorised role or roles.
+
+Create a reliable role-resolution mechanism based on the existing canonical account records.
+
+The resolver must understand the existing data structures rather than introducing an entirely new account model.
+
+### Expected role destinations
+
+| Account role | Destination |
+|---|---|
+| Platform Administrator | Admin Portal |
+| Staff | Staff Portal |
+| Tutor | Tutor Portal |
+| Parent | Parent Portal |
+| Student | Student Portal |
+| Individual Student | Individual Student Portal |
+| School Administrator | School Administration Portal |
+| School Student | School Student Portal |
+
+These are logical destinations. Determine the actual route paths from the existing application.
+
+### Role-resolution rules
+
+- Never determine roles from email addresses.
+- Never determine roles from Google display names.
+- Never trust a role sent from the browser.
+- Never allow a user to choose a role they do not possess.
+- Never assume that having a student profile automatically grants student access.
+- Never allow an authenticated Google account to bypass normal role checks.
+- Preserve existing account activation, verification and approval requirements.
+- Preserve the separation between school administrators and school students.
+
+Where the current application stores role information in multiple places, identify the authoritative source and existing compatibility rules before consolidating the resolution process.
+
+Do not silently overwrite inconsistent role records.
+
+Where account records conflict or cannot be verified, fail safely and provide an appropriate recovery message.
+
+### Multiple roles
+
+One individual may have more than one legitimate role.
+
+For example:
+
+- A tutor may also have a parent account.
+- A parent may also be an authorised tutor.
+- A school administrator may also have a student account.
+- An administrator may have another ordinary platform account.
+
+Do not force such individuals to create separate accounts simply because they use multiple workspaces.
+
+When the authenticated user has multiple active and authorised workspaces, display a simple screen:
+
+**Choose your workspace**
+
+For example:
+
+- Parent Portal
+- Tutor Portal
+
+Only show workspaces that the authenticated account is genuinely authorised to access.
+
+Where possible, remember the user's last successfully used workspace as a convenience.
+
+However, always revalidate that the user still has access before redirecting them.
+
+A saved workspace preference must never grant permissions.
+
+For accounts with only one authorised workspace, redirect directly without displaying an unnecessary selection screen.
+
+---
+
+# PART 5 — GOOGLE ONE TAP INTEGRATION
+
+This is an important part of the upgrade.
+
+Integrate Google's official Google Identity Services One Tap experience.
+
+The goal is to make sign-in significantly easier for returning users.
+
+When someone visits the website and their browser has an eligible active Google session, Google may display its account prompt.
+
+The user may see a prompt similar to:
+
+"Continue as [Google Account]"
+
+They can select their Google account and continue into Jaystarbliss Dynamic Hub.
+
+### Behaviour
+
+Where supported and permitted:
+
+1. Initialise Google Identity Services on eligible unauthenticated pages.
+2. Display the One Tap prompt.
+3. Allow the user to select an available Google account.
+4. Receive the Google identity credential.
+5. Validate the identity through the trusted authentication flow.
+6. Resolve the corresponding existing Firebase account.
+7. Establish the Firebase authentication session.
+8. Resolve the account's authorised roles.
+9. Open the correct workspace.
+
+The application should use Google's current supported One Tap implementation and account for FedCM behaviour.
+
+Do not implement an outdated Google Sign-In library merely because an older authentication component already exists.
+
+### Prompt placement
+
+The intended experience is a small Google sign-in prompt that appears near the top-right corner on desktop where the browser supports that presentation.
+
+However, do not hardcode the interface around a fixed top-right location.
+
+Modern FedCM browser-controlled prompts can determine their own position and presentation.
+
+The interface must work correctly regardless of where the browser displays the prompt.
+
+### One Tap availability
+
+Do not assume that One Tap will appear on every visit.
+
+Its display depends on factors such as:
+
+- The user's Google sign-in state.
+- Previous consent.
+- Browser support.
+- FedCM availability.
+- User privacy settings.
+- Google's prompt suppression and cooldown behaviour.
+- Website origin and authorised-domain configuration.
+
+When One Tap cannot be displayed, the normal Continue with Google button must remain available.
+
+The normal credential-based login must also remain available.
+
+Do not make the entire login experience depend on One Tap working.
+
+---
+
+# PART 6 — OPTIONAL AUTOMATIC GOOGLE SIGN-IN
+
+We want to provide a convenient returning-user experience.
+
+Where Google allows it and the user has previously consented, support the appropriate automatic sign-in behaviour.
+
+However, implement this carefully.
+
+Requirements:
+
+- Use Google's supported automatic sign-in controls.
+- Respect user consent and browser privacy settings.
+- Do not attempt to force authentication.
+- Do not bypass the account-resolution process.
+- Do not automatically select an arbitrary Google account.
+- Do not override an existing authenticated Firebase session.
+- Do not repeatedly interrupt users who have explicitly dismissed the prompt.
+- Handle One Tap cooldown and automatic sign-in quiet periods appropriately.
+- Ensure the user can still access the standard login interface.
+
+The intended priority should be:
+
+1. Restore an existing valid Firebase session.
+2. If no valid session exists, offer Google One Tap where appropriate.
+3. Allow automatic sign-in where permitted and previously consented to.
+4. Retain manual Google sign-in and existing credential-based login as alternatives.
+
+### Important logout behaviour
+
+When a user explicitly logs out:
+
+- Sign out of the Firebase session.
+- Clear the application's authenticated workspace state.
+- Use Google's supported automatic-selection suppression mechanism where appropriate.
+- Avoid immediately sending the user back into the same account through an automatic sign-in loop.
+
+Do not unnecessarily sign the user out of their entire Google account in the browser.
+
+Logging out of Jaystarbliss Dynamic Hub should not unexpectedly log them out of Gmail or other Google services.
+
+---
+
+# PART 7 — GOOGLE IDENTITY LINKING AND EXISTING ACCOUNT PROTECTION
+
+This is one of the most important technical requirements.
+
+The platform already contains registered users.
+
+We must not allow One Tap to create an entirely new Firebase Authentication account simply because a person selects a Google account that has not yet been connected.
+
+### Existing linked Google accounts
+
+If the Google identity is already linked to an existing Firebase user:
+
+- Identify the existing Firebase user.
+- Preserve their original UID.
+- Authenticate that existing account.
+- Resolve their roles.
+- Redirect them appropriately.
+
+### Existing users who have not linked Google
+
+These users should first authenticate using their existing login details.
+
+They can then connect Google from their account profile or security settings.
+
+Use Firebase's supported account-linking functionality.
+
+Do not create a new account.
+
+Do not migrate their Firestore records.
+
+Do not change their Firebase UID.
+
+### Unrecognised Google identities
+
+A Google account that has not been connected to an existing platform account must not gain access merely because its email address matches a profile record.
+
+Show an appropriate message:
+
+**Google account not connected**
+
+"This Google account has not yet been connected to an existing Jaystarbliss account. Please sign in using your existing login details first, then connect Google from your profile."
+
+The system must not:
+
+- Silently create a new student.
+- Silently create a parent account.
+- Create a tutor account.
+- Create an administrator account.
+- Create a duplicate Firebase user.
+- Create an orphaned authentication record.
+- Merge unrelated users based only on matching email addresses.
+
+### Recommended safe authentication design
+
+Investigate the safest implementation for the current Firebase configuration.
+
+For the Google One Tap login path, strongly consider this architecture:
+
+1. Receive the Google One Tap ID token.
+2. Send it to a trusted backend authentication endpoint over HTTPS.
+3. Verify the Google ID token server-side, including its signature, issuer, audience, expiration, nonce and applicable CSRF/origin protections.
+4. Retrieve the verified Google provider subject (`sub`).
+5. Use Firebase Admin Authentication's provider-identity lookup, such as `getUserByProviderUid("google.com", googleSub)`, to find an already-linked Firebase account.
+6. If the linked account exists, inspect its account status and resolve its authorised platform roles.
+7. Issue a Firebase custom token for the existing UID only after all checks succeed.
+8. On the client, use `signInWithCustomToken()` to establish the existing Firebase identity.
+9. Continue through the common role-resolution process.
+
+This approach is intended to prevent a first-time Google identity from accidentally creating a new Firebase user through a normal federated sign-in operation.
+
+Inspect the installed Firebase Admin SDK version and actual deployment environment before implementing the method.
+
+If a different approach is demonstrably safer and more compatible with the current architecture, explain why and implement that instead.
+
+Do not assume Firebase Authentication blocking functions are available without checking whether the project uses Firebase Authentication with Identity Platform.
+
+If blocking functions are considered, document their prerequisites and any pricing or account-plan implications before introducing them.
+
+### Critical identity rule
+
+A verified matching email address is not, by itself, permission to merge or link accounts automatically.
+
+The student, parent or other user must authenticate to their original account before linking a new provider.
+
+---
+
+# PART 8 — STUDENT, PARENT AND OTHER ACCOUNT PROFILE LINKING
+
+The existing profile-based Google connection functionality should be integrated with this unified authentication system.
+
+Do not build a separate Google account-linking mechanism for each role.
+
+Where appropriate, provide a reusable account-security component accessible from the existing profiles of:
+
+- Students.
+- Individual Students.
+- Parents.
+- Tutors.
+- Staff.
+- Administrators.
+- School users.
+
+The component should display:
+
+**Google Account**
+
+- Connected.
+- Not connected.
+- Connection requires attention.
+
+Where not connected, provide:
+
+**Connect Google Account**
+
+Where connected, display the verified connected email.
+
+Use the existing user's authenticated account to perform the linking operation.
+
+Ensure that:
+- The original Firebase UID is preserved.
+- The user cannot link their Google identity to somebody else's account.
+- Existing linked-provider conflicts are handled safely.
+- The email and ownership checks follow the approved account-linking policy.
+- Users cannot remove their only usable authentication method.
+- Sensitive account changes require appropriate recent authentication.
+
+Where the existing profile architecture differs across roles, reuse a shared component and adapt its integration to the correct profile page.
+
+Do not redesign every profile just to add this feature.
+
+---
+
+# PART 9 — SESSION RESTORATION AND AUTOMATIC PORTAL ENTRY
+
+The platform should provide a smooth experience for people who are already authenticated.
+
+When a user revisits the website:
+
+1. Initialise Firebase Authentication.
+2. Check whether a valid authenticated session already exists.
+3. Restore the existing session using the application's established persistence settings.
+4. Retrieve the account information.
+5. Resolve active roles and access permissions.
+6. Redirect the user to their appropriate workspace.
+
+Do not show the login page unnecessarily when a valid authenticated session already exists.
+
+### Loading behaviour
+
+Introduce a proper application authentication loading state.
+
+While Firebase is restoring the session and the account's roles are being resolved:
+
+- Display a minimal loading interface.
+- Prevent protected pages from rendering prematurely.
+- Avoid flashing the login page before the session check completes.
+- Avoid briefly rendering the wrong dashboard.
+- Avoid redirect loops.
+
+A user should not experience a series of confusing redirects before reaching their workspace.
+
+### Session failures
+
+Handle:
+
+- Expired sessions.
+- Disabled Firebase accounts.
+- Revoked sessions.
+- Deleted user records.
+- Missing profile records.
+- Invalid role assignments.
+- Network interruptions.
+- Incomplete authentication state.
+
+If the Firebase user exists but their canonical application account cannot be resolved, do not grant portal access automatically.
+
+Provide a helpful recovery route.
+
+---
+
+# PART 10 — PRESERVE EXISTING ROLE-BASED SECURITY AND PROTECTED ROUTES
+
+Unifying the login page must not weaken the application's existing permissions.
+
+Every portal must continue to have its existing protection.
+
+Review and preserve:
+
+- Route guards.
+- Firestore security rules.
+- Backend authorisation.
+- Admin-only operations.
+- Parent-child ownership checks.
+- Tutor-student assignment checks.
+- School-specific access restrictions.
+- Student-specific record access.
+- Existing account approval processes.
+- Existing suspension and restriction rules.
+
+Do not rely on hiding a navigation menu or redirecting someone away from a page as the main security mechanism.
+
+Protected data and operations must remain protected on the server and through Firestore security rules.
+
+### Administrator security
+
+Administrators must continue to satisfy all existing administrative authentication requirements.
+
+If the platform currently uses additional security verification, MFA or restricted admin access, preserve it.
+
+Google One Tap must not become a way to bypass administrator security.
+
+Do not automatically give someone administrative access because they authenticate with a Google account belonging to the organisation.
+
+---
+
+# PART 11 — LEGACY LOGIN URL COMPATIBILITY
+
+Some existing login routes may be bookmarked, shared or linked from other parts of the platform.
+
+Do not abruptly break them.
+
+Inspect all existing role-specific login URLs.
+
+Where appropriate, redirect them to the unified login page.
+
+Preserve:
+- Existing deep links.
+- Relevant return URLs.
+- Password recovery links.
+- Email verification callbacks.
+- Account activation links.
+- Authentication continuation parameters.
+
+For example, an existing student login link may redirect to the central login page while preserving the intended destination.
+
+However, the requested destination must never determine or grant the user's role.
+
+After authentication, verify that the actual account is authorised to access that destination.
+
+If a parent follows an old student login link, the system must not send them into a student dashboard unless their account genuinely has student access.
+
+All redirects must be validated against allowed internal destinations to prevent open-redirect vulnerabilities.
+
+---
+
+# PART 12 — AUTHENTICATION STATE AND MULTIPLE TABS
+
+Ensure the authentication context remains consistent throughout the application.
+
+Review and improve existing handling of:
+
+- Authentication state changes.
+- Token refresh.
+- Session persistence.
+- Multiple open browser tabs.
+- Logout in one tab.
+- Account switching.
+- Role changes.
+- Revoked accounts.
+- Expired permissions.
+
+If an account is suspended or a role is revoked, the application must not continue granting access simply because an old workspace selection was saved in local storage.
+
+All workspace access must be revalidated against the current authorised account information.
+
+Do not store sensitive authentication credentials or tokens in insecure local storage.
+
+Use the application's established Firebase SDK session-persistence mechanisms.
+
+---
+
+# PART 13 — LOGIN PAGE DESIGN
+
+Redesign the unified login page using the existing Jaystarbliss Studios design language.
+
+Brand palette:
+
+- Navy: `#14284B`
+- Crimson: `#B91C1C`
+- Soft White: `#F8FAFC`
+- Existing slate neutrals.
+
+The design should be:
+
+- Minimalist.
+- Professional.
+- Modern.
+- Responsive.
+- Easy to understand.
+- Comfortable for young students and adult users.
+- Consistent with the existing light and dark modes.
+
+Avoid:
+- Role-specific login cards.
+- Multiple competing panels.
+- Excessive decorative icons.
+- Unnecessary illustrations.
+- Overloaded forms.
+- Large empty spaces.
+- Excessive gradients.
+- Excessive shadows.
+- Unnecessary animations.
+
+### Suggested layout
+
+**Jaystarbliss Dynamic Hub**
+
+"Welcome back"
+
+"Sign in to continue to your workspace."
+
+[ Continue with Google ]
+
+A subtle divider:
+
+OR SIGN IN WITH YOUR ACCOUNT
+
+[ Email, Username or Student ID ]
+
+[ Password ]
+
+[ Sign in ]
+
+[ Forgot password? ]
+
+[ Create an account ]
+
+Google One Tap should be allowed to operate independently of the login form layout.
+
+Do not build a fake One Tap prompt or a simulated Google account card.
+
+Use Google's official authentication interface and branding.
+
+The standard Google sign-in fallback must remain accessible.
+
+### Workspace selection interface
+
+When multiple active roles are available, use a small, clean workspace selection screen.
+
+Do not reproduce the full login form again.
+
+Display only the workspaces available to that authenticated user.
+
+Provide an account menu or workspace-switching option after login if the existing application architecture supports it safely.
+
+---
+
+# PART 14 — TECHNICAL ARCHITECTURE AND COMPONENT REUSE
+
+Audit the existing project structure before determining the precise implementation.
+
+The following are architectural responsibilities, not mandatory filenames.
+
+Create or consolidate reusable modules for:
+
+### Authentication service
+
+Responsible for:
+- Existing credential authentication.
+- Google One Tap authentication.
+- Standard Google authentication.
+- Account linking.
+- Logout.
+- Session restoration.
+
+### Account resolver
+
+Responsible for:
+- Canonical user lookup.
+- Role resolution.
+- Account status.
+- Workspace availability.
+- Access eligibility.
+
+### Authentication context/provider
+
+Responsible for:
+- Current Firebase user.
+- Resolved application account.
+- Authorised roles.
+- Authentication loading state.
+- Session status.
+- Sign-in and logout state.
+
+### Unified login component
+
+Responsible for:
+- The single login interface.
+- Existing credential entry.
+- Google One Tap integration.
+- Standard Google fallback.
+- Account recovery navigation.
+
+### Workspace selector
+
+Responsible for:
+- Displaying multiple authorised workspaces.
+- Remembering the last-used workspace as a preference.
+- Revalidating permissions before entering a selected workspace.
+
+### Backend authentication endpoint
+
+Responsible for:
+- Verifying Google One Tap credentials.
+- Locating an existing linked Firebase user.
+- Enforcing account restrictions.
+- Issuing an appropriate Firebase custom token where this is the selected safe architecture.
+
+Do not introduce a large new authentication framework unnecessarily.
+
+Reuse existing contexts, utilities and components wherever possible.
+
+Keep the architecture maintainable and avoid duplicate authentication logic.
+
+---
+
+# PART 15 — GOOGLE AND FIREBASE CONFIGURATION
+
+Inspect the project's existing Firebase and Google configuration.
+
+Determine whether Google Authentication is enabled and whether the project has the necessary Google Identity Services configuration.
+
+Where required, document the manual setup steps:
+
+1. Enable Google as a Firebase Authentication provider.
+2. Configure the appropriate support email.
+3. Configure authorised domains.
+4. Configure the Google Identity Services client ID.
+5. Ensure the client ID corresponds to the correct Google Cloud project.
+6. Configure production, staging and local development origins appropriately.
+7. Configure any required backend verification settings.
+8. Configure secure backend credentials without exposing them to the browser.
+
+Review the current deployment environment and existing Netlify Functions or API endpoints before adding a new endpoint.
+
+Do not put Firebase Admin credentials, Google client secrets or private keys in client-side code.
+
+Do not commit secrets to the repository.
+
+Do not modify production authentication configuration without approval.
+
+Document exactly which changes require action in Firebase Console or Google Cloud Console.
+
+---
+
+# PART 16 — ERROR HANDLING AND USER FEEDBACK
+
+Provide understandable messages for the major authentication outcomes.
+
+**Google account connected**
+
+"Your Google account has been connected successfully."
+
+**Google account not linked**
+
+"This Google account has not yet been connected to an existing Jaystarbliss account. Sign in using your current login details first."
+
+**Multiple workspaces**
+
+"Choose the workspace you want to continue to."
+
+**Account unavailable**
+
+"Your account is currently unavailable. Please contact the platform administrator."
+
+**Unable to verify account**
+
+"We could not verify your account. Please try again using another sign-in method."
+
+**Google sign-in cancelled**
+
+"Google sign-in was cancelled. You can continue using your normal login details."
+
+**Network failure**
+
+"Something interrupted the sign-in process. Please check your connection and try again."
+
+Do not expose sensitive internal errors, Firestore document paths, UID values or security implementation details to users.
+
+Log useful diagnostic information securely without storing passwords, access tokens or Google ID tokens.
+
+---
+
+# PART 17 — TESTING AND VERIFICATION
+
+Test the entire authentication experience before considering the implementation complete.
+
+### Existing login tests
+
+- Existing student username/password login.
+- Existing student ID/password login, where supported.
+- Parent login.
+- Tutor login.
+- Staff login.
+- Administrator login.
+- School administrator login.
+- School student login.
+- Individual student login.
+- Password recovery.
+- Account activation and verification.
+
+### Google authentication tests
+
+| Test case | Expected result |
+|---|---|
+| Existing linked student uses Google One Tap | Opens existing student account |
+| Existing linked parent uses Google One Tap | Opens existing parent account |
+| Existing linked tutor uses Google One Tap | Opens existing tutor account |
+| Existing linked administrator uses Google | Existing admin security remains enforced |
+| Google account has not been linked | Login is rejected safely |
+| Google account email matches an unlinked profile | No automatic account linking |
+| Unknown Google account visits login page | No duplicate application account |
+| Google prompt is unavailable | Normal login remains usable |
+| Google prompt is dismissed | User can continue manually |
+| User has multiple Google accounts | They can select the correct account |
+| User has multiple platform roles | Workspace selector appears |
+| User has one platform role | Directly enters the correct portal |
+| User's role is revoked | Access is denied after revalidation |
+| User's account is disabled | Existing account restrictions apply |
+
+### Session tests
+
+- Existing Firebase session restoration.
+- Reopening the website.
+- Reloading the website.
+- Opening another tab.
+- Signing out in another tab.
+- Switching Google accounts.
+- Expired authentication.
+- Revoked sessions.
+- Network interruption during session restoration.
+- Returning to an intended deep link after login.
+
+### Routing tests
+
+Test that every role reaches the correct existing portal.
+
+Also verify that:
+- Parents cannot access student-only records without authorisation.
+- Students cannot access another student's information.
+- Tutors cannot access unassigned student records.
+- School users remain within their authorised school context.
+- Ordinary users cannot reach administrative functions.
+
+### Browser tests
+
+Test on:
+- Desktop Chrome.
+- Desktop Edge.
+- Firefox, where supported.
+- Safari, where available.
+- Android browsers.
+- iOS browsers.
+
+Test Google One Tap behaviour under different browser privacy and FedCM conditions.
+
+Do not declare automatic sign-in universally available simply because it works in one browser.
+
+### Regression tests
+
+Verify that existing:
+- Registration.
+- Password reset.
+- Email verification.
+- Account activation.
+- Protected routes.
+- Notifications.
+- Portal navigation.
+- Firebase session persistence.
+
+continue working correctly.
+
+Do not use destructive tests against live student accounts.
+
+---
+
+# PART 18 — IMPLEMENTATION SCOPE AND RESTRICTIONS
+
+Only modify what is necessary for the unified authentication upgrade.
+
+This may include:
+
+- Login components.
+- Authentication contexts.
+- Authentication services.
+- Role-resolution utilities.
+- Protected route logic.
+- Relevant account profile settings.
+- Google authentication integration.
+- Necessary backend authentication endpoints.
+- Relevant security rules.
+- Relevant environment configuration documentation.
+
+Do not redesign the entire Admin Portal, Student Portal, Parent Portal, Tutor Portal or School Portal.
+
+Do not alter:
+- Billing functionality.
+- Learning pathway logic.
+- Enrolment data.
+- Academic progress records.
+- Programme pricing.
+- Existing payment records.
+- Unrelated website pages.
+
+Do not delete old account records.
+
+Do not change existing Firebase UIDs.
+
+Do not automatically merge accounts.
+
+Do not deploy the application.
+
+Do not commit or push changes to GitHub automatically.
+
+Do not introduce unnecessary dependencies.
+
+Do not change the production Firebase project or Google Cloud configuration without approval.
+
+---
+
+# PART 19 — IMPLEMENTATION ORDER
+
+Follow this sequence.
+
+**Phase 1: Architecture audit**
+- Inspect the existing authentication architecture.
+- Identify canonical user records.
+- Map existing login routes.
+- Map roles and workspace destinations.
+- Identify authentication conflicts.
+
+**Phase 2: Central authentication foundation**
+- Establish the reusable authentication service.
+- Establish the central account resolver.
+- Consolidate role resolution.
+- Consolidate post-login routing.
+
+**Phase 3: Unified login page**
+- Create the single login experience.
+- Preserve existing credential-based login.
+- Preserve password recovery.
+- Preserve existing registration entry points.
+- Update old login routes to redirect safely.
+
+**Phase 4: Google One Tap**
+- Configure Google Identity Services.
+- Implement secure credential verification.
+- Resolve existing linked Firebase users.
+- Implement the standard Google sign-in fallback.
+- Handle unsupported browsers and prompt dismissal.
+
+**Phase 5: Account linking**
+- Integrate Google linking into existing account profiles.
+- Preserve the original Firebase UID.
+- Prevent account duplication.
+- Implement account recovery for provider conflicts.
+
+**Phase 6: Session and workspace experience**
+- Improve session restoration.
+- Implement automatic portal routing.
+- Implement multi-workspace selection.
+- Handle logout and account switching.
+
+**Phase 7: Security**
+- Review route guards.
+- Review Firestore rules.
+- Review backend permissions.
+- Test privileged account access.
+- Test identity and role conflicts.
+
+**Phase 8: Testing and delivery**
+- Run the full regression tests.
+- Test on desktop and mobile.
+- Inspect the final design.
+- Report all changes and remaining configuration steps.
+
+---
+
+# PART 20 — FINAL ACCEPTANCE CRITERIA
+
+The upgrade is complete only when all the following are satisfied:
+
+1. There is one unified login page for all existing user categories.
+2. Users no longer need to choose their role before authenticating.
+3. All existing credential-based login methods continue to work.
+4. Google One Tap is integrated where supported.
+5. The standard Continue with Google option remains available.
+6. Returning users can restore existing authenticated sessions.
+7. Google automatic sign-in is supported where permitted and previously consented to.
+8. Google One Tap does not create duplicate Firebase users or platform profiles.
+9. Google authentication resolves to an existing linked Firebase identity.
+10. The original Firebase UID is preserved.
+11. Users are routed to the correct existing portal.
+12. Multiple authorised roles are handled through a workspace selector.
+13. Existing account permissions and security requirements remain intact.
+14. All role-specific protected routes continue working.
+15. Legacy login URLs continue to work through safe redirects.
+16. The login experience is responsive and consistent with the Jaystarbliss visual identity.
+17. No unrelated billing, programme, enrolment or academic records are changed.
+18. All essential manual Firebase and Google configuration requirements are documented.
+19. Existing authentication flows pass regression testing.
+20. No deployment, commit or push happens automatically.
+
+---
+
+# FINAL DESIGN PRINCIPLE
+
+This is not an attempt to turn every account into the same kind of account.
+
+A student should remain a student. A parent should remain a parent. A tutor should remain a tutor. Administrators and school accounts must retain their individual permissions and responsibilities.
+
+What we are changing is the way people enter the platform.
+
+**The user should not have to understand our internal portal structure before logging in. The platform should understand the user's identity, resolve their permissions and take them to the right place.**
+
+Build the unified authentication experience around that principle.
+
+Audit first. Preserve existing identities. Implement incrementally. Test thoroughly.

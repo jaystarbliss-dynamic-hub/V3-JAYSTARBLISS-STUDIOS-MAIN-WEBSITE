@@ -81,7 +81,14 @@ export const RESEND_CONFIG = {
     return getReplyToEmail();
   },
   get platformAdminEmail(): string {
-    return String(process.env.PLATFORM_ADMIN_EMAIL || "johnrufai242@gmail.com").trim();
+    return String(
+      process.env.BILLING_ADMIN_EMAIL ||
+        process.env.PLATFORM_ADMIN_EMAIL ||
+        "jstarblissstudios@gmail.com"
+    ).trim();
+  },
+  get billingTestAdminEmail(): string {
+    return String(process.env.BILLING_TEST_ADMIN_EMAIL || "johnrufai@gmail.com").trim();
   },
   get publicAppUrl(): string {
     return resolvePublicAppUrl();
@@ -2053,6 +2060,56 @@ export async function resolvePlatformAdminEmails(
   }
 
   return Array.from(emails);
+}
+
+/**
+ * Resolves billing administrator email recipients with strict separation between
+ * production (`jstarblissstudios@gmail.com` + active billing/platform admins) and
+ * explicit test/staging mode (`johnrufai@gmail.com`).
+ *
+ * Production real parent financial alerts NEVER route to the test recipient unless
+ * `BILLING_NOTIFICATION_MODE=test` is explicitly set in a non-production environment.
+ */
+export async function resolveBillingAdminNotificationRecipients(
+  dbOverride?: EmailDeliveryDbLike | null
+): Promise<{ mode: "production" | "test"; primaryEmail: string; emails: string[] }> {
+  const modeEnv = String(process.env.BILLING_NOTIFICATION_MODE || "").trim().toLowerCase();
+  const netlifyContext = String(process.env.CONTEXT || "").trim().toLowerCase();
+  const isExplicitTestMode =
+    modeEnv === "test" ||
+    modeEnv === "staging" ||
+    (netlifyContext !== "production" &&
+      netlifyContext !== "" &&
+      String(process.env.ALLOW_TEST_BILLING_EMAIL || "").toLowerCase() === "true");
+
+  if (isExplicitTestMode) {
+    const testCheck = validateRecipientEmail(RESEND_CONFIG.billingTestAdminEmail);
+    const primaryTest = testCheck.valid && testCheck.normalized ? testCheck.normalized : "johnrufai@gmail.com";
+    return {
+      mode: "test",
+      primaryEmail: primaryTest,
+      emails: [primaryTest],
+    };
+  }
+
+  const emails = new Set<string>();
+  const primaryCheck = validateRecipientEmail(RESEND_CONFIG.platformAdminEmail);
+  const primaryEmail =
+    primaryCheck.valid && primaryCheck.normalized
+      ? primaryCheck.normalized
+      : "jstarblissstudios@gmail.com";
+  emails.add(primaryEmail);
+
+  const activeAdmins = await resolvePlatformAdminEmails(dbOverride);
+  for (const addr of activeAdmins) {
+    emails.add(addr);
+  }
+
+  return {
+    mode: "production",
+    primaryEmail,
+    emails: Array.from(emails),
+  };
 }
 
 export const escapeEmailHtml = escapeHtml;

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { EcosystemWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 import {
   AlertTriangle,
   ArrowRight,
@@ -405,7 +406,8 @@ const AdminEcosystem: React.FC = () => {
   const pubSummary = metrics.showcasePublicationSummary;
 
   return (
-    <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6">
+    <div className="max-w-7xl mx-auto space-y-6">
+      <EcosystemWorkspaceNav />
       {/* Header */}
       <div className="relative overflow-hidden bg-gradient-to-br from-[#FFCB05]/[0.08] via-white to-[#D4006A]/[0.08] dark:from-[#FFCB05]/[0.07] dark:via-[#111114] dark:to-[#D4006A]/[0.12] border border-[#F97316]/35 dark:border-[#FFCB05]/25 rounded-2xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 shadow-sm">
         <div className="pointer-events-none absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-[#FFCB05] via-[#F97316] to-[#D4006A]" />

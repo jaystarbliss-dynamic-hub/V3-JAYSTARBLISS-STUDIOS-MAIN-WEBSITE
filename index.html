@@ -236,8 +236,20 @@
               var saved = isUserSet
                 ? (localStorage.getItem('jaystarbliss_theme') || localStorage.getItem('theme'))
                 : 'system';
+              var seasonalDefault = localStorage.getItem('jaystarbliss_seasonal_default_theme');
               var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-              var isDark = saved === 'dark' || (saved !== 'light' && prefersDark);
+              var isDark;
+              if (saved === 'dark') {
+                isDark = true;
+              } else if (saved === 'light') {
+                isDark = false;
+              } else if (seasonalDefault === 'dark') {
+                isDark = true;
+              } else if (seasonalDefault === 'light') {
+                isDark = false;
+              } else {
+                isDark = Boolean(prefersDark);
+              }
               var root = document.documentElement;
               if (isDark) {
                 root.classList.add('dark');

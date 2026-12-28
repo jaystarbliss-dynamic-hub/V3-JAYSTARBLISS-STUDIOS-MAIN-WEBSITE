@@ -6,6 +6,11 @@ import type { User } from 'firebase/auth';
 import { auth } from '../lib/firebase';
 import { useToast } from './ToastContext';
 import SessionExpirationModal from '../components/common/SessionExpirationModal';
+import { suppressGoogleOneTapAutoSelect } from '../lib/googleOneTap';
+import {
+  broadcastMultiTabLogout,
+  clearWorkspaceSessionStorage,
+} from '../lib/unifiedAuthService';
 
 // Configurable constants
 const DEFAULT_TOTAL_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes of total idle time
@@ -97,15 +102,20 @@ export const SessionTimeoutProvider: React.FC<{ children: ReactNode }> = ({ chil
     setIsWarningOpen(false);
     isWarningOpenRef.current = false;
 
+    // Prevent Google One Tap auto-select from silently re-signing the user in after timeout/logout
+    suppressGoogleOneTapAutoSelect();
+
     try {
       await signOut(auth);
     } catch (e) {
       console.warn('Firebase sign out notice:', e);
     }
     
-    // Clear session and activity tracking
+    // Clear session, caches, activity tracking, and notify other open tabs
+    clearWorkspaceSessionStorage();
     sessionStorage.clear();
     localStorage.removeItem(STORAGE_KEY);
+    broadcastMultiTabLogout();
     setIsSessionAuthenticated(false);
     isSessionAuthRef.current = false;
     setCurrentUser(null);

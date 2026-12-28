@@ -17,7 +17,7 @@ import { useTheme } from '../hooks/useTheme';
 import SEO from '../components/ui/SEO';
 import { useStandalonePWA } from '../utils/pwa';
 import { useToast } from '../contexts/ToastContext';
-import registerStudioIllustration from '../assets/images/register_studio_illustration_1798317169032.jpg';
+import registerCommunityHero from '../assets/images/login_community_hub_1798393991823.jpg';
 import {
   type ProgramRecord,
   fetchAllProgramsMap,
@@ -56,6 +56,11 @@ import {
   claimGlobalUsername,
   normalizeUsername,
 } from '../lib/usernameRegistry';
+import {
+  checkEmailAvailability,
+  claimGlobalEmail,
+  EMAIL_DUPLICATE_MESSAGE,
+} from '../lib/emailRegistry';
 
 const QUALIFICATIONS = [
   'B.Sc / B.Eng in Computer Science / Engineering',
@@ -382,7 +387,16 @@ const Register: React.FC = () => {
       const candidateUname = normalizeUsername(username || email.split('@')[0] || fullName);
       setCheckingUsername(true);
       try {
-        const availability = await checkUsernameAvailability(candidateUname);
+        const [availability, emailAvail] = await Promise.all([
+          checkUsernameAvailability(candidateUname),
+          checkEmailAvailability(email),
+        ]);
+        if (!emailAvail.available) {
+          const msg = emailAvail.reason || EMAIL_DUPLICATE_MESSAGE;
+          setError(msg);
+          toast.error(msg);
+          return;
+        }
         if (!availability.available) {
           const msg = availability.reason || `The username "@${candidateUname}" is already taken. Please pick another username.`;
           setError(msg);
@@ -427,7 +441,17 @@ const Register: React.FC = () => {
     setSuccess('');
 
     const cleanUname = normalizeUsername(username || email.split('@')[0] || fullName);
-    const unameCheck = await checkUsernameAvailability(cleanUname);
+    const [unameCheck, emailCheck] = await Promise.all([
+      checkUsernameAvailability(cleanUname),
+      checkEmailAvailability(email),
+    ]);
+    if (!emailCheck.available) {
+      const msg = emailCheck.reason || EMAIL_DUPLICATE_MESSAGE;
+      setError(msg);
+      toast.error(msg);
+      setLoading(false);
+      return;
+    }
     if (!unameCheck.available) {
       const msg = unameCheck.reason || `The username "@${cleanUname}" is already taken. Please pick another username.`;
       setError(msg);
@@ -479,6 +503,11 @@ const Register: React.FC = () => {
           role: 'PARENT',
           fullName: fullName.trim(),
           email: email.trim().toLowerCase(),
+        });
+        await claimGlobalEmail(email.trim().toLowerCase(), {
+          ownerId: cred.user.uid,
+          role: 'PARENT',
+          fullName: fullName.trim(),
         });
         await notifyAdminsOfRegistration(cred.user);
 
@@ -591,6 +620,11 @@ const Register: React.FC = () => {
           role: 'STUDENT',
           fullName: cleanFullName,
           email: cleanEmail,
+        });
+        await claimGlobalEmail(cleanEmail, {
+          ownerId: cred.user.uid,
+          role: 'STUDENT',
+          fullName: cleanFullName,
         });
         await notifyAdminsOfRegistration(cred.user).catch(() => undefined);
 
@@ -753,12 +787,22 @@ const Register: React.FC = () => {
               fullName: cleanName,
               email: cleanEmail,
             });
+            await claimGlobalEmail(cleanEmail, {
+              ownerId: tutorUid,
+              role: 'STAFF',
+              fullName: cleanName,
+            });
             await sendEmailVerification(cred.user).catch(() => null);
             await notifyAdminsOfRegistration(cred.user);
           } catch (authErr: any) {
-            if (authErr?.code !== 'auth/email-already-in-use') {
-              console.warn('Tutor auth account creation notice:', authErr);
+            if (authErr?.code === 'auth/email-already-in-use') {
+              setError(EMAIL_DUPLICATE_MESSAGE);
+              toast.error(EMAIL_DUPLICATE_MESSAGE);
+              setLoading(false);
+              return;
             }
+            console.warn('Tutor auth account creation notice:', authErr);
+            throw authErr;
           }
         }
 
@@ -888,7 +932,7 @@ const Register: React.FC = () => {
 
   return (
     <div
-      className={`min-h-screen w-full flex flex-col lg:flex-row bg-white dark:bg-[#090D16] text-slate-900 dark:text-slate-100 transition-colors duration-200 relative overflow-x-clip ${
+      className={`min-h-screen lg:h-screen lg:overflow-hidden w-full flex flex-col lg:flex-row bg-white dark:bg-[#090D16] text-slate-900 dark:text-slate-100 transition-colors duration-200 relative overflow-x-clip ${
         isDark ? 'dark' : ''
       }`}
     >
@@ -898,7 +942,7 @@ const Register: React.FC = () => {
       />
 
       {/* LEFT PANEL: Clean Brand-Aligned Registration Workspace */}
-      <div className="relative z-10 w-full lg:w-[53%] xl:w-[51%] min-h-screen flex flex-col justify-between bg-white dark:bg-[#090D16]">
+      <div className="relative z-10 w-full lg:w-[53%] xl:w-[51%] min-h-screen lg:min-h-0 lg:h-full lg:overflow-y-auto custom-scrollbar flex flex-col justify-between bg-white dark:bg-[#090D16]">
         {/* Warm Brand Corner Wave Accent (Bottom-Left) */}
         <svg
           aria-hidden="true"
@@ -1863,8 +1907,8 @@ const Register: React.FC = () => {
         </footer>
       </div>
 
-      {/* RIGHT PANEL: Curved Organic Wave Illustrated Studio Panel (Desktop Only) */}
-      <aside className="hidden lg:flex lg:w-[47%] xl:w-[49%] lg:sticky lg:top-0 lg:h-screen relative overflow-hidden bg-[#0B1120]">
+      {/* RIGHT PANEL: Curved Organic Wave Illustrated Studio Panel (Desktop Only — Persists Full Viewport Height) */}
+      <aside className="hidden lg:flex lg:w-[47%] xl:w-[49%] lg:h-full shrink-0 relative overflow-hidden bg-[#0B1120]">
         {/* Organic Curved Wave Edge Blending Left Panel into Right Illustrated Panel */}
         <svg
           aria-hidden="true"
@@ -1893,15 +1937,15 @@ const Register: React.FC = () => {
           </Link>
         </div>
 
-        {/* Full-Bleed Jaystarbliss Studio Illustration */}
+        {/* Full-Bleed Jaystarbliss Community Hero Photography */}
         <img
-          src={registerStudioIllustration}
-          alt="Young learner building digital literacy foundations at Jaystarbliss Studios"
+          src={registerCommunityHero}
+          alt="Students, tutors, parents, and school administrators collaborating together at Jaystarbliss Studios"
           className="absolute inset-0 w-full h-full object-cover object-center"
         />
 
         {/* Subtle Top Gradient for Sign-in Button Legibility */}
-        <div className="absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-[#0B1120]/45 to-transparent pointer-events-none" />
+        <div className="absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-[#0B1120]/55 to-transparent pointer-events-none z-10" />
 
         {/* Bottom-Right Brand Crimson Wave Accent */}
         <svg

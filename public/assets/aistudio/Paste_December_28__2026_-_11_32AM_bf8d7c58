@@ -1,0 +1,1391 @@
+# MASTER IMPLEMENTATION PROMPT
+## Complete Tutor Portal and School Admin Portal Reorganisation
+### Jaystarbliss Dynamic Hub — Preserve Every Existing Feature, Improve Structure and User Experience
+
+You are working on the existing Jaystarbliss Dynamic Hub platform.
+
+Your task is to conduct a comprehensive reorganisation and redesign of the **Tutor Portal** and **School Admin Portal**, including the shared portal components that directly support them.
+
+This is not a request to rebuild the platform from scratch. It is not permission to remove features, simplify the system by deleting functionality, replace working logic unnecessarily, or redesign unrelated parts of the application.
+
+The objective is to make both portals significantly more organised, intuitive, professional, consistent and easier to navigate while preserving **100% of the existing functionality**.
+
+Read this entire instruction before making changes.
+
+---
+
+# 1. THE MOST IMPORTANT REQUIREMENT: NOTHING MUST DISAPPEAR
+
+I want you to understand this clearly:
+
+**Every existing feature, setting, action, workflow, permission, field, form, integration and capability must remain available after the reorganisation.**
+
+Do not interpret reorganisation as permission to remove things that appear redundant, old-fashioned, unnecessary, repetitive or less important.
+
+For example:
+
+- If a setting currently exists, it must still exist after the redesign.
+- If a button currently performs an action, that action must still be available.
+- If a page currently contains several features, those features must be relocated appropriately, not discarded.
+- If a user can currently configure something, that configuration must remain accessible.
+- If an existing workflow has multiple steps, preserve those steps and their underlying behaviour.
+- If a feature is rarely used, that is not a reason to delete or hide it.
+- If several pages contain related functionality, you may consolidate their presentation, but you must preserve the individual capabilities.
+- If something appears duplicated, investigate whether the pages actually perform different operations before consolidating them.
+- If you are unsure where an existing feature belongs, preserve its current route and provide an accessible entry point in the new navigation until its correct destination is established.
+
+**There must be no feature regression as a consequence of this project.**
+
+I do not want to finish this reorganisation and discover that a setting I previously used has disappeared, a workflow can no longer be completed, a button no longer works, or a page has been removed without its functionality being transferred.
+
+A cleaner interface must not come at the expense of a less capable platform.
+
+The new organisation should make existing functionality easier to find, not make existing functionality harder to find.
+
+---
+
+# 2. PROJECT SCOPE
+
+Work specifically on:
+
+1. Tutor Portal
+2. School Admin Portal
+3. Shared portal components that need to be adjusted to support the reorganisation.
+
+The shared components may include the portal layout, navigation, reusable components, route configuration and shared styling.
+
+Do not redesign unrelated portals or general website sections.
+
+In particular, do not undertake an unrelated redesign of:
+
+- Main Admin Portal
+- Parent Portal
+- Student Portal
+- Individual Student Portal
+- Other unrelated website pages or public-facing features
+
+If a shared component is used by these other portals, changes to that component must remain backward-compatible.
+
+Do not introduce regressions in any other role simply because a shared navigation or styling component has been adjusted.
+
+## Important billing restriction
+
+The billing section has been worked on separately, and the latest billing changes have not necessarily been pushed to the GitHub repository.
+
+**Do not redesign, rebuild, replace, overwrite or modify the billing implementation as part of this task.**
+
+Do not change billing calculations, payment handling, billing data, agreements, invoices, payment records or related backend logic.
+
+Preserve the existing billing access and functionality. Make only the minimum navigation adjustment strictly necessary if the portal reorganisation requires it.
+
+Do not assume that the repository contains the latest unpushed billing work. Do not overwrite or reset work from another environment.
+
+The same preservation principle applies to all other working features.
+
+---
+
+# 3. PHASE ONE: COMPLETE REPOSITORY AND FUNCTIONALITY AUDIT
+
+Before writing or modifying code, inspect the actual project thoroughly.
+
+Do not rely only on the filenames listed in this prompt. Discover the complete repository structure and identify all relevant files, dependencies and workflows.
+
+Some known files and areas include:
+
+### Shared portal infrastructure
+- `src/components/portal/PortalLayout.tsx`
+- `src/App.tsx`
+- `src/pages/portal/PortalSettings.tsx`
+
+### Tutor Portal
+- `src/pages/portal/StaffDashboard.tsx`
+- `src/pages/portal/StaffStudentWorkspace.tsx`
+- `src/components/portal/TutorLearningTracksManager.tsx`
+- `src/pages/portal/TutorSubjects.tsx`
+- `src/pages/portal/PortalCalendar.tsx`
+- `src/pages/portal/PortalLiveClasses.tsx`
+- `src/components/portal/StaffClassSchedulesManager.tsx`
+
+### School Admin Portal
+- `src/pages/portal/SchoolDashboard.tsx`
+- `src/pages/portal/SchoolRoster.tsx`
+- `src/pages/portal/SchoolStudentOnboarding.tsx`
+- `src/pages/portal/SchoolStudentOnboardingV2.tsx`
+- `src/pages/portal/StudentCredentialCenter.tsx`
+- `src/pages/portal/SchoolLearnerInsights.tsx`
+- `src/pages/portal/SchoolExaminationOverview.tsx`
+
+### Known backend-related files
+- `netlify/functions/school-student-onboard.ts`
+- `netlify/functions/student-credential-issue.ts`
+- `netlify/functions/school-students.ts`
+- `netlify/functions/tutor-subject-review.ts`
+
+These are starting points, not a complete list. Search the whole repository for every additional file that supports the relevant functionality.
+
+Inspect:
+- All relevant pages and components.
+- All routes and nested routes.
+- Navigation configuration and role-specific menu definitions.
+- Every tab, subsection, dropdown, modal, drawer and settings screen.
+- All forms and form submissions.
+- All buttons and their callbacks.
+- Every API call and backend function used by the portals.
+- Firestore collections, documents and relevant data relationships.
+- Firebase authentication and role verification.
+- Permission checks and school/tutor ownership restrictions.
+- Notifications, emails and other integrations.
+- Existing loading, empty, success and error states.
+- Any existing validation, filtering, searching, sorting and pagination.
+- Existing responsive and dark-mode behaviour.
+
+Do not inspect only the visible dashboard. The settings, modals, secondary tabs, actions, and less frequently visited screens are equally important.
+
+## 3.1 Create a complete feature inventory
+
+Before implementation, identify every existing feature in both portals.
+
+For each feature, record:
+
+| Information | What to identify |
+|---|---|
+| Feature name | What the user can currently do |
+| Existing location | Current page, tab, menu or modal |
+| User role | Which role is allowed to use it |
+| Route | Existing route or destination |
+| Actions | Buttons and operations available |
+| Settings | Configurations associated with it |
+| Data | Collections, fields or backend operations involved |
+| Dependencies | Components, functions and integrations required |
+| New location | Where it will appear after reorganisation |
+| Verification | How you will confirm it still works |
+
+Create a feature-preservation matrix that accounts for every discovered feature.
+
+Do not start moving or deleting components until you understand what they do and what depends on them.
+
+## 3.2 Create a settings inventory
+
+This is especially important.
+
+Search for every existing setting in both portals, including settings that may not be visible directly in the main navigation.
+
+Record:
+- Setting name.
+- Its current page and section.
+- What it controls.
+- Which role can access it.
+- Whether it saves locally, through an API or in Firebase.
+- Any dependencies or side effects.
+- Its new location.
+
+Settings must not disappear simply because you have decided that another page is a better place for them.
+
+Every existing setting must have a clearly identified destination in the new structure.
+
+If a setting does not logically belong in one of the proposed sections, retain it in an appropriate additional settings section rather than deleting it.
+
+## 3.3 Audit before implementation
+
+After the audit, establish the implementation plan and feature mapping.
+
+If you discover functionality that the proposed navigation does not explicitly account for, add an appropriate destination to the plan.
+
+Do not silently omit it.
+
+**The inventory and preservation matrix are the source of truth for the reorganisation.**
+
+---
+
+# 4. NEW PORTAL STRUCTURE
+
+The objective is to reduce unnecessary navigation clutter and make related functions accessible from coherent workspaces.
+
+The following structures are the intended starting point.
+
+You may adjust the names or internal organisation where the audit reveals a better arrangement, but do not sacrifice any existing functionality to achieve a cleaner menu.
+
+## A. PROPOSED TUTOR PORTAL NAVIGATION
+
+1. Dashboard
+2. Teaching & Learners
+3. Classes & Schedule
+4. Resources
+5. Earnings & Payments
+6. My Profile
+7. Settings
+
+All existing Tutor Portal functionality must be mapped into these workspaces or into clearly labelled additional sections where necessary.
+
+### A1. Dashboard
+
+The Tutor Dashboard should provide an organised overview of the tutor's most important activities.
+
+Prioritise genuinely useful information such as:
+
+- Upcoming classes.
+- Today's schedule.
+- Assigned learners.
+- Pending assessments or assignments.
+- Learners requiring attention, where the existing data supports this.
+- Recent teaching activity.
+- Relevant notifications.
+- Relevant earnings or payment summaries, if currently available.
+- Important actions requiring attention.
+
+Do not merely rearrange the existing dashboard cards and leave the clutter intact.
+
+Review which information is already displayed and identify a better hierarchy.
+
+The dashboard should answer three questions quickly:
+
+1. What do I need to do?
+2. What is happening with my learners?
+3. What is coming up next?
+
+Preserve all existing dashboard functions, links and data.
+
+Do not invent statistics or display misleading figures.
+
+### A2. Teaching & Learners
+
+This should become the central academic workspace for tutors.
+
+Rather than scattering learner-related and teaching-related activities across several unrelated navigation destinations, organise them under one coherent workspace.
+
+Suggested internal sections:
+
+**1. My Learners**
+- View assigned learners.
+- Open individual learner profiles or workspaces.
+- Search for learners.
+- Filter or organise the learner list where existing data supports it.
+- View relevant learner information.
+- Access existing learner-specific actions.
+- Preserve tutor-to-learner assignment restrictions.
+
+**2. Assessments & Assignments**
+- Create or manage assessments, where currently supported.
+- Create or manage assignments, where currently supported.
+- View submissions.
+- Review learner work.
+- Grade or assess submissions.
+- Access any existing assessment management functions.
+- Preserve existing deadlines, statuses, validation and submission workflows.
+
+**3. Learning Progress**
+- Track learner progress.
+- Access learning milestones.
+- View relevant learning history.
+- Review learning tracks.
+- Access subject or learning-related management features.
+- Preserve all existing progress indicators and associated operations.
+
+**4. Reports**
+- Access available learner and teaching reports.
+- Review relevant academic summaries.
+- Preserve existing reporting and export capabilities.
+- Keep any additional report types discovered during the audit.
+
+The known Tutor-related components, including `StaffStudentWorkspace.tsx`, `TutorLearningTracksManager.tsx` and `TutorSubjects.tsx`, should be assessed for their proper positions inside this workspace.
+
+Do not assume these components are interchangeable. Inspect what each actually does.
+
+If a component handles an independent process, preserve that process as a distinct section or action.
+
+### A3. Classes & Schedule
+
+Bring the tutor's scheduling and live teaching experience into one coherent workspace.
+
+Relevant known areas include:
+- `PortalCalendar.tsx`
+- `PortalLiveClasses.tsx`
+- `StaffClassSchedulesManager.tsx`
+
+Suggested internal sections:
+
+**1. Calendar**
+- Existing calendar display.
+- Upcoming classes.
+- Relevant dates and events.
+- Existing calendar navigation and filters.
+
+**2. Class Schedule**
+- View and manage scheduled classes.
+- Existing schedule creation and editing.
+- Relevant class details.
+- Existing scheduling rules and validation.
+
+**3. Live Classes**
+- View scheduled live sessions.
+- Access meeting links.
+- Manage or launch sessions where currently supported.
+- Preserve existing integrations and session workflows.
+
+**4. Class Details**
+- Relevant information about individual classes.
+- Associated learners.
+- Session information.
+- Existing actions attached to a class.
+
+Do not combine all scheduling and live-class logic into one massive component.
+
+A single workspace can contain multiple clearly organised sections without merging their underlying functionality.
+
+Preserve the existing scheduling system, calendar data, session links, integrations and any related notifications.
+
+### A4. Resources
+
+Create a clear place for existing tutor-facing learning and teaching resources.
+
+First establish which resources and resource-management functions currently exist.
+
+Bring related existing features together where appropriate.
+
+Do not invent resource functionality that does not exist, and do not remove existing resource capabilities because they do not fit the proposed menu.
+
+### A5. Earnings & Payments
+
+Preserve the existing tutor earnings and payment experience.
+
+This area may contain the existing:
+- Earnings information.
+- Payment history.
+- Payout information.
+- Relevant account or payment details.
+- Any other currently supported tutor financial functions.
+
+Do not change payment calculations, payout logic, transaction handling, payment records or relevant backend operations.
+
+This is an organisational and presentation exercise only, unless a specific, verified defect prevents the existing functionality from working.
+
+### A6. My Profile
+
+Create one obvious place for tutor identity and professional profile information.
+
+Move or link the relevant existing profile functionality here, where appropriate.
+
+Depending on the existing implementation, this may include:
+- Personal details.
+- Profile information.
+- Contact information.
+- Teaching profile.
+- Subjects or areas of expertise.
+- Qualifications and experience.
+- Profile photograph or other existing profile assets.
+- Other existing profile-related fields.
+
+Preserve every existing profile field and its save/update operation.
+
+Do not remove fields simply because they are not needed by every tutor.
+
+Do not duplicate profile fields unnecessarily across several screens.
+
+### A7. Settings
+
+Keep general configuration in one clearly identifiable location.
+
+Audit all existing Tutor settings and organise them into logical subsections.
+
+Potential categories include:
+- Account settings.
+- Personal preferences.
+- Notification preferences.
+- Security and access settings.
+- Appearance and display preferences.
+- Other existing tutor-specific settings.
+
+These are organisational suggestions, not permission to invent new settings or remove existing ones.
+
+Every existing setting must remain available, functional and easy to locate.
+
+Where a setting is more appropriately tied to a particular workflow, it may be presented in that workflow with a clear link from Settings.
+
+Do not create two conflicting copies of the same setting.
+
+---
+
+## B. PROPOSED SCHOOL ADMIN PORTAL NAVIGATION
+
+1. Dashboard
+2. Learners
+3. Academic Management
+4. Classes & Schedule
+5. Resources
+6. School Agreement & Billing
+7. School Profile
+8. Settings
+
+**Remember: the existing billing implementation must not be redesigned or overwritten.** Preserve its current functionality and access.
+
+### B1. Dashboard
+
+The School Admin Dashboard should present an organised overview of the school's activities.
+
+Prioritise useful existing information such as:
+
+- Total learners, where currently available.
+- Relevant learner statistics.
+- Class or academic activity summaries.
+- Upcoming activities.
+- Important school notifications.
+- Outstanding actions.
+- Relevant academic performance summaries.
+- Other useful school-level indicators already supported by the platform.
+
+Avoid filling the dashboard with repetitive cards that merely display information already available elsewhere.
+
+Do not remove useful information just to make the dashboard visually minimal.
+
+Use a clear information hierarchy, with the most important operational information first.
+
+Every existing dashboard action and destination must remain accessible.
+
+### B2. Learners
+
+This should become the central learner-management workspace for School Admins.
+
+The existing learner-related functionality is currently distributed across several areas, including:
+
+- `SchoolRoster.tsx`
+- `SchoolStudentOnboarding.tsx`
+- `SchoolStudentOnboardingV2.tsx`
+- `StudentCredentialCenter.tsx`
+- `SchoolLearnerInsights.tsx`
+
+These should be reviewed together.
+
+The intended result is a unified learner-management experience.
+
+Suggested internal sections:
+
+**1. All Learners**
+
+Provide an organised learner directory.
+
+Preserve all existing functionality for:
+- Viewing enrolled learners.
+- Accessing learner information.
+- Searching for learners.
+- Available filters.
+- Sorting.
+- Pagination, where currently supported.
+- Opening an individual learner's details.
+- Existing learner-management actions.
+- Any available status indicators.
+
+Do not remove existing learner fields or information from the underlying records.
+
+Keep the directory practical even when a school has many learners.
+
+**2. Add Learners**
+
+Bring existing learner onboarding into this area.
+
+Provide a clear way to select the appropriate onboarding workflow.
+
+Where the existing platform supports both individual and bulk onboarding, preserve both.
+
+The user should be able to choose between:
+
+- Add a single learner.
+- Add multiple learners.
+
+Retain all existing fields, validation, confirmation steps and submission behaviour.
+
+For bulk onboarding, preserve the existing import or multi-learner process, including its validations and any relevant reporting of successful or unsuccessful records.
+
+For single onboarding, preserve the existing individual learner registration process.
+
+Do not simply replace one onboarding version with another.
+
+Before consolidating `SchoolStudentOnboarding.tsx` and `SchoolStudentOnboardingV2.tsx`, compare both implementations carefully.
+
+Identify every capability, field, validation, integration and backend operation in both versions.
+
+If both contain useful but different functionality, incorporate all of it into the unified experience.
+
+Do not discard either implementation until full feature parity has been verified.
+
+**3. Access & Credentials**
+
+Move the existing credential-management experience into the Learners workspace.
+
+Preserve all current functionality for:
+- Issuing student credentials.
+- Viewing credential information, where permitted.
+- Resetting or reissuing credentials, where supported.
+- Existing access-code management.
+- Credential status and relevant validation.
+- Existing credential-related actions and confirmations.
+
+Do not change the student authentication process or the way existing access codes work.
+
+Do not expose sensitive credentials to users who are not authorised to view them.
+
+Preserve all existing security checks and backend operations.
+
+**4. Learner Insights**
+
+Provide a clear location for the existing learner insight and reporting functionality.
+
+Preserve:
+- Existing insight displays.
+- Available learner statistics.
+- Individual learner analysis.
+- School-level learner summaries.
+- Existing filters.
+- Existing reports and exports.
+- Any additional functionality already present in `SchoolLearnerInsights.tsx`.
+
+Do not reduce the existing insights functionality just to make the page appear simpler.
+
+**5. Individual Learner Workspace**
+
+Where the existing platform supports detailed learner profiles or individual learner management, provide a coherent way to access it from the learner directory.
+
+Do not duplicate learner data or create conflicting profile records.
+
+Preserve all existing learner-related information, actions and history.
+
+### B3. Academic Management
+
+This should become the central academic workspace for School Admins.
+
+Bring related existing academic operations together under a clearly structured destination.
+
+Suggested sections:
+
+**1. Assessments & Examinations**
+- Existing assessment management.
+- Examination management.
+- Relevant examination overview.
+- Available assessment statuses.
+- Existing examination information and actions.
+- Relevant academic assessment workflows.
+
+Review `SchoolExaminationOverview.tsx` and all related components.
+
+Do not assume that all assessment and examination processes are identical.
+
+Preserve their separate data structures and workflows where necessary.
+
+**2. Classes & Timetable**
+
+Where school-level class and timetable functionality currently exists, make it accessible under a clearly labelled section.
+
+Preserve:
+- Existing class information.
+- Timetable information.
+- Relevant class assignment workflows.
+- Existing scheduling operations.
+- Available class-specific settings.
+
+Do not create a new class management system that conflicts with the existing one.
+
+**3. Performance**
+
+Organise the existing academic performance information into a useful view.
+
+Preserve all current performance data, indicators, filters and associated workflows.
+
+**4. Reports**
+
+Make existing school academic reports accessible in one logical location.
+
+Preserve available report types, exports and filtering capabilities.
+
+**5. Learning Resources**
+
+Where school-level academic resources are currently supported, provide a clear entry point here or link to the appropriate Resources workspace.
+
+Do not remove any existing resource-related functionality.
+
+If a particular academic workflow does not fit these categories, include an appropriate additional subsection.
+
+### B4. Classes & Schedule
+
+Provide a clear location for school-level class scheduling and calendar-related functionality.
+
+Inspect all relevant existing pages and components before implementing this section.
+
+Where appropriate, organise:
+- School calendar.
+- Class timetable.
+- Scheduled activities.
+- Class schedules.
+- Other existing scheduling functions.
+
+Do not duplicate scheduling functionality that already belongs to another workspace.
+
+If Academic Management contains academic timetable configuration while Classes & Schedule contains the broader calendar and scheduling experience, make that distinction obvious.
+
+Preserve all existing school scheduling actions and data.
+
+### B5. Resources
+
+Create a coherent destination for all existing school-facing resource functions.
+
+Inspect the complete implementation first.
+
+Preserve resource access, management capabilities, existing categories, actions and relevant permissions.
+
+Where a resource belongs to a specific academic workflow, it may be presented within that workflow with an appropriate central entry point.
+
+### B6. School Agreement & Billing
+
+Preserve the existing section as it currently works.
+
+Do not redesign or overwrite the billing implementation.
+
+Do not modify:
+- School agreement calculations.
+- Payment records.
+- Invoicing.
+- Billing statuses.
+- Payment workflows.
+- Existing agreement terms.
+- Backend billing operations.
+- Any previously completed billing improvements.
+
+Only retain its proper position in the navigation and ensure the existing route remains accessible.
+
+### B7. School Profile
+
+Provide a clear destination for the school's identity and profile-related information.
+
+Inspect all existing school profile fields and operations.
+
+Preserve every existing field and configuration, including any currently supported school information, contact details, school branding and other profile data.
+
+Do not invent fields or replace existing data structures without necessity.
+
+### B8. Settings
+
+Bring existing School Admin settings together into a clearly organised settings destination.
+
+Inspect all existing settings before moving anything.
+
+Possible groupings include:
+- School account settings.
+- School preferences.
+- Notification preferences.
+- Appearance.
+- Security and access.
+- Other existing school-level configurations.
+
+These categories must be based on the actual settings discovered in the repository.
+
+Do not assume that a setting is unnecessary because it seems unrelated to the redesigned navigation.
+
+Every existing setting must remain accessible and functional.
+
+---
+
+# 5. SHARED NAVIGATION AND PORTAL EXPERIENCE
+
+The shared navigation is a major part of this project.
+
+Review `PortalLayout.tsx` and the actual route configuration in `App.tsx`.
+
+Create a consistent navigation experience for both portals.
+
+## Navigation requirements
+
+- Use clear, descriptive labels.
+- Group related functions together.
+- Avoid long lists of unrelated menu items.
+- Use sensible nested sections or tabs where appropriate.
+- Make the current location obvious.
+- Ensure users can easily return to the relevant workspace.
+- Keep frequently used destinations easy to reach.
+- Avoid excessive navigation depth.
+- Avoid duplicate navigation entries pointing to conflicting versions of the same feature.
+- Ensure the navigation is usable on desktop, tablet and mobile.
+
+The Tutor and School Admin navigation should be consistent in structure where their workflows are similar, but should not be forced to have identical sections where their responsibilities differ.
+
+## Route preservation
+
+This is extremely important.
+
+Do not simply delete old page routes when introducing new workspaces.
+
+Preserve existing URLs wherever possible.
+
+Where a page is moved into a new workspace:
+- Keep its existing functionality.
+- Ensure existing links and bookmarks continue to work.
+- Redirect old routes to the correct new section only where doing so preserves the original destination and context.
+- Preserve relevant URL parameters and identifiers.
+- Ensure nested pages can still open the appropriate learner, class or record.
+
+Do not create broken links or inaccessible pages.
+
+If an old route cannot safely be redirected because it represents a distinct workflow, keep it working and provide a clear navigation entry to it.
+
+## Role-specific access
+
+The shared layout must continue to respect the user's authenticated role.
+
+Tutor users must not see or access School Admin-only functions.
+
+School Admin users must not gain access to Tutor-only functions unless they are independently authorised.
+
+Preserve all existing route guards, permissions and role checks.
+
+Do not solve navigation problems by weakening security.
+
+---
+
+# 6. SETTINGS AND FEATURE DISCOVERABILITY
+
+I want particular attention paid to this area.
+
+One of the easiest ways to damage an existing platform during reorganisation is to move several pages around and accidentally make a previously available feature difficult or impossible to find.
+
+Do not allow this to happen.
+
+Implement the following rules:
+
+1. Every existing setting must have a destination.
+2. Every existing action must remain reachable.
+3. Every existing management function must remain available to its authorised user.
+4. A feature must not be hidden merely because it is rarely used.
+5. A feature must not be removed because it seems repetitive until its purpose and dependencies have been verified.
+6. Do not place unrelated controls in misleading settings categories.
+7. Do not bury essential actions several levels deep.
+8. If a feature is retained outside the main proposed navigation, provide a clearly labelled entry point.
+9. If a setting is moved, update every relevant internal link and shortcut.
+10. Where a setting is contextual, provide a link to it from the relevant workspace as well as retaining access through the appropriate settings area.
+
+If you discover an existing setting that does not naturally fit into any of the proposed categories, create an appropriate subsection.
+
+**Do not force the feature to disappear just to maintain the proposed menu structure.**
+
+The final navigation should reflect what the platform actually does, not an artificially simplified interpretation of its capabilities.
+
+---
+
+# 7. DESIGN AND USER EXPERIENCE REQUIREMENTS
+
+The existing portal experience should become more polished, structured and professional.
+
+I do not want a redesign that simply replaces one set of excessive cards with another set of excessive cards.
+
+The priority is clarity, information hierarchy and ease of use.
+
+## 7.1 Visual identity
+
+Use the Jaystarbliss Dynamic Hub visual identity.
+
+Primary brand palette:
+
+- Navy: `#14284B`
+- Crimson: `#B91C1C`
+- Soft white: `#F8FAFC`
+- Supporting slate and neutral colours for secondary surfaces, borders and text.
+
+Use colours consistently.
+
+Avoid:
+- Random purple accents.
+- Unnecessary rainbow colour combinations.
+- Excessive decorative gradients.
+- Overly colourful dashboards.
+- Unnecessary shadows.
+- Large decorative elements that consume useful space.
+- Excessive icons.
+- Huge empty spaces.
+- Repetitive cards containing information that could be presented more clearly in a table or compact section.
+
+Do not introduce a completely different visual identity into one portal.
+
+## 7.2 Layout
+
+Create a consistent design language across Tutor and School Admin portals.
+
+Use:
+- Clear page headings.
+- Short contextual descriptions where necessary.
+- Logical content sections.
+- Appropriate spacing.
+- Consistent form styling.
+- Consistent buttons.
+- Consistent tables and data lists.
+- Clear status indicators.
+- Proper alignment.
+- Useful action placement.
+
+Use cards only when they genuinely improve information grouping.
+
+Do not put every item inside its own card.
+
+For large directories and records, use properly designed tables or responsive list layouts rather than an endless grid of cards.
+
+## 7.3 Light and dark mode
+
+Preserve the existing light/dark mode capability.
+
+Ensure that all newly reorganised screens, tabs, dialogs, tables, forms and menus work correctly in both modes.
+
+Do not hardcode colours in a way that breaks the existing theme system.
+
+Use the existing theme infrastructure where possible.
+
+Ensure appropriate contrast in both modes.
+
+## 7.4 Responsive behaviour
+
+The new portal structure must work properly on:
+
+- Desktop.
+- Laptop.
+- Tablet.
+- Mobile.
+
+Do not merely shrink the desktop design to fit mobile.
+
+On smaller screens:
+- Keep navigation usable.
+- Make tables readable through appropriate responsive layouts.
+- Avoid horizontal overflow.
+- Ensure forms remain usable.
+- Keep important actions visible.
+- Make dialogs and drawers fit within the available screen.
+- Ensure menus do not cover critical content.
+- Preserve access to all features.
+
+## 7.5 Icons
+
+Use the existing icon library and styling conventions where available.
+
+Use icons consistently and sparingly.
+
+Do not use an icon for every heading, label, row or piece of information.
+
+Icons should help users recognise actions or navigation destinations, not make the interface noisy.
+
+## 7.6 Accessibility
+
+Preserve and improve:
+- Keyboard navigation.
+- Focus states.
+- Form labels.
+- Accessible button names.
+- Contrast.
+- Appropriate dialog behaviour.
+- Clear error messages.
+- Screen-reader-friendly navigation where feasible.
+
+Do not sacrifice accessibility for visual styling.
+
+---
+
+# 8. COMPONENT AND CODE ORGANISATION
+
+The reorganisation should improve code maintainability as well as the visible interface.
+
+Do not create one enormous component that contains every workflow.
+
+Use appropriately separated components for:
+- Workspace layouts.
+- Workspace navigation.
+- Learner directories.
+- Learner detail views.
+- Assessment management.
+- Reporting.
+- Scheduling.
+- Settings sections.
+- Reusable forms and tables.
+
+Where existing components already handle a particular operation correctly, reuse them.
+
+Avoid creating unnecessary duplicate components.
+
+Avoid maintaining two separate implementations of the same workflow unless the differences are necessary.
+
+If several screens share a common interface pattern, create reusable components where appropriate without forcing unrelated logic into one component.
+
+Preserve existing component responsibilities when they are already sensible.
+
+Do not refactor large amounts of unrelated code just because you are touching the portal layout.
+
+Avoid:
+- Giant conditional-rendering components.
+- Duplicate API calls.
+- Duplicate state management.
+- Unnecessary new dependencies.
+- Unnecessary schema changes.
+- Hardcoded IDs or user-specific values.
+- Fragile route matching.
+- Unused components left behind after successful migration.
+
+Do not remove an old component merely because a new component has been created. Verify that no routes, imports, integrations or workflows still depend on it.
+
+---
+
+# 9. BACKEND, FIREBASE AND DATA PRESERVATION
+
+This project is primarily a reorganisation of the frontend experience.
+
+Do not make unnecessary backend changes.
+
+Preserve all existing:
+- Firebase Authentication behaviour.
+- Firestore collections.
+- Firestore document relationships.
+- Data fields.
+- Role assignments.
+- School ownership relationships.
+- Tutor-to-student assignments.
+- Student credential handling.
+- Student access-code authentication.
+- Assessment and examination logic.
+- Scheduling and live-class integrations.
+- Tutor earnings and payout functionality.
+- School agreement and billing functionality.
+- Notifications and email operations.
+- Existing Netlify Functions.
+- Security rules.
+- Other relevant integrations.
+
+Do not change collection names, document structures or field names merely to make the new interface look cleaner.
+
+Do not replace existing backend functions with improvised client-side logic.
+
+Do not bypass existing functions that perform validation, authorization or other important operations.
+
+Do not introduce direct client-side writes that bypass established security or business rules.
+
+Do not expose school records across school boundaries.
+
+Do not allow tutors to access learners who are not assigned to them.
+
+Do not weaken permissions to make a new screen easier to implement.
+
+## Important security requirements
+
+Confirm that:
+- School Admins can access only the school data they are authorised to manage.
+- Tutors can access only their authorised teaching and learner records.
+- Students' credentials remain appropriately protected.
+- Role checks continue to happen on the appropriate side of the system.
+- Existing backend authorization remains intact.
+- Unauthorised users cannot access protected routes simply by entering a URL.
+
+If a backend defect is discovered, document it separately.
+
+Do not silently introduce an unrelated backend redesign.
+
+Any absolutely necessary backend correction must preserve the existing contract and be tested against the workflows that depend on it.
+
+---
+
+# 10. MIGRATION AND FEATURE-PRESERVATION RULES
+
+This is one of the most important implementation sections.
+
+When moving an existing feature:
+
+1. Identify its complete implementation.
+2. Identify every route that opens it.
+3. Identify all components that depend on it.
+4. Identify its permissions.
+5. Identify its data source.
+6. Identify its actions and validation.
+7. Decide its new location.
+8. Move or integrate it.
+9. Update its internal navigation.
+10. Test the original workflow at its new location.
+11. Test any relevant old links.
+12. Update the feature-preservation matrix.
+
+Do not remove the old implementation until the new destination has been tested successfully.
+
+## No premature deletion
+
+Never delete a page because:
+- It looks outdated.
+- It has too many buttons.
+- It seems redundant.
+- Another page appears to do something similar.
+- The redesigned menu no longer has a slot for it.
+
+First establish whether it performs any unique operation.
+
+If it does, preserve that operation.
+
+If two versions contain different capabilities, merge the capabilities carefully.
+
+If one version is genuinely obsolete and has no unique functionality, verify its dependencies before removing it and document the decision.
+
+## No disappearing settings
+
+Create a final settings comparison:
+
+| Existing setting | New location | Still editable? | Save operation works? | Verified? |
+|---|---|---|---|---|
+
+Every discovered setting must have a completed row.
+
+Do not mark a setting as preserved simply because its name appears somewhere in the interface. Verify that it can still be accessed and that its existing operation works.
+
+## No disappearing actions
+
+Do the same for important actions.
+
+Check every existing button, form submission, menu action, modal action and record operation that is affected by the reorganisation.
+
+A visually present button with no working callback is not a preserved feature.
+
+---
+
+# 11. IMPLEMENTATION SEQUENCE
+
+Work in deliberate phases.
+
+## Phase 1 — Repository audit
+
+- Inspect the complete repository.
+- Map Tutor and School Admin routes.
+- Identify every page and component.
+- Inspect the shared portal layout.
+- Inventory all settings.
+- Inventory all actions and workflows.
+- Identify backend dependencies.
+- Record role permissions.
+- Identify overlapping and separate functionality.
+- Build the feature-preservation matrix.
+
+Do not modify the application yet.
+
+## Phase 2 — Reorganisation plan
+
+Using the audit results:
+- Map each existing Tutor feature to its proposed destination.
+- Map each existing School Admin feature to its proposed destination.
+- Map every existing setting.
+- Map every existing action.
+- Identify components that can be reused.
+- Identify components that need restructuring.
+- Identify routes that must be preserved.
+- Identify any necessary additional sections not listed in this prompt.
+
+Do not omit a feature because it is inconvenient to fit into the design.
+
+## Phase 3 — Shared navigation and layouts
+
+Implement the reorganised navigation and shared layout carefully.
+
+Verify that:
+- Both portals display the correct menus.
+- Role-specific navigation is correct.
+- Active navigation states work.
+- Nested navigation works.
+- Old routes still reach their appropriate destinations.
+- Other portals using the shared layout are unaffected.
+
+## Phase 4 — Tutor Portal implementation
+
+Implement the Tutor Portal workspaces:
+
+1. Dashboard.
+2. Teaching & Learners.
+3. Classes & Schedule.
+4. Resources.
+5. Earnings & Payments.
+6. My Profile.
+7. Settings.
+
+Map every existing Tutor feature into the new structure.
+
+Do not build empty replacement screens while leaving the old working implementation inaccessible.
+
+## Phase 5 — School Admin Portal implementation
+
+Implement the School Admin workspaces:
+
+1. Dashboard.
+2. Learners.
+3. Academic Management.
+4. Classes & Schedule.
+5. Resources.
+6. School Agreement & Billing access, without redesigning the billing implementation.
+7. School Profile.
+8. Settings.
+
+Preserve all existing learner onboarding, roster, credential and insight workflows.
+
+## Phase 6 — Responsive and visual refinement
+
+Review the complete reorganisation in light mode and dark mode.
+
+Test on desktop, tablet and mobile layouts.
+
+Correct inconsistent spacing, navigation, buttons, forms, tables, dialogs and content hierarchy.
+
+Do not introduce new UI clutter while refining the design.
+
+## Phase 7 — Verification
+
+Run the full preservation and functionality checks described below.
+
+Do not declare the project complete just because the pages render.
+
+---
+
+# 12. REQUIRED FUNCTIONAL TESTING
+
+Test the actual workflows, not just the visual appearance.
+
+The following are minimum testing requirements. Add more tests based on the full audit.
+
+## Tutor Portal tests
+
+- Tutor can open the dashboard.
+- Tutor can access assigned learners.
+- Tutor can open an individual learner workspace.
+- Tutor cannot access unauthorised learners.
+- Existing assessments can be accessed.
+- Existing assignments can be accessed.
+- Existing submission and grading operations work.
+- Existing progress and milestone information remains available.
+- Existing learning track operations work.
+- Existing subject-related operations work.
+- Existing reports remain accessible.
+- Calendar loads correctly.
+- Class schedules remain accessible.
+- Existing scheduling operations work.
+- Live-class sessions and links work.
+- Existing resources remain accessible.
+- Earnings information remains accessible.
+- Existing payment or payout-related actions still work.
+- Tutor profile fields remain editable.
+- Every existing Tutor setting is accessible.
+- Existing notification preferences still work.
+- Existing account and security settings remain accessible.
+
+## School Admin Portal tests
+
+- School Admin can open the dashboard.
+- School Admin can access the correct school.
+- Learner directory loads correctly.
+- Learner search and existing filters work.
+- Individual learner details open correctly.
+- Single learner onboarding works.
+- Bulk learner onboarding works.
+- All existing onboarding fields and validations are preserved.
+- All existing onboarding versions' unique capabilities are accounted for.
+- Credential issuance works.
+- Existing credential management actions work.
+- Student access-code behaviour remains unchanged.
+- Learner insights work.
+- Existing academic reports remain accessible.
+- Assessment and examination functions work.
+- Existing class and timetable functions work.
+- Existing scheduling functions work.
+- Existing resources remain accessible.
+- School profile information remains accessible and editable.
+- Every existing School Admin setting is accessible.
+- Existing notifications and relevant integrations work.
+- Existing billing access remains intact without modifications to its implementation.
+
+## Navigation and access tests
+
+- Every new navigation item opens the correct destination.
+- Every nested tab works.
+- Existing deep links still work.
+- Existing route parameters are preserved.
+- No old route leads to a blank screen.
+- No existing feature becomes inaccessible.
+- Role-specific menus are correct.
+- Protected routes remain protected.
+- Other portals that share layout components still work.
+
+## Visual and responsive tests
+
+- Light mode works.
+- Dark mode works.
+- Desktop layout works.
+- Tablet layout works.
+- Mobile layout works.
+- No unintended horizontal overflow.
+- Forms remain usable.
+- Dialogs fit the screen.
+- Tables remain readable.
+- Navigation remains usable.
+- Buttons and interactive elements are accessible.
+
+## Build and code checks
+
+Run the available:
+- Build.
+- Type checking.
+- Linting.
+- Tests.
+- Other project validation commands.
+
+Resolve errors introduced by the implementation.
+
+Do not hide errors or disable checks simply to get a successful build.
+
+---
+
+# 13. FINAL FEATURE-PRESERVATION AUDIT
+
+Before declaring completion, compare the original feature inventory with the implemented application.
+
+For every original feature, confirm:
+
+- It still exists.
+- It has an identified location.
+- Its authorised user can reach it.
+- Its route works.
+- Its data still loads.
+- Its existing actions still work.
+- Its settings still work.
+- Its permissions remain intact.
+- Its backend dependencies are preserved.
+- Its visual presentation fits the new design.
+
+Produce a final comparison:
+
+| Original feature | Original location | New location | Functionality preserved | Tested |
+|---|---|---|---|---|
+
+Do not leave unexplained gaps.
+
+If something cannot be verified, clearly identify it as unverified.
+
+Do not claim that a feature has been preserved simply because it has not been deleted from the source code.
+
+It must remain accessible and usable.
+
+Also provide a separate list of:
+- All settings preserved.
+- All routes preserved or redirected.
+- All existing onboarding capabilities retained.
+- All existing Tutor workflows retained.
+- All existing School Admin workflows retained.
+- Any changes to shared components.
+- Any issues discovered during testing.
+- Any functionality that could not be verified.
+
+---
+
+# 14. STRICT PROHIBITIONS
+
+Do not:
+
+1. Delete existing functionality to simplify the interface.
+2. Remove existing settings.
+3. Remove existing forms or fields.
+4. Remove a page without accounting for all its functionality.
+5. Replace a working workflow with a visual placeholder.
+6. Break existing URLs or internal links.
+7. Change authentication or access-code behaviour.
+8. Weaken role-based permissions.
+9. Change the Firestore schema unnecessarily.
+10. Rewrite backend functions unnecessarily.
+11. Modify the billing implementation.
+12. Modify unrelated portals or public-facing pages.
+13. Introduce a completely new design system that conflicts with the existing brand.
+14. Create duplicate versions of the same feature.
+15. Leave inactive buttons or non-functional navigation items.
+16. Hide important features inside obscure menus.
+17. Remove existing fields because they do not fit a new layout.
+18. Assume that a page is redundant without inspecting its actual behaviour.
+19. Remove existing functionality to meet an arbitrary card, tab or navigation limit.
+20. Deploy, publish, commit or push changes without explicit authorisation.
+
+Do not use mock data to disguise missing functionality.
+
+Do not silently replace real Firebase or backend operations with local state or dummy interactions.
+
+Do not claim that a workflow works without testing it.
+
+---
+
+# 15. EXPECTED FINAL RESULT
+
+The finished platform should feel like a properly organised educational management system.
+
+The Tutor Portal should make it easy for tutors to manage their learners, teaching activities, classes, schedules, resources, profiles and earnings without having to search through scattered navigation items.
+
+The School Admin Portal should make it easy for administrators to manage learners, credentials, onboarding, academic activities, school schedules, resources and school information from logically organised workspaces.
+
+Both portals should feel consistent, professional, modern and easy to navigate.
+
+The interface should be cleaner, but the platform must remain just as capable as it was before — or better.
+
+Most importantly:
+
+**No existing setting should disappear. No existing feature should be lost. No existing workflow should become inaccessible. No working functionality should be sacrificed for visual simplicity.**
+
+The goal is to reorganise the system, not reduce what the system can do.
+
+---
+
+# 16. FINAL DELIVERY REPORT
+
+When implementation is complete, provide a clear report containing:
+
+**A. What changed**
+- New navigation structure.
+- New workspace organisation.
+- Dashboard improvements.
+- Shared component changes.
+- Visual and responsive improvements.
+
+**B. Feature preservation**
+- Number of existing features inventoried.
+- Number successfully mapped.
+- Number preserved and tested.
+- Any features still unverified.
+- Any features that required an additional destination.
+
+**C. Settings preservation**
+- Settings discovered.
+- Their new locations.
+- Confirmation that their existing operations still work.
+
+**D. Technical changes**
+- Files created.
+- Files modified.
+- Files removed, with a clear explanation and proof that their functionality was no longer required.
+- Backend changes, if any, with justification.
+- Routes preserved or redirected.
+
+**E. Verification**
+- Build results.
+- Type-check results.
+- Lint and test results.
+- Key workflow test results.
+- Responsive and theme checks.
+- Any outstanding issues.
+
+**F. Remaining risks**
+- Anything that could not be verified.
+- Any dependency or integration requiring further testing.
+- Any feature that needs additional attention.
+
+Do not report 100% completion if anything remains unverified.
+
+Do not deploy or push to GitHub.
+
+Leave the project in the working environment for review.
+
+---
+
+# FINAL INSTRUCTION
+
+Approach this as a careful platform restructuring project, not a quick UI makeover.
+
+Inspect first. Map everything. Preserve everything. Reorganise carefully. Test thoroughly.
+
+I would rather retain an additional clearly labelled section than lose an existing feature because it did not fit neatly into the new navigation.
+
+**The new portal must be easier to use without taking away anything users could already do.**
+
+That is the standard for this implementation.

@@ -1,5 +1,9 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { Link, useLocation } from "react-router-dom";
+import {
+  LearningOperationsWorkspaceNav,
+  AssessmentsSubWorkspaceNav,
+} from "../../components/admin/ui/AdminWorkspacePrimitives";
 import { auth, db, getClientDatabases, getAllClientDatabases, getDatabaseHeaders } from "../../lib/firebase";
 import {
   collection,
@@ -3693,6 +3697,12 @@ ANSWER KEY
       ref={creatorTopRef}
       className="dashboard-interface mx-auto w-full max-w-[1440px] space-y-4 px-2 sm:px-4 pb-16 text-slate-900 dark:text-slate-100 overflow-x-hidden"
     >
+      {location.pathname.startsWith("/admin") && (
+        <div className="space-y-2.5">
+          <LearningOperationsWorkspaceNav />
+          <AssessmentsSubWorkspaceNav />
+        </div>
+      )}
       {/* Toast Alert Message Banner */}
       {message && (
         <div

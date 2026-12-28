@@ -9,6 +9,7 @@ import { db, auth } from '../../lib/firebase';
 import { cachedRead, invalidateReadCache } from '../../lib/firestoreReadCache';
 import { isSuccessfulPaymentRecord, extractPaymentBaseAmountNaira } from '../../lib/billing';
 import SEO from '../../components/ui/SEO';
+import { DashboardReportsWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 
 const money = (value: number) => `₦${Math.round(value || 0).toLocaleString('en-NG')}`;
 const dateValue = (value: any) => value?.toDate ? value.toDate() : value ? new Date(value) : null;
@@ -150,6 +151,7 @@ const AdminReports: React.FC = () => {
   return (
     <div className="space-y-4 max-w-7xl mx-auto pb-12">
       <SEO title="Reports & Analytics | Admin" description="Executive intelligence, financial statistics, institutional figures, and CRM performance." noindex={true} />
+      <DashboardReportsWorkspaceNav />
 
       {/* Controls Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-xs">

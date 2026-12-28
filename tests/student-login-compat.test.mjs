@@ -127,10 +127,10 @@ test("hasIssuedAccessCode distinguishes access-code students from password-only 
   assert.equal(hasIssuedAccessCode([{ accessCodeHash: hashStudentAccessCode("JBS-1234") }]), true);
 });
 
-test("portal-access-login and SecurePortalLogin preserve indexed code lookup, sibling merge, and accurate error reporting", () => {
+test("portal-access-login and unifiedAuthService preserve indexed code lookup, sibling merge, and accurate error reporting", () => {
   const rootDir = process.cwd();
   const fnSrc = fs.readFileSync(path.join(rootDir, "netlify/functions/portal-access-login.ts"), "utf8");
-  const loginSrc = fs.readFileSync(path.join(rootDir, "src/pages/SecurePortalLogin.tsx"), "utf8");
+  const authSvcSrc = fs.readFileSync(path.join(rootDir, "src/lib/unifiedAuthService.ts"), "utf8");
 
   // Server function queries by access code + hashes, cross-enriches sibling collections, and returns 503 on DB outages
   assert.match(fnSrc, /buildStudentCodeVariants\(code\)/);
@@ -143,10 +143,10 @@ test("portal-access-login and SecurePortalLogin preserve indexed code lookup, si
   assert.match(fnSrc, /studentOwnershipGuard/);
 
   // Client surfaces fatal 403/disabled/email-password-required server errors cleanly and checks zero-PII access index
-  assert.match(loginSrc, /sanitizeStudentInput/);
-  assert.match(loginSrc, /lookupStudentAccessIndex/);
-  assert.match(loginSrc, /ACCESS_INDEX_SYNC_REQUIRED/);
-  assert.match(loginSrc, /serverResult\.fatal/);
+  assert.match(authSvcSrc, /sanitizeStudentInput/);
+  assert.match(authSvcSrc, /lookupStudentAccessIndex/);
+  assert.match(authSvcSrc, /ACCESS_INDEX_SYNC_REQUIRED/);
+  assert.match(authSvcSrc, /fatalError/);
 });
 
 test("buildServerStudentAccessIndexEntry emits zero-PII SHA-256 hash-keyed entries and blocks personal emails", () => {
@@ -236,7 +236,7 @@ test("billing fallback, credential center, admin students, roster, and access in
   const adminStudentsSrc = fs.readFileSync(path.join(rootDir, "src/pages/admin/AdminStudents.tsx"), "utf8");
   const schoolRosterSrc = fs.readFileSync(path.join(rootDir, "src/pages/portal/SchoolRoster.tsx"), "utf8");
   const indexLibSrc = fs.readFileSync(path.join(rootDir, "src/lib/studentAccessIndex.ts"), "utf8");
-  const loginSrc = fs.readFileSync(path.join(rootDir, "src/pages/SecurePortalLogin.tsx"), "utf8");
+  const authSvcSrc = fs.readFileSync(path.join(rootDir, "src/lib/unifiedAuthService.ts"), "utf8");
   const portalLoginFn = fs.readFileSync(path.join(rootDir, "netlify/functions/portal-access-login.ts"), "utf8");
 
   // billing.ts student-credential-issue browser fallback MUST sync studentAccessIndex and mirror to standby
@@ -255,9 +255,9 @@ test("billing fallback, credential center, admin students, roster, and access in
   assert.match(indexLibSrc, /if \(firstQuotaError\) throw firstQuotaError;/);
   assert.match(indexLibSrc, /if \(firstPermissionError\) throw firstPermissionError;/);
 
-  // SecurePortalLogin must distinguish undeployed rules vs unindexed codes and bootstrap users/{uid} on standby matches
-  assert.match(loginSrc, /ACCESS_INDEX_RULES_REQUIRED/);
-  assert.match(loginSrc, /if \(indexMatchDb !== db\)/);
+  // unifiedAuthService must distinguish undeployed rules vs unindexed codes and bootstrap users/{uid} on standby matches
+  assert.match(authSvcSrc, /ACCESS_INDEX_RULES_REQUIRED/);
+  assert.match(authSvcSrc, /if \(indexMatchDb !== db\)/);
 
   // portal-access-login must support O(1) indexOnly standby lookup without full scans
   assert.match(portalLoginFn, /indexOnly:\s*!shouldAttemptStandbyFailover/);

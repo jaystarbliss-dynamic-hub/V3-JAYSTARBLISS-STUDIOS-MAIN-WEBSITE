@@ -30,6 +30,7 @@ import { EngineSceneLayers3D } from './three/EngineSceneLayers3D';
 import { WorldEnvironment3D } from './three/WorldEnvironment3D';
 import { WorldStageSurface3D } from './three/WorldStageSurface3D';
 import { getWorldTheme3D } from './three/worldThemes';
+import { getCachedPbrMaps, getContactShadowTexture } from './three/proceduralTextures';
 
 export type CameraViewMode = 'isometric' | 'chase' | 'top';
 
@@ -401,24 +402,19 @@ const StudioEnvironmentRig: React.FC<{
   fogFar: number;
   isSoftwareGl: boolean;
   isDark: boolean;
-}> = ({ fogColor, fogNear, fogFar, isSoftwareGl, isDark }) => {
+}> = ({ fogColor, fogNear, fogFar, isDark }) => {
   const { gl, scene } = useThree();
 
   useEffect(() => {
     gl.toneMapping = THREE.ACESFilmicToneMapping;
-    gl.toneMappingExposure = isDark ? 1.02 : 1.12;
+    gl.toneMappingExposure = isDark ? 1.04 : 1.12;
     gl.outputColorSpace = THREE.SRGBColorSpace;
-
-    if (isSoftwareGl) {
-      scene.environment = null;
-      return;
-    }
 
     const pmrem = new THREE.PMREMGenerator(gl);
     const roomEnv = new RoomEnvironment();
     const envTarget = pmrem.fromScene(roomEnv, 0.04);
     scene.environment = envTarget.texture;
-    scene.environmentIntensity = isDark ? 0.72 : 1.05;
+    scene.environmentIntensity = isDark ? 0.78 : 1.08;
 
     return () => {
       scene.environment = null;
@@ -426,7 +422,7 @@ const StudioEnvironmentRig: React.FC<{
       roomEnv.dispose();
       pmrem.dispose();
     };
-  }, [gl, scene, isSoftwareGl, isDark]);
+  }, [gl, scene, isDark]);
 
   return <fog attach="fog" args={[fogColor, fogNear, fogFar]} />;
 };
@@ -845,12 +841,30 @@ const PlayableHero3D: React.FC<{
     }
   });
 
+  const heroPbr = useMemo(
+    () => ({
+      ceramic: getCachedPbrMaps('ceramic_panel', 2, 2, 4),
+      metal: getCachedPbrMaps('brushed_metal', 2, 2, 4),
+      carbon: getCachedPbrMaps('carbon_weave', 3, 3, 4),
+      rubber: getCachedPbrMaps('rubber_tread', 2, 2, 4),
+      solar: getCachedPbrMaps('solar_cells', 2, 2, 4),
+      contactShadow: getContactShadowTexture(),
+    }),
+    []
+  );
+
   return (
     <group ref={rootRef} position={[targetX, 0.25, targetZ]}>
-      {/* Ground contact shadow disc (scales dynamically with altitude) */}
+      {/* Soft radial ambient occlusion contact shadow (scales dynamically with altitude) */}
       <mesh ref={shadowRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.015, 0]}>
-        <circleGeometry args={[0.34, 24]} />
-        <meshBasicMaterial color="#0F172A" transparent opacity={0.3} depthWrite={false} />
+        <planeGeometry args={[0.82, 0.82]} />
+        <meshBasicMaterial
+          map={heroPbr.contactShadow ?? undefined}
+          color="#0F172A"
+          transparent
+          opacity={0.55}
+          depthWrite={false}
+        />
       </mesh>
 
       {/* Jump Pulse Shockwave Ring */}
@@ -867,113 +881,189 @@ const PlayableHero3D: React.FC<{
       <group ref={bodyRef}>
         {heroStyle === 'explorer_bot' && (
           <group>
-            {/* Hip-Pivoted Left Leg + Knee + Boot */}
+            {/* Hip-Pivoted Left Leg + Knee + Sculpted Magnetic Boot */}
             <group ref={leftHipRef} position={[-0.115, 0.24, 0]}>
               <mesh position={[0, -0.075, 0]} castShadow>
-                <cylinderGeometry args={[0.048, 0.045, 0.15, 10]} />
-                <meshStandardMaterial color="#475569" roughness={0.4} metalness={0.45} />
+                <capsuleGeometry args={[0.044, 0.1, 10, 14]} />
+                <meshPhysicalMaterial
+                  color="#475569"
+                  map={heroPbr.metal?.map}
+                  bumpMap={heroPbr.metal?.bumpMap}
+                  bumpScale={0.008}
+                  roughness={0.28}
+                  metalness={0.82}
+                />
               </mesh>
-              <mesh position={[0, -0.175, -0.035]} castShadow>
-                <boxGeometry args={[0.13, 0.11, 0.22]} />
-                <meshStandardMaterial color="#1E293B" roughness={0.48} metalness={0.32} />
+              <mesh position={[0, -0.175, -0.032]} scale={[1.05, 0.72, 1.48]} castShadow>
+                <sphereGeometry args={[0.072, 18, 14]} />
+                <meshPhysicalMaterial
+                  color="#1E293B"
+                  bumpMap={heroPbr.rubber?.bumpMap}
+                  bumpScale={0.01}
+                  roughness={0.42}
+                  metalness={0.32}
+                  clearcoat={0.5}
+                />
               </mesh>
-              <mesh position={[0, -0.215, -0.035]}>
-                <boxGeometry args={[0.138, 0.035, 0.23]} />
-                <meshStandardMaterial color="#38BDF8" roughness={0.35} metalness={0.2} />
+              <mesh position={[0, -0.21, -0.032]} scale={[1.1, 0.26, 1.54]}>
+                <sphereGeometry args={[0.072, 16, 12]} />
+                <meshStandardMaterial color="#38BDF8" emissive="#0EA5E9" emissiveIntensity={0.85} />
               </mesh>
             </group>
 
-            {/* Hip-Pivoted Right Leg + Knee + Boot */}
+            {/* Hip-Pivoted Right Leg + Knee + Sculpted Magnetic Boot */}
             <group ref={rightHipRef} position={[0.115, 0.24, 0]}>
               <mesh position={[0, -0.075, 0]} castShadow>
-                <cylinderGeometry args={[0.048, 0.045, 0.15, 10]} />
-                <meshStandardMaterial color="#475569" roughness={0.4} metalness={0.45} />
+                <capsuleGeometry args={[0.044, 0.1, 10, 14]} />
+                <meshPhysicalMaterial
+                  color="#475569"
+                  map={heroPbr.metal?.map}
+                  bumpMap={heroPbr.metal?.bumpMap}
+                  bumpScale={0.008}
+                  roughness={0.28}
+                  metalness={0.82}
+                />
               </mesh>
-              <mesh position={[0, -0.175, -0.035]} castShadow>
-                <boxGeometry args={[0.13, 0.11, 0.22]} />
-                <meshStandardMaterial color="#1E293B" roughness={0.48} metalness={0.32} />
+              <mesh position={[0, -0.175, -0.032]} scale={[1.05, 0.72, 1.48]} castShadow>
+                <sphereGeometry args={[0.072, 18, 14]} />
+                <meshPhysicalMaterial
+                  color="#1E293B"
+                  bumpMap={heroPbr.rubber?.bumpMap}
+                  bumpScale={0.01}
+                  roughness={0.42}
+                  metalness={0.32}
+                  clearcoat={0.5}
+                />
               </mesh>
-              <mesh position={[0, -0.215, -0.035]}>
-                <boxGeometry args={[0.138, 0.035, 0.23]} />
-                <meshStandardMaterial color="#38BDF8" roughness={0.35} metalness={0.2} />
+              <mesh position={[0, -0.21, -0.032]} scale={[1.1, 0.26, 1.54]}>
+                <sphereGeometry args={[0.072, 16, 12]} />
+                <meshStandardMaterial color="#38BDF8" emissive="#0EA5E9" emissiveIntensity={0.85} />
               </mesh>
             </group>
 
             {/* Upper Torso + Shoulders + Head Group */}
             <group ref={torsoRef} position={[0, 0.26, 0]}>
-              {/* Pelvis collar */}
               <mesh position={[0, 0.01, 0]} castShadow>
-                <cylinderGeometry args={[0.17, 0.15, 0.08, 14]} />
-                <meshStandardMaterial color="#334155" roughness={0.45} metalness={0.4} />
+                <cylinderGeometry args={[0.165, 0.145, 0.08, 22]} />
+                <meshPhysicalMaterial color="#334155" roughness={0.32} metalness={0.8} />
               </mesh>
-              {/* Main Chest Hull */}
-              <mesh position={[0, 0.17, 0]} castShadow>
-                <cylinderGeometry args={[0.195, 0.225, 0.28, 16]} />
-                <meshStandardMaterial color="#F8FAFC" roughness={0.26} metalness={0.18} />
+              <mesh position={[0, 0.17, 0]} castShadow receiveShadow>
+                <cylinderGeometry args={[0.195, 0.225, 0.28, 28]} />
+                <meshPhysicalMaterial
+                  color="#F8FAFC"
+                  map={heroPbr.ceramic?.map}
+                  bumpMap={heroPbr.ceramic?.bumpMap}
+                  bumpScale={0.008}
+                  roughness={0.18}
+                  metalness={0.1}
+                  clearcoat={0.94}
+                  clearcoatRoughness={0.07}
+                />
               </mesh>
-              {/* Sky-blue energy chest core */}
-              <mesh position={[0, 0.17, 0]} castShadow>
-                <cylinderGeometry args={[0.21, 0.21, 0.09, 16]} />
-                <meshStandardMaterial color="#0284C7" roughness={0.32} metalness={0.28} />
+              <mesh position={[0, 0.17, 0]}>
+                <cylinderGeometry args={[0.212, 0.212, 0.088, 28]} />
+                <meshPhysicalMaterial
+                  color="#0284C7"
+                  roughness={0.22}
+                  metalness={0.45}
+                  clearcoat={0.85}
+                />
               </mesh>
-              {/* Jetpack booster pack on back (+Z) */}
+              {/* Twin-nozzle carbon jetpack (+Z back) */}
               <mesh position={[0, 0.17, 0.2]} castShadow>
-                <boxGeometry args={[0.24, 0.22, 0.12]} />
-                <meshStandardMaterial color="#334155" roughness={0.35} metalness={0.55} />
+                <boxGeometry args={[0.24, 0.22, 0.11]} />
+                <meshPhysicalMaterial
+                  color="#334155"
+                  map={heroPbr.carbon?.map}
+                  bumpMap={heroPbr.carbon?.bumpMap}
+                  bumpScale={0.008}
+                  roughness={0.34}
+                  metalness={0.68}
+                />
               </mesh>
 
               {/* Shoulder-Pivoted Left Arm */}
               <group ref={leftShoulderRef} position={[-0.255, 0.24, 0]} rotation={[0, 0, 0.12]}>
                 <mesh position={[0, -0.01, 0]}>
-                  <sphereGeometry args={[0.055, 10, 10]} />
-                  <meshStandardMaterial color="#0284C7" roughness={0.3} metalness={0.4} />
+                  <sphereGeometry args={[0.056, 16, 14]} />
+                  <meshPhysicalMaterial color="#0284C7" roughness={0.22} metalness={0.55} clearcoat={0.8} />
                 </mesh>
                 <mesh position={[0, -0.12, -0.02]} castShadow>
-                  <capsuleGeometry args={[0.048, 0.15, 6, 10]} />
-                  <meshStandardMaterial color="#E2E8F0" roughness={0.32} metalness={0.2} />
+                  <capsuleGeometry args={[0.046, 0.145, 8, 14]} />
+                  <meshPhysicalMaterial
+                    color="#F1F5F9"
+                    map={heroPbr.ceramic?.map}
+                    roughness={0.22}
+                    metalness={0.12}
+                    clearcoat={0.88}
+                  />
                 </mesh>
               </group>
 
               {/* Shoulder-Pivoted Right Arm */}
               <group ref={rightShoulderRef} position={[0.255, 0.24, 0]} rotation={[0, 0, -0.12]}>
                 <mesh position={[0, -0.01, 0]}>
-                  <sphereGeometry args={[0.055, 10, 10]} />
-                  <meshStandardMaterial color="#0284C7" roughness={0.3} metalness={0.4} />
+                  <sphereGeometry args={[0.056, 16, 14]} />
+                  <meshPhysicalMaterial color="#0284C7" roughness={0.22} metalness={0.55} clearcoat={0.8} />
                 </mesh>
                 <mesh position={[0, -0.12, -0.02]} castShadow>
-                  <capsuleGeometry args={[0.048, 0.15, 6, 10]} />
-                  <meshStandardMaterial color="#E2E8F0" roughness={0.32} metalness={0.2} />
+                  <capsuleGeometry args={[0.046, 0.145, 8, 14]} />
+                  <meshPhysicalMaterial
+                    color="#F1F5F9"
+                    map={heroPbr.ceramic?.map}
+                    roughness={0.22}
+                    metalness={0.12}
+                    clearcoat={0.88}
+                  />
                 </mesh>
               </group>
 
-              {/* Articulated Head Group */}
+              {/* Sculpted Ceramic Helmet + Curved Glass Visor facing -Z */}
               <group ref={headRef} position={[0, 0.45, 0]}>
-                <mesh castShadow>
-                  <boxGeometry args={[0.38, 0.27, 0.34]} />
-                  <meshStandardMaterial color="#FFFFFF" roughness={0.22} metalness={0.15} />
+                <mesh scale={[1.12, 0.88, 0.98]} castShadow>
+                  <sphereGeometry args={[0.2, 28, 22]} />
+                  <meshPhysicalMaterial
+                    color="#FFFFFF"
+                    map={heroPbr.ceramic?.map}
+                    bumpMap={heroPbr.ceramic?.bumpMap}
+                    bumpScale={0.006}
+                    roughness={0.16}
+                    metalness={0.08}
+                    clearcoat={0.96}
+                    clearcoatRoughness={0.06}
+                  />
                 </mesh>
-                {/* Dark visor facing -Z */}
-                <mesh position={[0, 0, -0.175]}>
-                  <boxGeometry args={[0.3, 0.16, 0.03]} />
-                  <meshStandardMaterial color="#0F172A" roughness={0.12} metalness={0.85} />
+                <mesh position={[0, 0.004, -0.146]} scale={[1.26, 0.62, 0.54]}>
+                  <sphereGeometry args={[0.122, 22, 18]} />
+                  <meshPhysicalMaterial
+                    color="#0B1222"
+                    roughness={0.04}
+                    metalness={0.55}
+                    clearcoat={1.0}
+                    clearcoatRoughness={0.02}
+                  />
                 </mesh>
-                {/* Glowing cyan eyes facing -Z */}
-                <mesh position={[-0.075, 0.01, -0.195]}>
-                  <sphereGeometry args={[0.036, 10, 10]} />
-                  <meshStandardMaterial color="#38BDF8" emissive="#38BDF8" emissiveIntensity={1.7} />
+                <mesh position={[-0.068, 0.012, -0.21]}>
+                  <sphereGeometry args={[0.032, 14, 14]} />
+                  <meshStandardMaterial color="#7DD3FC" emissive="#38BDF8" emissiveIntensity={1.85} />
                 </mesh>
-                <mesh position={[0.075, 0.01, -0.195]}>
-                  <sphereGeometry args={[0.036, 10, 10]} />
-                  <meshStandardMaterial color="#38BDF8" emissive="#38BDF8" emissiveIntensity={1.7} />
+                <mesh position={[0.068, 0.012, -0.21]}>
+                  <sphereGeometry args={[0.032, 14, 14]} />
+                  <meshStandardMaterial color="#7DD3FC" emissive="#38BDF8" emissiveIntensity={1.85} />
                 </mesh>
-                {/* Antenna + glowing beacon tip */}
-                <mesh position={[0, 0.19, 0]}>
-                  <cylinderGeometry args={[0.018, 0.022, 0.13, 8]} />
-                  <meshStandardMaterial color="#64748B" roughness={0.3} metalness={0.7} />
+                <mesh position={[0, 0.21, 0]}>
+                  <cylinderGeometry args={[0.012, 0.018, 0.12, 12]} />
+                  <meshPhysicalMaterial color="#94A3B8" roughness={0.22} metalness={0.9} />
                 </mesh>
-                <mesh position={[0, 0.27, 0]}>
-                  <sphereGeometry args={[0.045, 10, 10]} />
-                  <meshStandardMaterial color="#38BDF8" emissive="#38BDF8" emissiveIntensity={1.5} />
+                <mesh position={[0, 0.285, 0]}>
+                  <sphereGeometry args={[0.038, 14, 14]} />
+                  <meshPhysicalMaterial
+                    color="#7DD3FC"
+                    emissive="#38BDF8"
+                    emissiveIntensity={1.6}
+                    roughness={0.08}
+                    clearcoat={1.0}
+                  />
                 </mesh>
               </group>
             </group>
@@ -982,12 +1072,12 @@ const PlayableHero3D: React.FC<{
 
         {heroStyle === 'autonomous_rover' && (
           <group>
-            {/* 4 Wheels */}
+            {/* 4 Ribbed Off-Road Rubber Tires + Machined Alloy Hubs */}
             {[
-              [-0.24, 0.11, -0.18],
-              [0.24, 0.11, -0.18],
-              [-0.24, 0.11, 0.18],
-              [0.24, 0.11, 0.18],
+              [-0.24, 0.12, -0.18],
+              [0.24, 0.12, -0.18],
+              [-0.24, 0.12, 0.18],
+              [0.24, 0.12, 0.18],
             ].map((pos, idx) => (
               <mesh
                 key={idx}
@@ -998,97 +1088,129 @@ const PlayableHero3D: React.FC<{
                 rotation={[0, 0, Math.PI / 2]}
                 castShadow
               >
-                <cylinderGeometry args={[0.11, 0.11, 0.09, 14]} />
-                <meshStandardMaterial color="#1E293B" roughness={0.85} metalness={0.15} />
+                <cylinderGeometry args={[0.115, 0.115, 0.095, 22]} />
+                <meshPhysicalMaterial
+                  color="#1E293B"
+                  map={heroPbr.rubber?.map}
+                  bumpMap={heroPbr.rubber?.bumpMap}
+                  bumpScale={0.025}
+                  roughnessMap={heroPbr.rubber?.roughnessMap}
+                  roughness={0.86}
+                  metalness={0.1}
+                />
               </mesh>
             ))}
-            {/* Chassis body */}
-            <mesh position={[0, 0.22, 0]} castShadow>
-              <boxGeometry args={[0.42, 0.18, 0.56]} />
-              <meshStandardMaterial color="#F59E0B" roughness={0.35} metalness={0.3} />
+            <mesh position={[0, 0.23, 0]} castShadow receiveShadow>
+              <boxGeometry args={[0.42, 0.18, 0.54]} />
+              <meshPhysicalMaterial
+                color="#F59E0B"
+                bumpMap={heroPbr.ceramic?.bumpMap}
+                bumpScale={0.008}
+                roughness={0.24}
+                metalness={0.26}
+                clearcoat={0.88}
+                clearcoatRoughness={0.1}
+              />
             </mesh>
-            {/* Sky bumper stripe */}
-            <mesh position={[0, 0.2, -0.29]}>
+            <mesh position={[0, 0.21, -0.28]}>
               <boxGeometry args={[0.4, 0.08, 0.04]} />
-              <meshStandardMaterial color="#0284C7" roughness={0.35} metalness={0.3} />
+              <meshPhysicalMaterial color="#0284C7" roughness={0.24} metalness={0.42} clearcoat={0.85} />
             </mesh>
-            {/* Headlights facing -Z */}
-            <mesh position={[-0.12, 0.25, -0.29]}>
-              <sphereGeometry args={[0.04, 10, 10]} />
-              <meshStandardMaterial color="#FEF08A" emissive="#FDE047" emissiveIntensity={1.6} />
+            <mesh position={[-0.12, 0.26, -0.285]}>
+              <sphereGeometry args={[0.038, 12, 12]} />
+              <meshPhysicalMaterial color="#FEF9C3" emissive="#FDE047" emissiveIntensity={1.6} clearcoat={1} />
             </mesh>
-            <mesh position={[0.12, 0.25, -0.29]}>
-              <sphereGeometry args={[0.04, 10, 10]} />
-              <meshStandardMaterial color="#FEF08A" emissive="#FDE047" emissiveIntensity={1.6} />
+            <mesh position={[0.12, 0.26, -0.285]}>
+              <sphereGeometry args={[0.038, 12, 12]} />
+              <meshPhysicalMaterial color="#FEF9C3" emissive="#FDE047" emissiveIntensity={1.6} clearcoat={1} />
             </mesh>
-            {/* Solar deck */}
-            <mesh position={[0, 0.34, 0.06]} castShadow>
-              <boxGeometry args={[0.36, 0.05, 0.34]} />
-              <meshStandardMaterial color="#0F172A" roughness={0.2} metalness={0.75} />
+            <mesh position={[0, 0.345, 0.06]} castShadow>
+              <boxGeometry args={[0.37, 0.036, 0.35]} />
+              <meshPhysicalMaterial
+                color="#1E3A8A"
+                map={heroPbr.solar?.map}
+                bumpMap={heroPbr.solar?.bumpMap}
+                bumpScale={0.008}
+                roughness={0.14}
+                metalness={0.55}
+                clearcoat={1.0}
+              />
             </mesh>
-            {/* Sensor mast & twin-camera head */}
-            <mesh position={[0, 0.48, -0.14]} castShadow>
-              <cylinderGeometry args={[0.035, 0.045, 0.26, 10]} />
-              <meshStandardMaterial color="#CBD5E1" roughness={0.35} metalness={0.65} />
+            <mesh position={[0, 0.49, -0.14]} castShadow>
+              <cylinderGeometry args={[0.03, 0.04, 0.26, 14]} />
+              <meshPhysicalMaterial color="#CBD5E1" map={heroPbr.metal?.map} roughness={0.22} metalness={0.88} />
             </mesh>
-            <mesh position={[0, 0.62, -0.16]} castShadow>
-              <boxGeometry args={[0.24, 0.12, 0.14]} />
-              <meshStandardMaterial color="#F8FAFC" roughness={0.25} metalness={0.25} />
+            <mesh position={[0, 0.63, -0.16]} castShadow>
+              <boxGeometry args={[0.25, 0.12, 0.14]} />
+              <meshPhysicalMaterial color="#F8FAFC" map={heroPbr.ceramic?.map} roughness={0.18} clearcoat={0.92} />
             </mesh>
-            <mesh position={[-0.06, 0.62, -0.235]}>
-              <cylinderGeometry args={[0.03, 0.03, 0.03, 10]} />
-              <meshStandardMaterial color="#38BDF8" emissive="#0EA5E9" emissiveIntensity={1.6} />
+            <mesh position={[-0.064, 0.63, -0.235]} rotation={[Math.PI / 2, 0, 0]}>
+              <cylinderGeometry args={[0.032, 0.032, 0.03, 14]} />
+              <meshPhysicalMaterial color="#38BDF8" emissive="#0EA5E9" emissiveIntensity={1.65} clearcoat={1} />
             </mesh>
-            <mesh position={[0.06, 0.62, -0.235]}>
-              <cylinderGeometry args={[0.03, 0.03, 0.03, 10]} />
-              <meshStandardMaterial color="#38BDF8" emissive="#0EA5E9" emissiveIntensity={1.6} />
+            <mesh position={[0.064, 0.63, -0.235]} rotation={[Math.PI / 2, 0, 0]}>
+              <cylinderGeometry args={[0.032, 0.032, 0.03, 14]} />
+              <meshPhysicalMaterial color="#38BDF8" emissive="#0EA5E9" emissiveIntensity={1.65} clearcoat={1} />
             </mesh>
           </group>
         )}
 
         {heroStyle === 'hover_drone' && (
           <group>
-            {/* Central spherical pod */}
-            <mesh position={[0, 0.26, 0]} castShadow>
-              <sphereGeometry args={[0.22, 18, 16]} />
-              <meshStandardMaterial color="#F8FAFC" roughness={0.2} metalness={0.35} />
+            <mesh position={[0, 0.28, 0]} scale={[1.08, 0.92, 1.12]} castShadow>
+              <sphereGeometry args={[0.215, 26, 22]} />
+              <meshPhysicalMaterial
+                color="#F8FAFC"
+                map={heroPbr.ceramic?.map}
+                bumpMap={heroPbr.ceramic?.bumpMap}
+                bumpScale={0.006}
+                roughness={0.16}
+                metalness={0.1}
+                clearcoat={0.96}
+              />
             </mesh>
-            {/* Sky halo belt */}
-            <mesh position={[0, 0.26, 0]} rotation={[Math.PI / 2, 0, 0]}>
-              <torusGeometry args={[0.23, 0.035, 10, 24]} />
-              <meshStandardMaterial color="#0284C7" roughness={0.3} metalness={0.45} />
+            <mesh position={[0, 0.28, 0]} rotation={[Math.PI / 2, 0, 0]}>
+              <torusGeometry args={[0.23, 0.028, 14, 32]} />
+              <meshPhysicalMaterial color="#0284C7" roughness={0.22} metalness={0.62} clearcoat={0.85} />
             </mesh>
-            {/* Forward scanner eye facing -Z */}
-            <mesh position={[0, 0.28, -0.21]}>
-              <sphereGeometry args={[0.075, 12, 12]} />
-              <meshStandardMaterial color="#22D3EE" emissive="#06B6D4" emissiveIntensity={1.8} />
+            <mesh position={[0, 0.3, -0.21]}>
+              <sphereGeometry args={[0.072, 18, 16]} />
+              <meshPhysicalMaterial
+                color="#22D3EE"
+                emissive="#06B6D4"
+                emissiveIntensity={1.75}
+                roughness={0.04}
+                clearcoat={1}
+              />
             </mesh>
-            {/* 4 diagonal arms & spinning rotors */}
             {[
-              [-0.26, 0.34, -0.26],
-              [0.26, 0.34, -0.26],
-              [-0.26, 0.34, 0.26],
-              [0.26, 0.34, 0.26],
+              [-0.27, 0.35, -0.25],
+              [0.27, 0.35, -0.25],
+              [-0.27, 0.35, 0.25],
+              [0.27, 0.35, 0.25],
             ].map((pos, idx) => (
               <group key={idx} position={pos as [number, number, number]}>
-                <mesh position={[0, -0.03, 0]} castShadow>
-                  <cylinderGeometry args={[0.04, 0.04, 0.08, 10]} />
-                  <meshStandardMaterial color="#334155" roughness={0.4} metalness={0.6} />
+                <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
+                  <torusGeometry args={[0.11, 0.015, 10, 22]} />
+                  <meshPhysicalMaterial color="#334155" roughness={0.28} metalness={0.82} />
+                </mesh>
+                <mesh position={[0, -0.025, 0]} castShadow>
+                  <cylinderGeometry args={[0.036, 0.04, 0.07, 12]} />
+                  <meshPhysicalMaterial color="#1E293B" map={heroPbr.carbon?.map} roughness={0.34} metalness={0.72} />
                 </mesh>
                 <mesh
                   ref={(el) => {
                     rotorRefs.current[idx] = el;
                   }}
-                  position={[0, 0.03, 0]}
+                  position={[0, 0.02, 0]}
                 >
-                  <boxGeometry args={[0.22, 0.015, 0.04]} />
+                  <boxGeometry args={[0.2, 0.012, 0.034]} />
                   <meshStandardMaterial color="#38BDF8" emissive="#0EA5E9" emissiveIntensity={0.65} />
                 </mesh>
               </group>
             ))}
-            {/* Bottom thruster glow */}
-            <mesh ref={thrusterRef} position={[0, 0.05, 0]}>
-              <coneGeometry args={[0.1, 0.14, 12]} />
+            <mesh ref={thrusterRef} position={[0, 0.07, 0]}>
+              <coneGeometry args={[0.095, 0.14, 14]} />
               <meshStandardMaterial
                 color="#38BDF8"
                 emissive="#38BDF8"
@@ -1721,21 +1843,21 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
           />
           <directionalLight
             position={[11, 16, 9]}
-            intensity={isDark ? 1.25 : worldTheme3D.keyLightIntensity}
+            intensity={isDark ? 1.32 : worldTheme3D.keyLightIntensity * 1.1}
             color={isDark ? '#E0F2FE' : worldTheme3D.keyLightColor}
             castShadow={!isSoftwareGl}
-            shadow-mapSize-width={1024}
-            shadow-mapSize-height={1024}
-            shadow-camera-left={-10}
-            shadow-camera-right={10}
-            shadow-camera-top={10}
-            shadow-camera-bottom={-10}
-            shadow-bias={-0.0005}
+            shadow-mapSize-width={2048}
+            shadow-mapSize-height={2048}
+            shadow-camera-left={-12}
+            shadow-camera-right={12}
+            shadow-camera-top={12}
+            shadow-camera-bottom={-12}
+            shadow-bias={-0.0004}
             shadow-normalBias={0.02}
           />
           <directionalLight
-            position={[-9, 7, -8]}
-            intensity={isDark ? 0.65 : 0.55}
+            position={[-9, 8, -8]}
+            intensity={isDark ? 0.72 : 0.65}
             color={worldTheme3D.rimLightColor}
           />
 

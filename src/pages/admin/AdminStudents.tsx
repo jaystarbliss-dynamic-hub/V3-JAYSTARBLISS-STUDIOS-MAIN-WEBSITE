@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { 
   collection, deleteDoc, doc, getDocs, setDoc, addDoc, updateDoc, 
   serverTimestamp, query, limit, arrayUnion 
@@ -57,6 +57,8 @@ import { AdminStudentFamilyLinkCard } from '../../components/admin/AdminFamilyLi
 import { pickLatestStudentCodingLabOverride, type StudentCodingLabAccessOverride } from '../../lib/codingLabAccessOverride';
 import { triggerEntitlementRefresh } from '../../contexts/SubscriptionEntitlementContext';
 import { billingPost } from '../../lib/billing';
+import { StudentProgrammeSetup } from '../../components/admin/billing/StudentProgrammeSetup';
+import { AdminEntityLink, AdminWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 
 export interface AssignedStudentTutor {
   tutorId: string;
@@ -127,6 +129,8 @@ interface Credentials {
 
 const AdminStudents: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const deepLinkStudentId = searchParams.get('studentId');
   const { toast } = useToast();
   const isSuperAdmin =
     ['super_admin', 'superadmin'].includes(String(sessionStorage.getItem('userRole') || '').toLowerCase()) ||
@@ -185,6 +189,29 @@ const AdminStudents: React.FC = () => {
     setEditingAccessCode(false);
     setAccessCodeDraft('');
   }, [managingStudent?.id]);
+
+  // Canonical Student 360 deep-link support (/admin/students?studentId=...)
+  useEffect(() => {
+    if (!deepLinkStudentId || students.length === 0) return;
+    const match = students.find(
+      (s) =>
+        s.id === deepLinkStudentId ||
+        String(s.username || '').toLowerCase() === deepLinkStudentId.toLowerCase()
+    );
+    if (match) {
+      setInspectedStudent(match);
+      setManagingStudent(match);
+    }
+  }, [deepLinkStudentId, students]);
+
+  const closeStudent360 = () => {
+    setManagingStudent(null);
+    if (searchParams.has('studentId')) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('studentId');
+      setSearchParams(next, { replace: true });
+    }
+  };
   const [assigningTutorStudent, setAssigningTutorStudent] = useState<UnifiedStudent | null>(null);
   const [selectedTutorsList, setSelectedTutorsList] = useState<AssignedStudentTutor[]>([]);
   const [newMentorDraft, setNewMentorDraft] = useState({
@@ -1718,14 +1745,22 @@ const AdminStudents: React.FC = () => {
 
   return (
     <div className="space-y-5">
+      <AdminWorkspaceNav
+        ariaLabel="Student management workspaces"
+        items={[
+          { id: 'directory', label: 'Student Directory & 360', href: '/admin/students' },
+          { id: 'parents', label: 'Parents & Families', href: '/admin/parents' },
+        ]}
+      />
+
       {/* Page Header & Grouped Action Toolbar */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 rounded-2xl border border-slate-200/90 bg-white px-5 py-4 shadow-2xs dark:border-zinc-800 dark:bg-[#111114]">
         <div className="min-w-0">
-          <h1 className="text-lg sm:text-xl font-black tracking-tight text-slate-900 dark:text-white">
-            Students &amp; Scholars
+          <h1 className="text-lg sm:text-xl font-black tracking-tight text-[#14284B] dark:text-white">
+            Student Management &amp; Student 360
           </h1>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">
-            Manage scholar profiles, portal credentials, mentor assignments, and learning pathways.
+            Directory, access codes, learning pathways, faculty assignments, family links, and read-only billing summaries.
           </p>
         </div>
 
@@ -2497,14 +2532,32 @@ const AdminStudents: React.FC = () => {
                 <div className="space-y-1.5">
                   {inspectedStudent.assignedTutors.map((tm, idx) => (
                     <div key={idx} className="flex items-center justify-between rounded-lg bg-white dark:bg-[#111114] px-2.5 py-1.5 border border-slate-200/80 dark:border-zinc-800 text-xs">
-                      <span className="font-bold text-slate-900 dark:text-white truncate">{tm.tutorName}</span>
+                      {tm.tutorId ? (
+                        <Link
+                          to={`/admin/staff?tutorId=${encodeURIComponent(tm.tutorId)}`}
+                          className="font-bold text-[#14284B] dark:text-white hover:text-[#B91C1C] truncate"
+                        >
+                          {tm.tutorName}
+                        </Link>
+                      ) : (
+                        <span className="font-bold text-slate-900 dark:text-white truncate">{tm.tutorName}</span>
+                      )}
                       <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">{tm.role || 'Mentor'}</span>
                     </div>
                   ))}
                 </div>
               ) : inspectedStudent.tutorName ? (
                 <div className="flex items-center justify-between rounded-lg bg-white dark:bg-[#111114] px-2.5 py-1.5 border border-slate-200/80 dark:border-zinc-800 text-xs">
-                  <span className="font-bold text-slate-900 dark:text-white truncate">{inspectedStudent.tutorName}</span>
+                  {inspectedStudent.tutorId ? (
+                    <Link
+                      to={`/admin/staff?tutorId=${encodeURIComponent(inspectedStudent.tutorId)}`}
+                      className="font-bold text-[#14284B] dark:text-white hover:text-[#B91C1C] truncate"
+                    >
+                      {inspectedStudent.tutorName}
+                    </Link>
+                  ) : (
+                    <span className="font-bold text-slate-900 dark:text-white truncate">{inspectedStudent.tutorName}</span>
+                  )}
                   <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">Lead Mentor</span>
                 </div>
               ) : (
@@ -2528,10 +2581,10 @@ const AdminStudents: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setManagingStudent(inspectedStudent)}
-                className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-[#0F172A] px-3 text-xs font-bold text-white hover:bg-[#1E293B] dark:bg-white dark:text-[#0F172A] dark:hover:bg-slate-200 cursor-pointer"
+                className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-[#14284B] px-3 text-xs font-bold text-white hover:bg-[#1E3A6D] dark:bg-white dark:text-[#14284B] dark:hover:bg-slate-200 cursor-pointer"
               >
                 <Settings size={13} />
-                <span>Manage Scholar</span>
+                <span>Open Student 360</span>
               </button>
             </div>
           </aside>
@@ -3006,12 +3059,12 @@ const AdminStudents: React.FC = () => {
 
         const tabs: { id: 'overview' | 'academics' | 'family' | 'coding-lab' | 'payments'; label: string }[] = [
           { id: 'overview', label: 'Overview & Access' },
-          { id: 'academics', label: `Mentors & Pathway (${mentorCount})` },
-          { id: 'family', label: managingStudent.parentId ? 'Family (Linked)' : 'Family / Parent' },
+          { id: 'academics', label: `Pathway & Tutors (${mentorCount})` },
+          { id: 'family', label: managingStudent.parentId ? 'Family & Guardians (Linked)' : 'Family & Guardians' },
           ...(isSuperAdmin
             ? [
-                { id: 'coding-lab' as const, label: 'Coding Lab' },
-                { id: 'payments' as const, label: 'Payments' },
+                { id: 'coding-lab' as const, label: 'Resources & Coding Lab' },
+                { id: 'payments' as const, label: 'Billing Summary' },
               ]
             : []),
         ];
@@ -3019,16 +3072,21 @@ const AdminStudents: React.FC = () => {
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm">
             <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-[#111114]">
-              {/* Sticky Header */}
-              <div className="flex items-start justify-between gap-4 border-b border-slate-200/80 px-6 py-5 dark:border-zinc-800">
+              {/* Sticky Student 360 Header */}
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-slate-200/80 px-6 py-5 dark:border-zinc-800">
                 <div className="flex items-center gap-3.5 min-w-0">
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#0F172A] dark:bg-zinc-800 text-base font-black text-white">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#14284B] dark:bg-zinc-800 text-base font-black text-white">
                     {(managingStudent.fullName || 'S').charAt(0).toUpperCase()}
                   </div>
                   <div className="min-w-0">
-                    <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white truncate">
-                      {managingStudent.fullName}
-                    </h2>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h2 className="text-base sm:text-lg font-black text-[#14284B] dark:text-white truncate">
+                        {managingStudent.fullName}
+                      </h2>
+                      <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300">
+                        Student 360
+                      </span>
+                    </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-zinc-400">
                       <span className="font-mono font-semibold text-slate-700 dark:text-zinc-300">@{managingStudent.username}</span>
                       <span>·</span>
@@ -3040,19 +3098,33 @@ const AdminStudents: React.FC = () => {
                     </div>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setManagingStudent(null)}
-                  className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-zinc-800 dark:hover:text-white cursor-pointer"
-                  title="Close settings"
-                >
-                  <X size={18} />
-                </button>
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  {managingStudent.schoolId && (
+                    <AdminEntityLink
+                      entity="school"
+                      id={managingStudent.schoolId}
+                      label="School 360"
+                    />
+                  )}
+                  <AdminEntityLink
+                    entity="billing"
+                    id={managingStudent.parentId || managingStudent.id}
+                    label="Open Billing"
+                  />
+                  <button
+                    type="button"
+                    onClick={closeStudent360}
+                    className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-zinc-800 dark:hover:text-white cursor-pointer"
+                    title="Close Student 360"
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
               </div>
 
-              {/* Clean Segmented Tab Rail */}
+              {/* Billing-Benchmarked Tab Rail */}
               <div className="border-b border-slate-200/80 bg-slate-50/70 px-6 py-2.5 dark:border-zinc-800 dark:bg-zinc-950/50 overflow-x-auto no-scrollbar">
-                <div className="inline-flex items-center gap-1 rounded-xl bg-slate-200/60 p-1 dark:bg-zinc-900">
+                <div className="inline-flex items-center gap-1">
                   {tabs.map((tab) => {
                     const active = manageModalTab === tab.id;
                     return (
@@ -3060,10 +3132,10 @@ const AdminStudents: React.FC = () => {
                         key={tab.id}
                         type="button"
                         onClick={() => setManageModalTab(tab.id)}
-                        className={`rounded-lg px-3.5 py-1.5 text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
+                        className={`rounded-lg px-3.5 py-2 text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
                           active
-                            ? 'bg-white text-slate-900 shadow-2xs dark:bg-zinc-800 dark:text-white'
-                            : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white'
+                            ? 'bg-[#14284B] text-white dark:bg-white dark:text-[#14284B]'
+                            : 'text-slate-600 hover:bg-slate-200/60 hover:text-slate-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-white'
                         }`}
                       >
                         {tab.label}
@@ -3436,114 +3508,47 @@ const AdminStudents: React.FC = () => {
                       )}
                     </div>
 
-                    {/* Recursive Programme Pathway & Prior-Learning Recognition */}
+                    {/* Unified Student Programme Setup (shared with Admin Billing -> Parent Account Workspace) */}
                     <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 dark:border-zinc-800 dark:bg-zinc-900/40 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <h3 className="text-xs font-bold text-slate-900 dark:text-white">
-                            Programme Pathway &amp; Prior-Learning Recognition
-                          </h3>
-                          <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                            Assign programmes or sub-programmes and mark verified prior-learning credits.
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const ext = extractStudentSelectedProgramIds(managingStudent, programsMap);
-                            setEditingPathwayIds(ext.selectedProgramIds);
-                            setEditingOptionalIds(ext.optionalProgramIds);
-                            setEditingDeliveryType(managingStudent.deliveryType || 'PUBLIC_GROUP');
-                          }}
-                          className="text-xs font-bold text-[#B91C1C] hover:underline cursor-pointer"
-                        >
-                          Load Current Selection
-                        </button>
-                      </div>
-
-                      <ProgramHierarchySelector
+                      <StudentProgrammeSetup
+                        student={{
+                          id: managingStudent.id,
+                          firebaseUid: managingStudent.firebaseUid,
+                          fullName: managingStudent.fullName,
+                          className: managingStudent.class,
+                          isSchoolStudent: Boolean(
+                            managingStudent.schoolId &&
+                              !['private', 'none'].includes(String(managingStudent.schoolId).toLowerCase())
+                          ),
+                          schoolId: managingStudent.schoolId,
+                          schoolName: managingStudent.schoolName,
+                          parentId: managingStudent.parentId || null,
+                          tutorId: managingStudent.tutorId,
+                          tutorName: managingStudent.tutorName,
+                          deliveryType: managingStudent.deliveryType || 'PUBLIC_GROUP',
+                          selectedProgramIds: managingStudent.selectedProgramIds,
+                          optionalProgramIds: managingStudent.optionalProgramIds,
+                        }}
                         programsMap={programsMap}
-                        selectedProgramIds={
-                          editingPathwayIds.length > 0
-                            ? editingPathwayIds
-                            : extractStudentSelectedProgramIds(managingStudent, programsMap).selectedProgramIds
-                        }
-                        onChangeSelectedProgramIds={setEditingPathwayIds}
-                        optionalProgramIds={editingOptionalIds}
-                        onChangeOptionalProgramIds={setEditingOptionalIds}
-                        priorRecognisedProgramIds={editingPriorIds}
-                        onChangePriorRecognisedProgramIds={setEditingPriorIds}
-                        deliveryType={editingDeliveryType}
-                        onChangeDeliveryType={(deliv) => setEditingDeliveryType(deliv)}
-                        allowOptionalToggle={true}
-                        allowPriorLearningToggle={true}
                         compact={true}
-                      />
-
-                      <div className="flex justify-end pt-1">
-                        <button
-                          type="button"
-                          disabled={savingPathway}
-                          onClick={async () => {
-                            setSavingPathway(true);
-                            try {
-                              const scope = await saveStudentPathwayConfiguration({
-                                studentId: managingStudent.id,
-                                studentUid: managingStudent.firebaseUid,
-                                selectedProgramIds: editingPathwayIds,
-                                optionalProgramIds: editingOptionalIds,
-                                deliveryType: editingDeliveryType,
-                                programsMap,
-                              });
-                              const actorUid = auth.currentUser?.uid || 'admin';
-                              const actorName =
-                                auth.currentUser?.displayName || auth.currentUser?.email || 'Administrator';
-                              for (const pid of editingPriorIds) {
-                                const prog = programsMap.get(pid);
-                                if (prog) {
-                                  await submitPriorLearningRecognition({
-                                    studentId: managingStudent.id,
-                                    studentName: managingStudent.fullName,
-                                    program: prog,
-                                    programsMap,
-                                    recognitionType: 'PRIOR_COMPLETION',
-                                    evidenceReference: 'Verified by administrator in Student Pathway Inspector',
-                                    verificationNotes: 'Prior-learning recognition approved.',
-                                    actorUid,
-                                    actorName,
-                                    actorRole: 'ADMIN',
-                                    approveImmediately: true,
-                                  });
+                        onSaved={({ selectedProgramIds: nextIds, optionalProgramIds: nextOpt, deliveryType: nextDeliv, trackLabel }) => {
+                          setEditingPathwayIds(nextIds);
+                          setEditingOptionalIds(nextOpt);
+                          setEditingDeliveryType(nextDeliv);
+                          setManagingStudent((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  track: trackLabel,
+                                  selectedProgramIds: nextIds,
+                                  optionalProgramIds: nextOpt,
+                                  deliveryType: nextDeliv,
                                 }
-                              }
-                              const nextTrackLabel =
-                                scope.selectedNodes.length > 0
-                                  ? scope.selectedNodes.map((n) => n.title).join(', ')
-                                  : 'Pending Programme Confirmation';
-                              setManagingStudent((prev) =>
-                                prev
-                                  ? {
-                                      ...prev,
-                                      track: nextTrackLabel,
-                                      selectedProgramIds: editingPathwayIds,
-                                      optionalProgramIds: editingOptionalIds,
-                                      deliveryType: editingDeliveryType,
-                                    }
-                                  : null
-                              );
-                              toast.success('Updated student programme pathway & prior-learning credits.');
-                              await loadAllData();
-                            } catch (err: any) {
-                              toast.error(err?.message || 'Failed to update student pathway');
-                            } finally {
-                              setSavingPathway(false);
-                            }
-                          }}
-                          className="px-4 py-2 rounded-xl bg-[#B91C1C] text-white text-xs font-bold hover:bg-[#991B1B] disabled:opacity-50 cursor-pointer"
-                        >
-                          {savingPathway ? 'Saving Pathway...' : 'Save Pathway & Credits'}
-                        </button>
-                      </div>
+                              : null
+                          );
+                          void loadAllData();
+                        }}
+                      />
                     </div>
                   </>
                 )}

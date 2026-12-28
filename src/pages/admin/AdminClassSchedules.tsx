@@ -7,6 +7,7 @@ import {
   Video, ExternalLink, Link2
 } from 'lucide-react';
 import SEO from '../../components/ui/SEO';
+import { LearningOperationsWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 import { db, auth, getDatabaseHeaders } from '../../lib/firebase';
 import { 
   collection, getDocs, doc, updateDoc, 
@@ -1384,25 +1385,28 @@ const AdminClassSchedules: React.FC = () => {
     <div className="space-y-6">
       <SEO title="Class Schedules | Admin" description="Manage recurring class schedules, assigned tutors, and attendance across school and student portals." noindex={true} />
 
-      {/* Action Bar */}
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        <button
-          type="button"
-          onClick={() => void load()}
-          className="min-h-10 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1220] px-4 text-xs font-bold text-slate-700 dark:text-slate-300 inline-flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shadow-xs"
-        >
-          <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
-          <span>Refresh</span>
-        </button>
-        <button
-          type="button"
-          onClick={openCreate}
-          className="min-h-10 rounded-xl bg-brand-red hover:bg-red-700 text-white px-4 text-xs font-black inline-flex items-center gap-2 shadow-sm transition-all active:scale-95"
-        >
-          <Plus size={15} />
-          <span>Create Timetable</span>
-        </button>
-      </div>
+      <LearningOperationsWorkspaceNav
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="min-h-9 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1220] px-3.5 text-xs font-bold text-slate-700 dark:text-slate-300 inline-flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shadow-xs cursor-pointer"
+            >
+              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+              <span>Refresh</span>
+            </button>
+            <button
+              type="button"
+              onClick={openCreate}
+              className="min-h-9 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white px-3.5 text-xs font-bold inline-flex items-center gap-2 shadow-sm transition-all cursor-pointer"
+            >
+              <Plus size={15} />
+              <span>Create Timetable</span>
+            </button>
+          </>
+        }
+      />
 
       {/* Filter Controls Bar */}
       <div className="bg-white dark:bg-[#0c1220] rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-wrap items-center gap-3">
