@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
 import { auth, db } from '../../lib/firebase';
+import { fetchCachedPublicSetting } from '../../lib/publicSettingsClient';
 import { useSubscriptionEntitlement } from '../../contexts/SubscriptionEntitlementContext';
 import { getEffectiveAuth } from '../../utils/impersonation';
 import {
@@ -164,9 +165,9 @@ const EdClubLaunchBanner: React.FC<Props> = ({
           : ['edclub'];
       let edclubSettings: Record<string, any> | null = null;
       for (const key of settingsKeys) {
-        const snap = await getDoc(doc(db, 'settings', key)).catch(() => null);
-        if (snap?.exists()) {
-          edclubSettings = snap.data() as Record<string, any>;
+        const data = await fetchCachedPublicSetting(key).catch(() => null);
+        if (data) {
+          edclubSettings = data;
           break;
         }
       }

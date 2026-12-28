@@ -1,0 +1,72 @@
+{
+  "id": "ecosystem-tech-programming-ai-emerging-tech",
+  "title": "School of Technology & Programming: AI & Emerging Technology Pathway",
+  "slug": "track-technology-programming-ai-emerging-tech",
+  "recordType": "CURRICULUM_PATHWAY",
+  "category": "School of Technology & Programming",
+  "categoryKey": "technology",
+  "track": "AI & Emerging Technology Pathway",
+  "level": "Level 1 (AI Literacy) -> Level 2 (AI Creator) -> Level 3 (AI Developer)",
+  "stage": null,
+  "hierarchyPath": "School of Technology & Programming > AI & Emerging Technology Pathway",
+  "nodeType": "HYBRID",
+  "isEnrollable": true,
+  "shortDescription": "Dedicated roadmap covering AI literacy, generative prompting, and custom AI agent development.",
+  "detailedDescription": "Dedicated roadmap covering AI literacy, generative prompting, and custom AI agent development. Levels covered: Level 1 (AI Literacy) -> Level 2 (AI Creator) -> Level 3 (AI Developer). Stages framework spans Discover, Build, Apply, Create, and Master.",
+  "skillsTaught": [
+    "What is Artificial Intelligence & ML?",
+    "Generative AI & LLM basics",
+    "Responsible & ethical AI use",
+    "Effective prompting for research & schoolwork",
+    "AI-assisted visual design & art",
+    "AI-assisted code generation",
+    "Content creation & smart summaries",
+    "Automated presentation generation",
+    "Integrating Gemini & OpenAI APIs",
+    "Custom AI chatbots & assistants",
+    "AI agent automation workflows",
+    "Building AI-powered web applications"
+  ],
+  "learningOutcomes": [
+    "Level 1: AI Literacy",
+    "Level 2: AI Creator",
+    "Level 3: AI Developer"
+  ],
+  "intendedAgeRange": "Ages 9 to Adults",
+  "schoolClassLevel": "Ages 9 to Adults",
+  "prerequisites": [
+    "Matched to learner age and diagnostic starting level during admission"
+  ],
+  "duration": "Multi-level progressive track (termly or modular progression)",
+  "sessionFrequency": "1–3 sessions weekly (Public Group, Private Mentorship, or School Cohort)",
+  "deliveryFormat": "Live Interactive Online & Physical Lagos / Partner School Options",
+  "deliveryOptions": [
+    "Public Group Cohort",
+    "1-on-1 Private Mentorship",
+    "Partner School Cohort"
+  ],
+  "publicFee": {
+    "paymentRequirement": "UNSPECIFIED",
+    "amount": null,
+    "currency": "NGN",
+    "billingType": "UNSPECIFIED",
+    "billingInterval": null,
+    "setupFee": null,
+    "feeLabel": "See specific course page or request admissions quote",
+    "cadenceLabel": "Varies by chosen stage and delivery mode (Group, 1-on-1, or School)",
+    "complimentaryTrialActive": false,
+    "complimentarySummary": null
+  },
+  "schedule": "Flexible weekday afternoons, evenings, and Saturday cohorts",
+  "location": "Live Interactive Online & Lagos, Nigeria HQ",
+  "registrationRequirements": [
+    "Select this academy track on /programs or /register and complete learner placement."
+  ],
+  "registrationUrl": "https://jaystarblissstudios.com/register",
+  "canonicalUrl": "https://jaystarblissstudios.com/programs?school=technology-programming#school-hub",
+  "availabilityStatus": "ACTIVE",
+  "applicationsOpen": true,
+  "faqs": [],
+  "updatedAt": "2026-12-28T13:14:19.643Z",
+  "sourceType": "ECOSYSTEM_TRACK"
+}

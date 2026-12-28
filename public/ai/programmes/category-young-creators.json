@@ -1,0 +1,86 @@
+{
+  "version": "jbs-kb-2026-12-28",
+  "generatedAt": "2026-12-28T13:14:19.643Z",
+  "categoryKey": "young-creators",
+  "category": "School of Young Creators",
+  "count": 1,
+  "programmes": [
+    {
+      "id": "ecosystem-young-creators-young-creator-rotation",
+      "title": "School of Young Creators: Young Creator Multi-Track Experience",
+      "slug": "track-young-creators-young-creator-rotation",
+      "recordType": "CURRICULUM_PATHWAY",
+      "category": "School of Young Creators",
+      "categoryKey": "young-creators",
+      "track": "Young Creator Multi-Track Experience",
+      "level": "Term 1 (Logic, Coding & Play) -> Term 2 (Music & Sound Adventures) -> Term 3 (Digital Art & Creativity) -> Term 4 (Strategy & Mini Tech Showcase)",
+      "stage": null,
+      "hierarchyPath": "School of Young Creators > Young Creator Multi-Track Experience",
+      "nodeType": "HYBRID",
+      "isEnrollable": true,
+      "shortDescription": "A 4-part rotating discovery journey designed to nurture curiosity and identify natural strengths.",
+      "detailedDescription": "A 4-part rotating discovery journey designed to nurture curiosity and identify natural strengths. Levels covered: Term 1 (Logic, Coding & Play) -> Term 2 (Music & Sound Adventures) -> Term 3 (Digital Art & Creativity) -> Term 4 (Strategy & Mini Tech Showcase). Stages framework spans Discover, Build, Apply, Create, and Master.",
+      "skillsTaught": [
+        "Mouse/Touch dexterity",
+        "Sequencing & ScratchJr animations",
+        "Directional mazes & logic puzzles",
+        "Digital storytelling",
+        "Keyboard geography & high/low pitches",
+        "Rhythm clapping & percussion games",
+        "Playing first familiar nursery tunes",
+        "Singing & pitch matching",
+        "Creative painting with digital brushes",
+        "Color mixing & character sketching",
+        "Designing greeting cards & storybooks",
+        "Pattern making",
+        "Chess piece movements & treasure hunts",
+        "Simple science fun (density, magnets, light)",
+        "AI picture stories",
+        "End-of-Year Young Creator Showcase"
+      ],
+      "learningOutcomes": [
+        "Term 1: Logic, Coding & Play",
+        "Term 2: Music & Sound Adventures",
+        "Term 3: Digital Art & Creativity",
+        "Term 4: Strategy & Mini Tech Showcase"
+      ],
+      "intendedAgeRange": "Ages 4–8",
+      "schoolClassLevel": "Ages 4–8",
+      "prerequisites": [
+        "Matched to learner age and diagnostic starting level during admission"
+      ],
+      "duration": "Multi-level progressive track (termly or modular progression)",
+      "sessionFrequency": "1–3 sessions weekly (Public Group, Private Mentorship, or School Cohort)",
+      "deliveryFormat": "Live Interactive Online & Physical Lagos / Partner School Options",
+      "deliveryOptions": [
+        "Public Group Cohort",
+        "1-on-1 Private Mentorship",
+        "Partner School Cohort"
+      ],
+      "publicFee": {
+        "paymentRequirement": "UNSPECIFIED",
+        "amount": null,
+        "currency": "NGN",
+        "billingType": "UNSPECIFIED",
+        "billingInterval": null,
+        "setupFee": null,
+        "feeLabel": "See specific course page or request admissions quote",
+        "cadenceLabel": "Varies by chosen stage and delivery mode (Group, 1-on-1, or School)",
+        "complimentaryTrialActive": false,
+        "complimentarySummary": null
+      },
+      "schedule": "Flexible weekday afternoons, evenings, and Saturday cohorts",
+      "location": "Live Interactive Online & Lagos, Nigeria HQ",
+      "registrationRequirements": [
+        "Select this academy track on /programs or /register and complete learner placement."
+      ],
+      "registrationUrl": "https://jaystarblissstudios.com/register",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=young-creators#school-hub",
+      "availabilityStatus": "ACTIVE",
+      "applicationsOpen": true,
+      "faqs": [],
+      "updatedAt": "2026-12-28T13:14:19.643Z",
+      "sourceType": "ECOSYSTEM_TRACK"
+    }
+  ]
+}

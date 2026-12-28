@@ -8,6 +8,14 @@ import { motion } from 'motion/react';
 const Resources: React.FC = () => {
   const resourceItems = [
     {
+      title: "Help Centre & Troubleshooting",
+      desc: "Search official guides for registration, Student/Parent/School dashboards, programme enrolment, fees, and step-by-step troubleshooting.",
+      link: "/help",
+      label: "OPEN HELP CENTRE",
+      icon: HelpCircle,
+      active: true
+    },
+    {
       title: "Curriculum & Resource Library",
       desc: "Browse and download termly syllabi, lesson notes, and hands-on coding worksheets for students, parents, and partner school educators.",
       link: "/portal",
@@ -34,10 +42,10 @@ const Resources: React.FC = () => {
     {
       title: "Privacy Policy",
       desc: "Learn how we collect, use, and protect your personal information when you use our services or enroll in our programs.",
-      link: "#",
+      link: "/privacy-policy",
       label: "VIEW POLICY",
       icon: FileText,
-      active: false
+      active: true
     }
   ];
 

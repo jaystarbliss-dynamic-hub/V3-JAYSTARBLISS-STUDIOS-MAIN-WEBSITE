@@ -1,0 +1,1456 @@
+{
+  "version": "jbs-kb-2026-12-28",
+  "generatedAt": "2026-12-28T13:14:19.643Z",
+  "canonicalDomain": "https://jaystarblissstudios.com",
+  "totalCount": 85,
+  "documents": [
+    {
+      "id": "prog:root-academics-programme",
+      "kind": "programme",
+      "title": "Academics Programme",
+      "category": "Academics Programme",
+      "url": "/programs/academics-programme",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/academics-programme",
+      "summary": "Primary programme root for core STEM tutoring, WAEC preparation, JAMB UTME readiness, and personalised academic coaching. (ACTIVE · ₦35,000)",
+      "keywords": "Academics Programme STANDALONE_PROGRAMME Academics Programme Academics Programme Stage 1 Academics Programme Specified on programme details Online / Hybrid Master core syllabus topics in Mathematics, Sciences, and English Build speed and accuracy under timed CBT and written exam conditions Resolve individual subject weaknesses through targeted remediation",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-10-16T08:45:00.000Z"
+    },
+    {
+      "id": "prog:root-design-graphics-programme",
+      "kind": "programme",
+      "title": "Design & Graphics Programme",
+      "category": "Design & Graphics Programme",
+      "url": "/programs/design-graphics-programme",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/design-graphics-programme",
+      "summary": "Primary programme root for visual identity, graphic design, digital illustration, UI/UX design, and print production. (ACTIVE · ₦35,000)",
+      "keywords": "Design & Graphics Programme STANDALONE_PROGRAMME Design & Graphics Programme Design & Graphics Programme Stage 1 Design & Graphics Programme Specified on programme details Online / Hybrid Apply typography, grid systems, and colour harmony to real briefs Create production-ready vector and raster design assets Assemble a cohesive brand identity portfolio",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-10-14T14:20:00.000Z"
+    },
+    {
+      "id": "prog:root-music-programme",
+      "kind": "programme",
+      "title": "Music Programme",
+      "category": "Music Programme",
+      "url": "/programs/music-programme",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/music-programme",
+      "summary": "Primary programme root for instrumental mastery, music theory, sight reading, vocal coaching, and ensemble performance. (ACTIVE · ₦35,000)",
+      "keywords": "Music Programme STANDALONE_PROGRAMME Music Programme Music Programme Stage 1 Music Programme Specified on programme details Online / Hybrid Read standard musical notation and rhythmic patterns accurately Demonstrate proper posture, fingering, and tonal control Perform graded repertoire pieces with confidence",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-10-12T11:10:00.000Z"
+    },
+    {
+      "id": "prog:ofm5gZ6FJd2Sb1i1EEl6",
+      "kind": "programme",
+      "title": "MUSICAL ED",
+      "category": "Music Programme",
+      "url": "/programs/ofm5gZ6FJd2Sb1i1EEl6",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/ofm5gZ6FJd2Sb1i1EEl6",
+      "summary": "School Edition for instrumental mastery and voice co-ordination (ACTIVE · ₦50,000)",
+      "keywords": "MUSICAL ED STANDALONE_PROGRAMME Music Programme Music Programme Music Programme → MUSICAL ED Music Programme > MUSICAL ED Specified on programme details Online / Hybrid",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-11-09T06:54:02.238Z"
+    },
+    {
+      "id": "prog:root-technology-programme",
+      "kind": "programme",
+      "title": "Technology Programme",
+      "category": "Technology Programme",
+      "url": "/programs/technology-programme",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/technology-programme",
+      "summary": "Primary programme root for software engineering, web development, digital literacy, coding, and robotics pathways. (ACTIVE · ₦35,000)",
+      "keywords": "Technology Programme STANDALONE_PROGRAMME Technology Programme Technology Programme Stage 1 Technology Programme Specified on programme details Online / Hybrid Understand core software and hardware abstractions Develop structured problem-solving habits across programming tracks Build and present termly portfolio deliverables",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-10-15T09:30:00.000Z"
+    },
+    {
+      "id": "prog:vhkuLgtIWvclywsbHIQS",
+      "kind": "programme",
+      "title": "DIGITAL LITERACY (JUNIOR)",
+      "category": "Technology Programme",
+      "url": "/programs/vhkuLgtIWvclywsbHIQS",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/vhkuLgtIWvclywsbHIQS",
+      "summary": "Build strong confidence in computer skills and other related concepts (ACTIVE · ₦40,000)",
+      "keywords": "DIGITAL LITERACY (JUNIOR) STANDALONE_PROGRAMME Technology Programme Technology Programme Technology Programme → DIGITAL LITERACY (JUNIOR) Technology Programme > DIGITAL LITERACY (JUNIOR) Specified on programme details Online / Hybrid",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-11-09T06:53:06.131Z"
+    },
+    {
+      "id": "prog:fjDDhKLQp7OjD1RSUniX",
+      "kind": "programme",
+      "title": "Full-Stack Developer",
+      "category": "Technology Programme",
+      "url": "/programs/fjDDhKLQp7OjD1RSUniX",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/fjDDhKLQp7OjD1RSUniX",
+      "summary": "Produce developers capable of taking a product from idea to interface, database, backend, authentication, deployment and maintenance. (ACTIVE · ₦200,000)",
+      "keywords": "Full-Stack Developer LEARNING_TRACK_CONTAINER Technology Programme Technology Programme Technology Programme › Full-Stack Developer Technology Programme > Full-Stack Developer Specified on programme details Online",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-27T13:07:35.888Z"
+    },
+    {
+      "id": "prog:KezrFSk1n2zyPLv1dLtp",
+      "kind": "programme",
+      "title": "Junior Smart Techies",
+      "category": "Technology Programme",
+      "url": "/programs/KezrFSk1n2zyPLv1dLtp",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/KezrFSk1n2zyPLv1dLtp",
+      "summary": "From Digital Users → AI Creators → Vibe Coders → Digital Innovators (ACTIVE · ₦60,000)",
+      "keywords": "Junior Smart Techies STANDALONE_PROGRAMME Technology Programme Full-Stack Developer Technology Programme → Full-Stack Developer → Junior Smart Techies Technology Programme > Full-Stack Developer > Junior Smart Techies Specified on programme details Online / Hybrid",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-11-08T18:05:29.000Z"
+    },
+    {
+      "id": "prog:DxNIe9RfP0TGrxrt2A6t",
+      "kind": "programme",
+      "title": "Beginner Level Developers",
+      "category": "Technology Programme",
+      "url": "/programs/DxNIe9RfP0TGrxrt2A6t",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/DxNIe9RfP0TGrxrt2A6t",
+      "summary": "Move the learner from \"I can use a computer\" to \"I can create things with a computer.\" (ACTIVE · ₦50,000)",
+      "keywords": "Beginner Level Developers STANDALONE_PROGRAMME Technology Programme Junior Smart Techies Technology Programme › Full-Stack Developer › Junior Smart Techies › Beginner Le Technology Programme > Full-Stack Developer > Junior Smart Techies > Beginner Level Developers Specified on programme details Online",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-27T12:40:54.516Z"
+    },
+    {
+      "id": "prog:ifbUImgKAMiqPdP6d54r",
+      "kind": "programme",
+      "title": "Entry Level developer",
+      "category": "Technology Programme",
+      "url": "/programs/webappdev",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/webappdev",
+      "summary": "Build strong digital confidence before the learner enters serious programming (ACTIVE · ₦30,000)",
+      "keywords": "Entry Level developer STANDALONE_PROGRAMME Technology Programme Junior Smart Techies Technology Programme › Full-Stack Developer › Junior Smart Techies › Entry Level Technology Programme > Full-Stack Developer > Junior Smart Techies > Entry Level developer Specified on programme details Online",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-27T12:42:02.793Z"
+    },
+    {
+      "id": "prog:2mqwe13Ew1nBtkbzp0Mq",
+      "kind": "programme",
+      "title": "Pre-Developers — Early Stage",
+      "category": "Technology Programme",
+      "url": "/programs/2mqwe13Ew1nBtkbzp0Mq",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/2mqwe13Ew1nBtkbzp0Mq",
+      "summary": "Develop computational thinking and establish a serious programming foundation. (ACTIVE · ₦60,000)",
+      "keywords": "Pre-Developers — Early Stage STANDALONE_PROGRAMME Technology Programme Junior Smart Techies Technology Programme › Full-Stack Developer › Junior Smart Techies › Pre-Develop Technology Programme > Full-Stack Developer > Junior Smart Techies > Pre-Developers — Early Stage Specified on programme details Online",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-27T12:43:15.261Z"
+    },
+    {
+      "id": "prog:2bw3miiRxxXKYtULibnG",
+      "kind": "programme",
+      "title": "Pre-Developers — Late Stage",
+      "category": "Technology Programme",
+      "url": "/programs/2bw3miiRxxXKYtULibnG",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/2bw3miiRxxXKYtULibnG",
+      "summary": "Transition from guided programming exercises into genuine software-development thinking. (ACTIVE · ₦70,000)",
+      "keywords": "Pre-Developers — Late Stage STANDALONE_PROGRAMME Technology Programme Junior Smart Techies Technology Programme › Full-Stack Developer › Junior Smart Techies › Pre-Develop Technology Programme > Full-Stack Developer > Junior Smart Techies > Pre-Developers — Late Stage Specified on programme details Online",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-27T13:00:31.086Z"
+    },
+    {
+      "id": "prog:prog-mw93kg3b",
+      "kind": "programme",
+      "title": "Senior smart Techies",
+      "category": "Technology Programme",
+      "url": "/programs/senior-smart-techies",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/senior-smart-techies",
+      "summary": "Advanced web development skills emphasizing on Database and user interaction and Experience (ACTIVE · ₦70,000)",
+      "keywords": "Senior smart Techies LEARNING_TRACK_CONTAINER Technology Programme Full-Stack Developer Technology Programme → Full-Stack Developer → Senior smart Techies Technology Programme > Full-Stack Developer > Senior smart Techies Specified on programme details Online",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-11-09T10:09:49.585Z"
+    },
+    {
+      "id": "prog:wVrssUD3ZDGLMwCGblxJ",
+      "kind": "programme",
+      "title": "Developers — Early Stage",
+      "category": "Technology Programme",
+      "url": "/programs/wVrssUD3ZDGLMwCGblxJ",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/wVrssUD3ZDGLMwCGblxJ",
+      "summary": "Turn the learner into a capable developer who can independently build functional software (ACTIVE · ₦85,000)",
+      "keywords": "Developers — Early Stage STANDALONE_PROGRAMME Technology Programme Senior smart Techies Technology Programme › Full-Stack Developer › Senior smart Techies › Developers  Technology Programme > Full-Stack Developer > Senior smart Techies > Developers — Early Stage Specified on programme details Online",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-27T12:58:22.857Z"
+    },
+    {
+      "id": "prog:A3VYtle3s7CbOc0CgP7V",
+      "kind": "programme",
+      "title": "Developers — Late Stage / Advanced Developers",
+      "category": "Technology Programme",
+      "url": "/programs/A3VYtle3s7CbOc0CgP7V",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/A3VYtle3s7CbOc0CgP7V",
+      "summary": "Move from being able to build applications to understanding how larger, more structured applications are engineered. (ACTIVE · ₦100,000)",
+      "keywords": "Developers — Late Stage / Advanced Developers STANDALONE_PROGRAMME Technology Programme Senior smart Techies Technology Programme › Full-Stack Developer › Senior smart Techies › Developers  Technology Programme > Full-Stack Developer > Senior smart Techies > Developers — Late Stage / Advanced Developers Specified on programme details Online",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-27T13:02:37.869Z"
+    },
+    {
+      "id": "prog:ifv6oKQoKZXo9cLpVCOv",
+      "kind": "programme",
+      "title": "UI Developers - Early Stage",
+      "category": "Technology Programme",
+      "url": "/programs/ifv6oKQoKZXo9cLpVCOv",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/ifv6oKQoKZXo9cLpVCOv",
+      "summary": "The learner already encounters design throughout the earlier levels. This stage turns that exposure into formal UI/UX capability. (ACTIVE · ₦120,000)",
+      "keywords": "UI Developers - Early Stage STANDALONE_PROGRAMME Technology Programme Senior smart Techies Technology Programme › Full-Stack Developer › Senior smart Techies › UI Develope Technology Programme > Full-Stack Developer > Senior smart Techies > UI Developers - Early Stage Specified on programme details Online",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-27T13:03:38.108Z"
+    },
+    {
+      "id": "prog:LudbXbCqgqbjzGyygwIq",
+      "kind": "programme",
+      "title": "UI Developers - Late stage",
+      "category": "Technology Programme",
+      "url": "/programs/LudbXbCqgqbjzGyygwIq",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/LudbXbCqgqbjzGyygwIq",
+      "summary": "Design entire professional webpages and app screens from start to finish (ACTIVE · ₦120,000)",
+      "keywords": "UI Developers - Late stage STANDALONE_PROGRAMME Technology Programme Senior smart Techies Technology Programme › Full-Stack Developer › Senior smart Techies › UI Develope Technology Programme > Full-Stack Developer > Senior smart Techies > UI Developers - Late stage Specified on programme details Online",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-27T13:05:32.467Z"
+    },
+    {
+      "id": "prog:1OGCp1hdF40EuY8bP2mL",
+      "kind": "programme",
+      "title": "UI Developers - Middle Stage",
+      "category": "Technology Programme",
+      "url": "/programs/1OGCp1hdF40EuY8bP2mL",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/1OGCp1hdF40EuY8bP2mL",
+      "summary": "UI/UX capability progresses further. (ACTIVE · ₦120,000)",
+      "keywords": "UI Developers - Middle Stage STANDALONE_PROGRAMME Technology Programme Senior smart Techies Technology Programme › Full-Stack Developer › Senior smart Techies › UI Develope Technology Programme > Full-Stack Developer > Senior smart Techies > UI Developers - Middle Stage Specified on programme details Online",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-27T13:04:39.144Z"
+    },
+    {
+      "id": "prog:prog-mxkkspng",
+      "kind": "programme",
+      "title": "Holiday Lab Creators",
+      "category": "Technology Programme",
+      "url": "/programs/holiday-lab-creators",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/holiday-lab-creators",
+      "summary": "Full Vibe coding experience (ACTIVE · ₦10,000)",
+      "keywords": "Holiday Lab Creators STANDALONE_PROGRAMME Technology Programme Technology Programme Technology Programme › Holiday Lab Creators Technology Programme > Holiday Lab Creators Specified on programme details Online",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-18T11:28:00.719Z"
+    },
+    {
+      "id": "prog:P2pGcx4mpwFDSrTtjFEv",
+      "kind": "programme",
+      "title": "Python Programming",
+      "category": "Technology Programme",
+      "url": "/programs/P2pGcx4mpwFDSrTtjFEv",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/P2pGcx4mpwFDSrTtjFEv",
+      "summary": "Python Programming Fundamentals & Application Development (ACTIVE · ₦150,000)",
+      "keywords": "Python Programming STANDALONE_PROGRAMME Technology Programme Technology Programme Technology Programme → Python Programming Technology Programme > Python Programming Specified on programme details Online / Hybrid",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-11-09T06:54:44.841Z"
+    },
+    {
+      "id": "prog:kavj6NxFWiCmuDt7yp5d",
+      "kind": "programme",
+      "title": "Web Developer - Junior",
+      "category": "Technology Programme",
+      "url": "/programs/kavj6NxFWiCmuDt7yp5d",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/kavj6NxFWiCmuDt7yp5d",
+      "summary": "Convert the learner's programming and UI knowledge into professional web-development ability (ACTIVE · ₦120,000)",
+      "keywords": "Web Developer - Junior STANDALONE_PROGRAMME Technology Programme Technology Programme Technology Programme → Web Developer - Junior Technology Programme > Web Developer - Junior Specified on programme details Online / Hybrid",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-11-09T06:53:38.533Z"
+    },
+    {
+      "id": "prog:AWgYHVHNllkUXcx3AVEF",
+      "kind": "programme",
+      "title": "Web Developer - senior",
+      "category": "Technology Programme",
+      "url": "/programs/AWgYHVHNllkUXcx3AVEF",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/AWgYHVHNllkUXcx3AVEF",
+      "summary": "Develop advanced web engineers capable of planning, architecting, developing, testing and deploying complex web systems. (ACTIVE · ₦140,000)",
+      "keywords": "Web Developer - senior STANDALONE_PROGRAMME Technology Programme Technology Programme Technology Programme → Web Developer - senior Technology Programme > Web Developer - senior Specified on programme details Online / Hybrid",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-11-09T06:55:03.174Z"
+    },
+    {
+      "id": "prog:B6CxfDFywqQ3gICb7E5E",
+      "kind": "programme",
+      "title": "WEEKEND CODING SESSIONS",
+      "category": "Technology Programme",
+      "url": "/programs/B6CxfDFywqQ3gICb7E5E",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs/B6CxfDFywqQ3gICb7E5E",
+      "summary": "Saturday classes boost the learning faculty and makes the students make creative use of their time even on weelends! (ACTIVE · ₦15,000)",
+      "keywords": "WEEKEND CODING SESSIONS STANDALONE_PROGRAMME Technology Programme Technology Programme Technology Programme → WEEKEND CODING SESSIONS Technology Programme > WEEKEND CODING SESSIONS Specified on programme details Online / Hybrid",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-11-09T06:55:17.737Z"
+    },
+    {
+      "id": "prog:ecosystem-tech-programming-young-coders",
+      "kind": "programme",
+      "title": "School of Technology & Programming: Young Coders Pathway",
+      "category": "School of Technology & Programming",
+      "url": "/programs?school=technology-programming#school-hub",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=technology-programming#school-hub",
+      "summary": "Screen-smart playful introduction to algorithms, sequencing, and creative problem solving. (ACTIVE · See specific course page or request admissions quote)",
+      "keywords": "School of Technology & Programming: Young Coders Pathway CURRICULUM_PATHWAY School of Technology & Programming Young Coders Pathway Level 1 (Digital Play) -> Level 2 (Computational Thinking) -> Level 3 (ScratchJr Storytelling) -> Level 4 (Creative Coding) -> Level 5 (Young Creator) School of Technology & Programming > Young Coders Pathway Ages 4–7 Live Interactive Online & Physical Lagos / Partner School Options Mouse & keyboard orientation Basic computer interaction Digital safety Creative computer activities Pattern recognition Step-by-step sequences Directional logic Visual problem solving ",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:ecosystem-tech-programming-junior-programming",
+      "kind": "programme",
+      "title": "School of Technology & Programming: Junior Programming Pathway",
+      "category": "School of Technology & Programming",
+      "url": "/programs?school=technology-programming#school-hub",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=technology-programming#school-hub",
+      "summary": "Transition from visual block logic to real web code and Python fundamentals. (ACTIVE · See specific course page or request admissions quote)",
+      "keywords": "School of Technology & Programming: Junior Programming Pathway CURRICULUM_PATHWAY School of Technology & Programming Junior Programming Pathway Level 1 (Foundations & Scratch) -> Level 2 (Web Foundations) -> Level 3 (Creative JavaScript) -> Level 4 (Python Foundations) -> Level 5 (Junior Developer) School of Technology & Programming > Junior Programming Pathway Ages 7–11 Live Interactive Online & Physical Lagos / Partner School Options Computational algorithms Variables & operators Game mechanics & physics Score systems HTML5 page structure CSS3 styling & colors Responsive layouts Publishing w",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:ecosystem-tech-programming-professional-programming",
+      "kind": "programme",
+      "title": "School of Technology & Programming: Professional Programming Pathway",
+      "category": "School of Technology & Programming",
+      "url": "/programs?school=technology-programming#school-hub",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=technology-programming#school-hub",
+      "summary": "Career-ready full-stack software development, APIs, database engineering, and portfolio deployment. (ACTIVE · See specific course page or request admissions quote)",
+      "keywords": "School of Technology & Programming: Professional Programming Pathway CURRICULUM_PATHWAY School of Technology & Programming Professional Programming Pathway Level 1 (Web Development Foundations) -> Level 2 (JavaScript & TypeScript Mastery) -> Level 3 (Python & Backend Logic) -> Level 4 (Software Engineering & Cloud) -> Level 5 (Full-Stack Web Architecture) -> Level 6 (Portfolio, Freelancing & Career) School of Technology & Programming > Professional Programming Pathway Teens & Adults (12+) Live Interactive Online & Physical Lagos / Partner School Options Semantic HTML5 Modern Tailwind & CSS Fle",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:ecosystem-tech-programming-ai-emerging-tech",
+      "kind": "programme",
+      "title": "School of Technology & Programming: AI & Emerging Technology Pathway",
+      "category": "School of Technology & Programming",
+      "url": "/programs?school=technology-programming#school-hub",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=technology-programming#school-hub",
+      "summary": "Dedicated roadmap covering AI literacy, generative prompting, and custom AI agent development. (ACTIVE · See specific course page or request admissions quote)",
+      "keywords": "School of Technology & Programming: AI & Emerging Technology Pathway CURRICULUM_PATHWAY School of Technology & Programming AI & Emerging Technology Pathway Level 1 (AI Literacy) -> Level 2 (AI Creator) -> Level 3 (AI Developer) School of Technology & Programming > AI & Emerging Technology Pathway Ages 9 to Adults Live Interactive Online & Physical Lagos / Partner School Options What is Artificial Intelligence & ML? Generative AI & LLM basics Responsible & ethical AI use Effective prompting for research & schoolwork AI-assisted visual design & art AI-assisted code generation Content creation & ",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:ecosystem-digital-literacy-junior-digital-explorers",
+      "kind": "programme",
+      "title": "School of Digital Literacy: Junior Digital Explorers",
+      "category": "School of Digital Literacy",
+      "url": "/programs?school=digital-literacy#school-hub",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=digital-literacy#school-hub",
+      "summary": "Essential foundational computer literacy based on our flagship introductory package. (ACTIVE · See specific course page or request admissions quote)",
+      "keywords": "School of Digital Literacy: Junior Digital Explorers CURRICULUM_PATHWAY School of Digital Literacy Junior Digital Explorers Level 1 (Computer Explorer & Typing Made Fun) -> Level 2 (Digital Creator (Word & Paint)) -> Level 3 (Smart Search & PowerPoint Kids) -> Level 4 (AI Explorer & Playground) School of Digital Literacy > Junior Digital Explorers Ages 6–10 Live Interactive Online & Physical Lagos / Partner School Options Proper hand positioning & typing games Desktop navigation & folder filing Safe mouse control & shortcuts Digital wellness Creative digital drawing with Paint Writing stories ",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:ecosystem-digital-literacy-senior-digital-masters",
+      "kind": "programme",
+      "title": "School of Digital Literacy: Senior Digital Masters",
+      "category": "School of Digital Literacy",
+      "url": "/programs?school=digital-literacy#school-hub",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=digital-literacy#school-hub",
+      "summary": "High-productivity office suites, spreadsheet analytics, and AI-powered academic workflows. (ACTIVE · See specific course page or request admissions quote)",
+      "keywords": "School of Digital Literacy: Senior Digital Masters CURRICULUM_PATHWAY School of Digital Literacy Senior Digital Masters Level 1 (Computer Productivity & Tech Shortcuts) -> Level 2 (Word for Smart Work) -> Level 3 (PowerPoint Pro & Visual Presentations) -> Level 4 (Excel Essentials & Data Analytics) -> Level 5 (AI for School Projects & Research) -> Level 6 (Advanced Digital Mastery) School of Digital Literacy > Senior Digital Masters Ages 11–17 & Adults Live Interactive Online & Physical Lagos / Partner School Options System navigation & keyboard hacks Cloud backup & Google Drive management Dig",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:ecosystem-creative-design-graphic-design",
+      "kind": "programme",
+      "title": "School of Creative Design: Graphic Design & Branding Pathway",
+      "category": "School of Creative Design",
+      "url": "/programs?school=creative-design#school-hub",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=creative-design#school-hub",
+      "summary": "Comprehensive pathway from visual design basics to professional branding identities. (ACTIVE · See specific course page or request admissions quote)",
+      "keywords": "School of Creative Design: Graphic Design & Branding Pathway CURRICULUM_PATHWAY School of Creative Design Graphic Design & Branding Pathway Beginner (Design Foundations & Canva) -> Intermediate (Branding, Posters & Social Media) -> Advanced (Brand Identity & UI Design) -> Professional (Client Projects & Portfolio) School of Creative Design > Graphic Design & Branding Pathway Ages 8 to Adults Live Interactive Online & Physical Lagos / Partner School Options Visual hierarchy & whitespace Color palettes & contrast Font selection & typographic scale Canva design workflows Flyers & promotional post",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:ecosystem-creative-design-digital-art",
+      "kind": "programme",
+      "title": "School of Creative Design: Digital Art & Illustration Pathway",
+      "category": "School of Creative Design",
+      "url": "/programs?school=creative-design#school-hub",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=creative-design#school-hub",
+      "summary": "Drawing fundamentals, digital tablets, character concepts, and visual storytelling. (ACTIVE · See specific course page or request admissions quote)",
+      "keywords": "School of Creative Design: Digital Art & Illustration Pathway CURRICULUM_PATHWAY School of Creative Design Digital Art & Illustration Pathway Foundation (Drawing & Anatomy Fundamentals) -> Digital Creation (Digital Illustration & Characters) -> Advanced (Concept Art & Visual Portfolios) School of Creative Design > Digital Art & Illustration Pathway Ages 7 to Adults Live Interactive Online & Physical Lagos / Partner School Options Basic geometric shapes & forms Light, shadows & shading Perspective drawing Digital stylus & layer basics Character creation & emotive poses Digital inking & color re",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:ecosystem-music-performing-arts-keyboard-piano",
+      "kind": "programme",
+      "title": "School of Music & Performing Arts: Keyboard & Piano Pathway",
+      "category": "School of Music & Performing Arts",
+      "url": "/programs?school=music-performing-arts#school-hub",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=music-performing-arts#school-hub",
+      "summary": "From first single-note melodies to two-handed accompaniment, classical sonatinas, and contemporary chords. (ACTIVE · See specific course page or request admissions quote)",
+      "keywords": "School of Music & Performing Arts: Keyboard & Piano Pathway CURRICULUM_PATHWAY School of Music & Performing Arts Keyboard & Piano Pathway Level 1 (Keyboard Explorer) -> Level 2 (Junior Keyboardist) -> Level 3 (Intermediate Keyboard) -> Level 4 (Advanced Keyboard & Harmony) -> Level 5 (Solo Performer & Accompanist) School of Music & Performing Arts > Keyboard & Piano Pathway Ages 5 to Adults Live Interactive Online & Physical Lagos / Partner School Options Keyboard geography & black/white keys Finger numbering (1 to 5) Treble & Bass clef orientation Simple 5-finger tunes Two-handed coordination",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:ecosystem-music-performing-arts-recorder",
+      "kind": "programme",
+      "title": "School of Music & Performing Arts: Recorder Pathway",
+      "category": "School of Music & Performing Arts",
+      "url": "/programs?school=music-performing-arts#school-hub",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=music-performing-arts#school-hub",
+      "summary": "Ideal foundational wind instrument for breath control, pitch precision, and school musical bands. (ACTIVE · See specific course page or request admissions quote)",
+      "keywords": "School of Music & Performing Arts: Recorder Pathway CURRICULUM_PATHWAY School of Music & Performing Arts Recorder Pathway Beginner (Recorder Basics) -> Intermediate (Scales & Ensemble) -> Advanced (Performance Repertoire) School of Music & Performing Arts > Recorder Pathway Ages 6 to 14 Live Interactive Online & Physical Lagos / Partner School Options Instrument holding & embouchure Tonguing & breath control Notes B, A, G, E, D Simple folk melodies High notes & chromatic fingerings Duet & trio playing Rhythmic syncopation Sight-reading grade 1-2 pieces Baroque sonatas & classical pieces Expres",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:ecosystem-music-performing-arts-violin",
+      "kind": "programme",
+      "title": "School of Music & Performing Arts: Violin Pathway",
+      "category": "School of Music & Performing Arts",
+      "url": "/programs?school=music-performing-arts#school-hub",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=music-performing-arts#school-hub",
+      "summary": "Structured strings curriculum focusing on bow hold, intonation, fingerboard mastery, and expressive tone. (ACTIVE · See specific course page or request admissions quote)",
+      "keywords": "School of Music & Performing Arts: Violin Pathway CURRICULUM_PATHWAY School of Music & Performing Arts Violin Pathway Foundation (Violin Posture & Open Strings) -> Beginner (First Position & Finger Tapes) -> Intermediate (Intonation, Slurs & Dynamics) -> Advanced (Shifting, Vibrato & Expression) -> Performance (Master Performer) School of Music & Performing Arts > Violin Pathway Ages 6 to Adults Live Interactive Online & Physical Lagos / Partner School Options Violin hold & shoulder rest setup Bow grip mechanics & bowing straight Open string rhythm exercises Tuning basics 1st position finger p",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:ecosystem-music-performing-arts-music-theory",
+      "kind": "programme",
+      "title": "School of Music & Performing Arts: Comprehensive Music Theory",
+      "category": "School of Music & Performing Arts",
+      "url": "/programs?school=music-performing-arts#school-hub",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=music-performing-arts#school-hub",
+      "summary": "The universal language of music, empowering musicians to read, compose, and analyze any piece. (ACTIVE · See specific course page or request admissions quote)",
+      "keywords": "School of Music & Performing Arts: Comprehensive Music Theory CURRICULUM_PATHWAY School of Music & Performing Arts Comprehensive Music Theory Foundation (Notes, Time & Staff) -> Intermediate (Keys, Intervals & Chords) -> Advanced (Harmony & Composition) School of Music & Performing Arts > Comprehensive Music Theory All Ages & Instrumentalists Live Interactive Online & Physical Lagos / Partner School Options Pitches on treble & bass clefs Time signatures & bar lines Rest values & rhythm math Accidentals (sharps, flats, naturals) Circle of fifths & key signatures Interval measurement (Major/Mino",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:ecosystem-academic-excellence-mathematics",
+      "kind": "programme",
+      "title": "School of Academic Excellence: Mathematics Pathway",
+      "category": "School of Academic Excellence",
+      "url": "/programs?school=academic-excellence#school-hub",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=academic-excellence#school-hub",
+      "summary": "From number sense and fractions to algebra, trigonometry, geometry, and calculus. (ACTIVE · See specific course page or request admissions quote)",
+      "keywords": "School of Academic Excellence: Mathematics Pathway CURRICULUM_PATHWAY School of Academic Excellence Mathematics Pathway Primary (Foundation & Number Sense) -> Junior Secondary (Pre-Algebra & Geometry) -> Senior Secondary (Advanced Algebra & Trigonometry) -> Mastery (Exam Excellence & Further Maths) School of Academic Excellence > Mathematics Pathway Primary, Junior & Senior Secondary Live Interactive Online & Physical Lagos / Partner School Options Operations & place value Fractions, decimals & percentages Shapes, perimeter & area Real-world math puzzles Linear equations & algebraic expression",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:ecosystem-academic-excellence-english-language",
+      "kind": "programme",
+      "title": "School of Academic Excellence: English Language & Literacy Pathway",
+      "category": "School of Academic Excellence",
+      "url": "/programs?school=academic-excellence#school-hub",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=academic-excellence#school-hub",
+      "summary": "Phonics, reading fluency, grammar mechanics, comprehension strategies, and articulate creative writing. (ACTIVE · See specific course page or request admissions quote)",
+      "keywords": "School of Academic Excellence: English Language & Literacy Pathway CURRICULUM_PATHWAY School of Academic Excellence English Language & Literacy Pathway Foundation (Reading Fluency & Phonics) -> Intermediate (Grammar Mechanics & Essay Writing) -> Advanced (Critical Reading & Persuasive Writing) School of Academic Excellence > English Language & Literacy Pathway Primary, Junior & Senior Live Interactive Online & Physical Lagos / Partner School Options Phonemic awareness & vocabulary Sentence formation & capitalization Story retelling & comprehension Spelling & punctuation Parts of speech & activ",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:ecosystem-academic-excellence-sciences",
+      "kind": "programme",
+      "title": "School of Academic Excellence: Sciences Pathway (Physics, Chem, Bio)",
+      "category": "School of Academic Excellence",
+      "url": "/programs?school=academic-excellence#school-hub",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=academic-excellence#school-hub",
+      "summary": "Practical, conceptual science education linking theoretical principles to observable real-world phenomena. (ACTIVE · See specific course page or request admissions quote)",
+      "keywords": "School of Academic Excellence: Sciences Pathway (Physics, Chem, Bio) CURRICULUM_PATHWAY School of Academic Excellence Sciences Pathway (Physics, Chem, Bio) General Science (Basic Science & Technology) -> Senior Biology (Cell Biology, Genetics & Physiology) -> Senior Chemistry (Atomic Theory & Reactions) -> Senior Physics (Mechanics, Waves & Electricity) School of Academic Excellence > Sciences Pathway (Physics, Chem, Bio) Junior Secondary & Senior Secondary Live Interactive Online & Physical Lagos / Partner School Options Living things & ecosystems Matter, energy & forces Earth & space concept",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:ecosystem-academic-excellence-exam-prep",
+      "kind": "programme",
+      "title": "School of Academic Excellence: High-Yield Examination Preparation",
+      "category": "School of Academic Excellence",
+      "url": "/programs?school=academic-excellence#school-hub",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=academic-excellence#school-hub",
+      "summary": "Targeted past-paper bootcamps, timed mock exams, and marking guide strategies. (ACTIVE · See specific course page or request admissions quote)",
+      "keywords": "School of Academic Excellence: High-Yield Examination Preparation CURRICULUM_PATHWAY School of Academic Excellence High-Yield Examination Preparation Primary 6 (National Common Entrance & State Exams) -> JSS 3 (BECE & Junior Checkpoint) -> SSS 3 (WAEC, NECO & JAMB / UTME) -> International (Cambridge Checkpoint, IGCSE & SAT) School of Academic Excellence > High-Yield Examination Preparation Primary 6, JSS3, SSS3 & Private Candidates Live Interactive Online & Physical Lagos / Partner School Options Quantitative & Verbal reasoning Maths & English mock drills Interview coaching & school entrance p",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:ecosystem-strategy-games-chess-pathway",
+      "kind": "programme",
+      "title": "School of Strategy & Games: Chess Mastery Pathway",
+      "category": "School of Strategy & Games",
+      "url": "/programs?school=strategy-games#school-hub",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=strategy-games#school-hub",
+      "summary": "From first checkmate to rated tournament competitors. (ACTIVE · See specific course page or request admissions quote)",
+      "keywords": "School of Strategy & Games: Chess Mastery Pathway CURRICULUM_PATHWAY School of Strategy & Games Chess Mastery Pathway Beginner (Chess Explorer) -> Intermediate (Tactical Thinker) -> Advanced (Strategic Player) -> Competitive (Tournament Competitor) School of Strategy & Games > Chess Mastery Pathway Ages 5 to Adults Live Interactive Online & Physical Lagos / Partner School Options Board geometry & piece movements Check, checkmate & stalemate Value of pieces & basic captures The scholar’s mate & defense Forks, pins, skewers & double attacks Removing the defender & deflection Fundamental checkmat",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:ecosystem-strategy-games-scrabble-pathway",
+      "kind": "programme",
+      "title": "School of Strategy & Games: Scrabble & Word Strategy Pathway",
+      "category": "School of Strategy & Games",
+      "url": "/programs?school=strategy-games#school-hub",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=strategy-games#school-hub",
+      "summary": "Vocabulary expansion, board geometry strategy, probability, and tournament rack balance. (ACTIVE · See specific course page or request admissions quote)",
+      "keywords": "School of Strategy & Games: Scrabble & Word Strategy Pathway CURRICULUM_PATHWAY School of Strategy & Games Scrabble & Word Strategy Pathway Level 1 (Word Explorer) -> Level 2 (Board Strategist) -> Level 3 (Competitive Scrabble Player) School of Strategy & Games > Scrabble & Word Strategy Pathway Ages 7 to Adults Live Interactive Online & Physical Lagos / Partner School Options Rules of Scrabble & tile values Prefixes, suffixes & word stems High-frequency 2-letter & 3-letter word lists Board bonus navigation Parallel word plays & hooks Triple word score defense Rack balancing (Vowels vs. Conson",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:ecosystem-young-creators-young-creator-rotation",
+      "kind": "programme",
+      "title": "School of Young Creators: Young Creator Multi-Track Experience",
+      "category": "School of Young Creators",
+      "url": "/programs?school=young-creators#school-hub",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=young-creators#school-hub",
+      "summary": "A 4-part rotating discovery journey designed to nurture curiosity and identify natural strengths. (ACTIVE · See specific course page or request admissions quote)",
+      "keywords": "School of Young Creators: Young Creator Multi-Track Experience CURRICULUM_PATHWAY School of Young Creators Young Creator Multi-Track Experience Term 1 (Logic, Coding & Play) -> Term 2 (Music & Sound Adventures) -> Term 3 (Digital Art & Creativity) -> Term 4 (Strategy & Mini Tech Showcase) School of Young Creators > Young Creator Multi-Track Experience Ages 4–8 Live Interactive Online & Physical Lagos / Partner School Options Mouse/Touch dexterity Sequencing & ScratchJr animations Directional mazes & logic puzzles Digital storytelling Keyboard geography & high/low pitches Rhythm clapping & perc",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:ecosystem-private-tutoring-bespoke-plan",
+      "kind": "programme",
+      "title": "Private Learning & Tutoring Ecosystem: Bespoke Multi-Subject Learning Plan",
+      "category": "Private Learning & Tutoring Ecosystem",
+      "url": "/programs?school=private-tutoring#school-hub",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=private-tutoring#school-hub",
+      "summary": "Combine any subjects across our 8 academies with custom schedules and tutor matching. (ACTIVE · See specific course page or request admissions quote)",
+      "keywords": "Private Learning & Tutoring Ecosystem: Bespoke Multi-Subject Learning Plan CURRICULUM_PATHWAY Private Learning & Tutoring Ecosystem Bespoke Multi-Subject Learning Plan Model A (Academic + Tech Blend) -> Model B (Creative + Musical Blend) -> Model C (Exam Focus + Digital Literacy) Private Learning & Tutoring Ecosystem > Bespoke Multi-Subject Learning Plan All Ages (4 to Adult) Live Interactive Online & Physical Lagos / Partner School Options Example: 2x/wk Mathematics + 1x/wk Coding & Scratch Balanced academic support with 21st-century digital skills Example: 1x/wk Piano Keyboard + 1x/wk Graphi",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:school-tier-foundation",
+      "kind": "programme",
+      "title": "Partner School Delivery — Foundation Tier (1 Day / Week)",
+      "category": "School Partnerships",
+      "url": "/school-partnership",
+      "canonicalUrl": "https://jaystarblissstudios.com/school-partnership",
+      "summary": "The ideal entry point for schools looking to establish high-impact weekly clubs in Coding, Music, Chess, Creative Arts, or Computer Literacy without disrupting regular timetables. (ACTIVE · Custom Institutional Partnership Proposal)",
+      "keywords": "Partner School Delivery — Foundation Tier (1 Day / Week) SCHOOL_DELIVERY_TIER School Partnerships Institutional School Coding & Tech Integration Tier 1 School Partnerships > Foundation Tier Primary & Secondary Grades 1–12 On-Site Certified Instructor Deployment or Live Interactive School Lab After-school coding & robotics clubs Weekly music & keyboard classes Chess & strategic games clubs Introductory computer literacy Certified Jaystarbliss instructor deployed on-site or live interactive online Curriculum tailored to school grade levels (Grades 1–12) Termly student project presentations Certi",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:school-tier-development",
+      "kind": "programme",
+      "title": "Partner School Delivery — Development Tier (2 Days / Week)",
+      "category": "School Partnerships",
+      "url": "/school-partnership",
+      "canonicalUrl": "https://jaystarblissstudios.com/school-partnership",
+      "summary": "Designed for institutions wanting solid continuity and repetition. Allows schools to pair complementary disciplines (e.g. Coding on Monday + Digital Literacy on Wednesday, or Keyboard on Tuesday + Recorder on Thursday). (ACTIVE · Custom Institutional Partnership Proposal)",
+      "keywords": "Partner School Delivery — Development Tier (2 Days / Week) SCHOOL_DELIVERY_TIER School Partnerships Institutional School Coding & Tech Integration Tier 2 School Partnerships > Development Tier Primary & Secondary Grades 1–12 On-Site Certified Instructor Deployment or Live Interactive School Lab Dual-track Coding & Digital Literacy curriculum Instrumental music ensembles (Keyboard + Violin/Recorder) Creative design & web development tracks Accelerated academic support clinics Dedicated lead instructor and teaching assistant (based on cohort size) Dual-discipline curriculum integration (e.g. Cod",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "prog:school-tier-intensive",
+      "kind": "programme",
+      "title": "Partner School Delivery — Intensive Tier (3 Days / Week)",
+      "category": "School Partnerships",
+      "url": "/school-partnership",
+      "canonicalUrl": "https://jaystarblissstudios.com/school-partnership",
+      "summary": "Our most comprehensive institutional delivery model. Transforms your school into a hub for digital literacy, creative arts, and academic excellence with deep instructional immersion. (ACTIVE · Custom Institutional Partnership Proposal)",
+      "keywords": "Partner School Delivery — Intensive Tier (3 Days / Week) SCHOOL_DELIVERY_TIER School Partnerships Institutional School Coding & Tech Integration Tier 3 School Partnerships > Intensive Tier Primary & Secondary Grades 1–12 On-Site Certified Instructor Deployment or Live Interactive School Lab Full school Computer & ICT curriculum handover Dedicated multi-school competitive coding & chess teams Music academy integration with orchestra & choir leadership Comprehensive exam preparation clinics Full Jaystarbliss instructional team on-site with backup instructors Turnkey computer laboratory setup gui",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School"
+      ],
+      "availabilityStatus": "ACTIVE",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "svc:FpOx2UjsNDY4JRfAtKBc",
+      "kind": "service",
+      "title": "AI & Digital Solutions",
+      "category": "Digital Services",
+      "url": "/services/ai-digital-solutions",
+      "canonicalUrl": "https://jaystarblissstudios.com/services/ai-digital-solutions",
+      "summary": "Practical ways to use AI and digital tools to improve learning, productivity and business workflows.",
+      "keywords": "AI & Digital Solutions Practical ways to use AI and digital tools to improve learning, productivity and business workflows. Schools, startups, and growing organisations",
+      "roles": [
+        "Visitor",
+        "Business",
+        "School"
+      ],
+      "updatedAt": "2026-08-14T05:28:06.762Z"
+    },
+    {
+      "id": "svc:8fgQ2q9lozP8Pk7C4C1N",
+      "kind": "service",
+      "title": "Branding",
+      "category": "Digital Services",
+      "url": "/services/branding",
+      "canonicalUrl": "https://jaystarblissstudios.com/services/branding",
+      "summary": "Visual identities that help people recognize your business and understand what you stand for.",
+      "keywords": "Branding Visual identities that help people recognize your business and understand what you stand for. Schools, startups, and growing organisations",
+      "roles": [
+        "Visitor",
+        "Business",
+        "School"
+      ],
+      "updatedAt": "2026-08-14T05:28:06.762Z"
+    },
+    {
+      "id": "svc:lJmJcT2lt2OZBd5lrAWG",
+      "kind": "service",
+      "title": "Digital Infrastructure",
+      "category": "Digital Services",
+      "url": "/services/digital-infrastructure",
+      "canonicalUrl": "https://jaystarblissstudios.com/services/digital-infrastructure",
+      "summary": "Help with domains, DNS, hosting, deployment, SSL, and the technical details that keep a website online.",
+      "keywords": "Digital Infrastructure Help with domains, DNS, hosting, deployment, SSL, and the technical details that keep a website online. Schools, startups, and growing organisations",
+      "roles": [
+        "Visitor",
+        "Business",
+        "School"
+      ],
+      "updatedAt": "2026-08-14T05:28:06.762Z"
+    },
+    {
+      "id": "svc:gWgTG4MiGZFeJ6FgUFFn",
+      "kind": "service",
+      "title": "Graphic Design",
+      "category": "Digital Services",
+      "url": "/services/graphic-design",
+      "canonicalUrl": "https://jaystarblissstudios.com/services/graphic-design",
+      "summary": "Professional graphics for businesses, schools, events, campaigns and digital platforms.",
+      "keywords": "Graphic Design Professional graphics for businesses, schools, events, campaigns and digital platforms. Schools, startups, and growing organisations",
+      "roles": [
+        "Visitor",
+        "Business",
+        "School"
+      ],
+      "updatedAt": "2026-08-14T05:28:06.762Z"
+    },
+    {
+      "id": "svc:9N23FyPHeDHAPGuTZhL9",
+      "kind": "service",
+      "title": "Web Development",
+      "category": "Digital Services",
+      "url": "/services/web-development",
+      "canonicalUrl": "https://jaystarblissstudios.com/services/web-development",
+      "summary": "Professional websites and web experiences designed around your actual goals — not just another template.",
+      "keywords": "Web Development Professional websites and web experiences designed around your actual goals — not just another template. Schools, startups, and growing organisations",
+      "roles": [
+        "Visitor",
+        "Business",
+        "School"
+      ],
+      "updatedAt": "2026-08-14T05:28:06.762Z"
+    },
+    {
+      "id": "faq:faq-prior-experience",
+      "kind": "faq",
+      "title": "Do I need prior experience to join a programme?",
+      "category": "Admissions & Eligibility",
+      "url": "/help/faq-prior-experience",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-prior-experience",
+      "summary": "For most beginner programmes, no prior experience is required. Learners start from foundations and progress step by step. Advanced levels or sequential series state prerequisites directly on their programme details page.",
+      "keywords": "Do I need prior experience to join a programme? Admissions & Eligibility For most beginner programmes, no prior experience is required. Learners start from foundations and progress step by step. Advanced levels or sequential series state prerequisites directly on their programme details page.",
+      "roles": [
+        "All"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq:faq-online-or-physical",
+      "kind": "faq",
+      "title": "Are Jaystarbliss Studios programmes delivered online or physically?",
+      "category": "Delivery & Scheduling",
+      "url": "/help/faq-online-or-physical",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-online-or-physical",
+      "summary": "Jaystarbliss Studios delivers live interactive online cohorts worldwide, in-person physical sessions where scheduled (such as Lagos hubs and partner schools), and hybrid options depending on the programme and chosen delivery mode (Public Group, 1-on-1 Private Mentorship, or Partner School Cohort).",
+      "keywords": "Are Jaystarbliss Studios programmes delivered online or physically? Delivery & Scheduling Jaystarbliss Studios delivers live interactive online cohorts worldwide, in-person physical sessions where scheduled (such as Lagos hubs and partner schools), and hybrid options depending on the programme and chosen delivery mode (Public Group, 1-on-1 Private Mentorship, or Partner School Cohort).",
+      "roles": [
+        "All"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq:faq-learning-tracks",
+      "kind": "faq",
+      "title": "What learning tracks and academies are offered?",
+      "category": "Programmes & Tracks",
+      "url": "/help/faq-learning-tracks",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-learning-tracks",
+      "summary": "Programmes span four primary curriculum pillars—Technology Programme, Design & Graphics Programme, Music Programme, and Academics Programme—plus specialised pathways including Coding & Robotics, Digital Literacy, Visual Design, Instrumental Music & Theory, WAEC/JAMB/IGCSE Exam Prep, Chess & Scrabble Strategy, and Young Creators (ages 4–8).",
+      "keywords": "What learning tracks and academies are offered? Programmes & Tracks Programmes span four primary curriculum pillars—Technology Programme, Design & Graphics Programme, Music Programme, and Academics Programme—plus specialised pathways including Coding & Robotics, Digital Literacy, Visual Design, Instrumental Music & Theory, WAEC/JAMB/IGCSE Exam Prep, Chess & Scrabble Strategy, and Young Creators (ages 4–8).",
+      "roles": [
+        "All"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq:faq-certificates",
+      "kind": "faq",
+      "title": "Do students receive certificates after completing a programme?",
+      "category": "Outcomes & Recognition",
+      "url": "/help/faq-certificates",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-certificates",
+      "summary": "Yes. Upon meeting course requirements and completing the required projects or assessments, students receive a verifiable certificate or milestone completion record from Jaystarbliss Studios.",
+      "keywords": "Do students receive certificates after completing a programme? Outcomes & Recognition Yes. Upon meeting course requirements and completing the required projects or assessments, students receive a verifiable certificate or milestone completion record from Jaystarbliss Studios.",
+      "roles": [
+        "All"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq:faq-digital-services",
+      "kind": "faq",
+      "title": "Does Jaystarbliss Studios build websites and software for businesses or schools?",
+      "category": "Digital Services",
+      "url": "/help/faq-digital-services",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-digital-services",
+      "summary": "Yes. Beyond academies, Jaystarbliss Studios builds custom websites, web applications, school management portals, and branding systems for businesses and educational institutions. A standard business website typically launches in 2–4 weeks, while custom web systems range from 2–3 months depending on scope.",
+      "keywords": "Does Jaystarbliss Studios build websites and software for businesses or schools? Digital Services Yes. Beyond academies, Jaystarbliss Studios builds custom websites, web applications, school management portals, and branding systems for businesses and educational institutions. A standard business website typically launches in 2–4 weeks, while custom web systems range from 2–3 months depending on scope.",
+      "roles": [
+        "All"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq:faq-account-roles",
+      "kind": "faq",
+      "title": "What portal account roles exist and where do users sign in?",
+      "category": "Portal & Accounts",
+      "url": "/help/faq-account-roles",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-account-roles",
+      "summary": "All authenticated users sign in through a single portal page (/portal) using email, username, or student access code (or Google Sign-In where linked). Supported roles are Parent (/portal/parent), Student & Individual Student (/portal/student), Tutor/Staff (/portal/staff), Partner School Administrator (/portal/school), and Studio Admin (/admin).",
+      "keywords": "What portal account roles exist and where do users sign in? Portal & Accounts All authenticated users sign in through a single portal page (/portal) using email, username, or student access code (or Google Sign-In where linked). Supported roles are Parent (/portal/parent), Student & Individual Student (/portal/student), Tutor/Staff (/portal/staff), Partner School Administrator (/portal/school), and Studio Admin (/admin).",
+      "roles": [
+        "All"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq:faq-individual-vs-parent",
+      "kind": "faq",
+      "title": "What is the difference between a Parent-managed Student and an Individual Student?",
+      "category": "Registration & Enrolment",
+      "url": "/help/faq-individual-vs-parent",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-individual-vs-parent",
+      "summary": "A Parent registers at /register (Parent mode), manages billing and agreements from /portal/parent, and links or creates child accounts. An Individual Student registers directly (or applies to a programme), goes through an onboarding review stage with restricted access while awaiting approval/agreement/tuition confirmation, and manages their own billing tab once eligible.",
+      "keywords": "What is the difference between a Parent-managed Student and an Individual Student? Registration & Enrolment A Parent registers at /register (Parent mode), manages billing and agreements from /portal/parent, and links or creates child accounts. An Individual Student registers directly (or applies to a programme), goes through an onboarding review stage with restricted access while awaiting approval/agreement/tuition confirmation, and manages their own billing tab once eligible.",
+      "roles": [
+        "All"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq:faq-school-partnerships",
+      "kind": "faq",
+      "title": "How can a school partner with Jaystarbliss Studios?",
+      "category": "School Partnerships",
+      "url": "/help/faq-school-partnerships",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-school-partnerships",
+      "summary": "Schools can apply at /school-partnership and choose from three delivery tiers: Foundation (1 day/week), Development (2 days/week), or Intensive (3 days/week) across Technology, Digital Literacy, Creative Design, and Music. Approved partner schools receive an Administrator Portal at /portal/school to manage student rosters, credentials, schedules, and analytics.",
+      "keywords": "How can a school partner with Jaystarbliss Studios? School Partnerships Schools can apply at /school-partnership and choose from three delivery tiers: Foundation (1 day/week), Development (2 days/week), or Intensive (3 days/week) across Technology, Digital Literacy, Creative Design, and Music. Approved partner schools receive an Administrator Portal at /portal/school to manage student rosters, credentials, schedules, and analytics.",
+      "roles": [
+        "All"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq:faq-hire-students",
+      "kind": "faq",
+      "title": "Can organisations hire graduates or collaborate with student talent?",
+      "category": "Community & Careers",
+      "url": "/help/faq-hire-students",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-hire-students",
+      "summary": "Yes. Organisations interested in hiring trained junior developers, designers, or digital specialists can reach out through the official contact page.",
+      "keywords": "Can organisations hire graduates or collaborate with student talent? Community & Careers Yes. Organisations interested in hiring trained junior developers, designers, or digital specialists can reach out through the official contact page.",
+      "roles": [
+        "All"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq:faq-coding-lab-free",
+      "kind": "faq",
+      "title": "Is the Jaystarbliss Coding Lab accessible without paying first?",
+      "category": "Website Features",
+      "url": "/help/faq-coding-lab-free",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-coding-lab-free",
+      "summary": "The public Coding Game / Playground (/coding-game) allows visitors to explore block coding, while enrolled students access assigned challenges, Coding Lab Studio projects, and timed Coding Lab Assessments inside /coding-lab when permitted by their active programme entitlement or tutor/admin grant.",
+      "keywords": "Is the Jaystarbliss Coding Lab accessible without paying first? Website Features The public Coding Game / Playground (/coding-game) allows visitors to explore block coding, while enrolled students access assigned challenges, Coding Lab Studio projects, and timed Coding Lab Assessments inside /coding-lab when permitted by their active programme entitlement or tutor/admin grant.",
+      "roles": [
+        "All"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq:faq-payments-privacy",
+      "kind": "faq",
+      "title": "Can AI assistants check my payment receipt, grades, or account status?",
+      "category": "Security & Privacy",
+      "url": "/help/faq-payments-privacy",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-payments-privacy",
+      "summary": "No. All personal student, parent, school, examination, and billing ledger data is private and accessible only inside your authenticated portal session or through official support channels.",
+      "keywords": "Can AI assistants check my payment receipt, grades, or account status? Security & Privacy No. All personal student, parent, school, examination, and billing ledger data is private and accessible only inside your authenticated portal session or through official support channels.",
+      "roles": [
+        "All"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq:faq-privacy-rights",
+      "kind": "faq",
+      "title": "How do I submit a privacy, data correction, or deletion request?",
+      "category": "Policies & Legal",
+      "url": "/help/faq-privacy-rights",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-privacy-rights",
+      "summary": "Submit formal requests on /privacy-request or email privacy@jaystarblissstudios.com directly.",
+      "keywords": "How do I submit a privacy, data correction, or deletion request? Policies & Legal Submit formal requests on /privacy-request or email privacy@jaystarblissstudios.com directly.",
+      "roles": [
+        "All"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:website-navigation",
+      "kind": "help",
+      "title": "Navigating the Jaystarbliss Studios Website",
+      "category": "Website Navigation",
+      "url": "/help/website-navigation",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/website-navigation",
+      "summary": "Overview of all public routes, programme catalogue views, service pages, registration paths, and member portals.",
+      "keywords": "Navigating the Jaystarbliss Studios Website Website Navigation Overview of all public routes, programme catalogue views, service pages, registration paths, and member portals. Visitor Parent Student School Business Client Use the top navigation bar or footer to visit Home (/), About (/about), Programs (/programs), Services (/services), Portfolio (/portfolio), Resources (/resources), Blog (/blog), FAQ (/faq), and Contact (/contact). On /programs, switch between Ecosystem Overview, Interactive Visual Roadmap (?tab=roadmap), Path Finder (?tab=pathfinder), and Full Catalogue (?tab=catalog#catalog-section). Filter the catalogue by Technology, Musi",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student",
+        "School",
+        "Business Client"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:how-to-register",
+      "kind": "help",
+      "title": "How to Register & Create an Account",
+      "category": "Registration & Accounts",
+      "url": "/help/how-to-register",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/how-to-register",
+      "summary": "Step-by-step account creation for Parents (/register?mode=parent), Individual Students (/register?mode=student), Tutors (/register?mode=tutor), and Schools (/school-partnership).",
+      "keywords": "How to Register & Create an Account Registration & Accounts Step-by-step account creation for Parents (/register?mode=parent), Individual Students (/register?mode=student), Tutors (/register?mode=tutor), and Schools (/school-partnership). Parent Individual Student Tutor Partner School Go to https://jaystarblissstudios.com/register (or click Enrol on a programme page to carry your chosen programme into registration). Select your registration role: Parent / Guardian (manages one or more children), Student (individual learner applying directly), or Tutor / Instructor (teaching application). Schools apply separately at /school-partnership. Comple",
+      "roles": [
+        "Parent",
+        "Individual Student",
+        "Tutor",
+        "Partner School"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:login-and-account-recovery",
+      "kind": "help",
+      "title": "Sign-In, Email Verification & Password Reset Guide",
+      "category": "Registration & Accounts",
+      "url": "/help/login-and-account-recovery",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/login-and-account-recovery",
+      "summary": "How unified portal login (/portal) resolves email, username, student access codes, Google sign-in, workspace switching, and password resets.",
+      "keywords": "Sign-In, Email Verification & Password Reset Guide Registration & Accounts How unified portal login (/portal) resolves email, username, student access codes, Google sign-in, workspace switching, and password resets. Student Parent Tutor School Admin Admin Visit https://jaystarblissstudios.com/portal (legacy URLs like /login, /student/login, /parent/login, /tutor/login, and /school/login redirect here automatically). Enter your Email Address, Username, or Student Access Code plus your password/PIN, or choose Continue with Google if your account is linked to Google. If your email owns multiple workspaces (for example Parent and Tutor), select y",
+      "roles": [
+        "Student",
+        "Parent",
+        "Tutor",
+        "School Admin",
+        "Admin"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:dashboard-guides",
+      "kind": "help",
+      "title": "Dashboard & User Role Access Guide",
+      "category": "Dashboard Guides",
+      "url": "/help/dashboard-guides",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/dashboard-guides",
+      "summary": "Exact routes and capabilities for Student, Individual Student, Parent, Tutor/Staff, Partner School Administrator, and Admin portals.",
+      "keywords": "Dashboard & User Role Access Guide Dashboard Guides Exact routes and capabilities for Student, Individual Student, Parent, Tutor/Staff, Partner School Administrator, and Admin portals. Student Individual Student Parent Tutor / Staff School Administrator Admin Sign in at https://jaystarblissstudios.com/portal — the portal routes you automatically based on your verified role (or lets you pick a workspace if you have multiple roles). Student Dashboard (/portal/student): Includes Overview, Courses (/portal/student/courses), Assessments & Exams (/portal/student/assessments), Assignments (/portal/student/assignments), Milestones (/portal/student/mi",
+      "roles": [
+        "Student",
+        "Individual Student",
+        "Parent",
+        "Tutor / Staff",
+        "School Administrator",
+        "Admin"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:programme-enrolment",
+      "kind": "help",
+      "title": "How to Compare & Enrol in Programmes",
+      "category": "Programme Enrolment",
+      "url": "/help/programme-enrolment",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/programme-enrolment",
+      "summary": "Explains catalogue hierarchy, progression rules, delivery modes, availability indicators, and enrolment steps for parents, students, and schools.",
+      "keywords": "How to Compare & Enrol in Programmes Programme Enrolment Explains catalogue hierarchy, progression rules, delivery modes, availability indicators, and enrolment steps for parents, students, and schools. Visitor Parent Individual Student School Browse https://jaystarblissstudios.com/programs?tab=catalog#catalog-section or filter by Technology, Music, Academics, or Design & Graphics. Open a programme page (/programs/:slug) to review short/full descriptions, age suitability, duration, weekly session count, delivery options (Public Group, 1-on-1 Private Mentorship, Partner School Cohort), prerequisites, fees, and availability status. Confirm avai",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Individual Student",
+        "School"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:website-features",
+      "kind": "help",
+      "title": "Website & Learning Ecosystem Features Guide",
+      "category": "Website Features",
+      "url": "/help/website-features",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/website-features",
+      "summary": "Documents public and portal workflows actually implemented: Coding Lab, Coding Game Playground, Project Showcase, Resource Center, Find a Tutor, and Build Buds Integration.",
+      "keywords": "Website & Learning Ecosystem Features Guide Website Features Documents public and portal workflows actually implemented: Coding Lab, Coding Game Playground, Project Showcase, Resource Center, Find a Tutor, and Build Buds Integration. Visitor Student Parent Tutor School Admin Coding Game Playground (/coding-game): Public interactive coding environment open to visitors for block-programming exploration. Student Coding Lab (/coding-lab) & Coding Assessments (/coding-lab/assessment/:attemptId): Accessed by authenticated eligible students to build projects, submit challenge runs, and complete timed practical assessments. Project Showcase (/portfol",
+      "roles": [
+        "Visitor",
+        "Student",
+        "Parent",
+        "Tutor",
+        "School Admin"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:payments-and-billing",
+      "kind": "help",
+      "title": "Public Tuition, Agreements & Payment Procedures",
+      "category": "Payments & Billing",
+      "url": "/help/payments-and-billing",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/payments-and-billing",
+      "summary": "Explains how public tuition pricing, agreements, Paystack checkout, recurring billing cycles, and payment confirmation support operate.",
+      "keywords": "Public Tuition, Agreements & Payment Procedures Payments & Billing Explains how public tuition pricing, agreements, Paystack checkout, recurring billing cycles, and payment confirmation support operate. Parent Individual Student School Administrator Check each programme’s public fee and billing type on /programs/:slug before applying (Free, One-Time Tuition, or Recurring interval such as monthly or quarterly in NGN unless noted otherwise). After admission approval and digital agreement signing in your portal Agreements tab, your active invoice appears in your portal Payments/Billing section (/portal/parent/payments, /portal/student/payments f",
+      "roles": [
+        "Parent",
+        "Individual Student",
+        "School Administrator"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:policies-and-support",
+      "kind": "help",
+      "title": "Official Policies, Privacy Requests & Support Escalation",
+      "category": "Policies & Contact Escalation",
+      "url": "/help/policies-and-support",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/policies-and-support",
+      "summary": "Authoritative contact channels, privacy request workflows, refund expectations, and escalation steps when self-service cannot resolve an account issue.",
+      "keywords": "Official Policies, Privacy Requests & Support Escalation Policies & Contact Escalation Authoritative contact channels, privacy request workflows, refund expectations, and escalation steps when self-service cannot resolve an account issue. All Visitors & Account Holders Review official legal documents at /privacy-policy, /terms-of-service, /cookie-policy, and /refund-policy. For formal data access, correction, or deletion requests under NDPA, submit the form at /privacy-request or write to privacy@jaystarblissstudios.com. For signed-in technical, billing, or enrolment assistance, open Support inside your portal dashboard (/portal/student/suppo",
+      "roles": [
+        "All Visitors & Account Holders"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:cannot-find-dashboard",
+      "kind": "troubleshooting",
+      "title": "Troubleshooting: Cannot Find My Dashboard",
+      "category": "Troubleshooting Playbooks",
+      "url": "/help/cannot-find-dashboard",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/cannot-find-dashboard",
+      "summary": "Locate your exact Student, Parent, Tutor/Staff, School Admin, or Admin workspace from the unified portal sign-in page.",
+      "keywords": "Troubleshooting: Cannot Find My Dashboard Troubleshooting Playbooks Locate your exact Student, Parent, Tutor/Staff, School Admin, or Admin workspace from the unified portal sign-in page. Student Parent Tutor / Staff School Administrator Admin Only seeing the public homepage navbar instead of a portal dashboard. Following an outdated link such as /login, /student/login, or /tutor/login. Holding multiple roles and not seeing the desired role workspace immediately. User is not signed in yet, so protected /portal/* routes redirect back to /portal. Multi-role user selected a different default workspace on a previous session. Installed standalone P",
+      "roles": [
+        "Student",
+        "Parent",
+        "Tutor / Staff",
+        "School Administrator",
+        "Admin"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:cannot-log-in",
+      "kind": "troubleshooting",
+      "title": "Troubleshooting: Cannot Log In to Portal",
+      "category": "Troubleshooting Playbooks",
+      "url": "/help/cannot-log-in",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/cannot-log-in",
+      "summary": "Resolve incorrect credentials, unlinked Google login, disabled/pending accounts, or access-code issues on /portal.",
+      "keywords": "Troubleshooting: Cannot Log In to Portal Troubleshooting Playbooks Resolve incorrect credentials, unlinked Google login, disabled/pending accounts, or access-code issues on /portal. Student Parent Tutor / Staff School Administrator Admin Error indicating incorrect password, email, or username. Google Sign-In reports no matching account or wrong email. Student Access Code does not sign in. Typo in email, username, or case-sensitive password. Signing in with a Google account that was not used during registration or linked in Portal Settings. Account is suspended/disabled or belongs to an incomplete registration that never finished setup. Confir",
+      "roles": [
+        "Student",
+        "Parent",
+        "Tutor / Staff",
+        "School Administrator",
+        "Admin"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:email-already-exists",
+      "kind": "troubleshooting",
+      "title": "Troubleshooting: Email Address Already Exists During Registration",
+      "category": "Troubleshooting Playbooks",
+      "url": "/help/email-already-exists",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/email-already-exists",
+      "summary": "Why /register or /school-partnership blocks duplicate emails and how to recover or reuse your existing account safely.",
+      "keywords": "Troubleshooting: Email Address Already Exists During Registration Troubleshooting Playbooks Why /register or /school-partnership blocks duplicate emails and how to recover or reuse your existing account safely. Parent Individual Student Tutor Partner School Inline warning under the email field or submission toast stating the email is already in use. Unable to complete /register or /school-partnership. You previously started registration, applied for a programme, or signed in with Google using this email. A parent or partner role already exists on the same email. Do not try creating a second account with the same email—Jaystarbliss enforces st",
+      "roles": [
+        "Parent",
+        "Individual Student",
+        "Tutor",
+        "Partner School"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:email-verification-missing",
+      "kind": "troubleshooting",
+      "title": "Troubleshooting: Email Verification Does Not Arrive",
+      "category": "Registration & Accounts",
+      "url": "/help/email-verification-missing",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/email-verification-missing",
+      "summary": "Steps to locate delayed verification emails, check spam filtering, or verify email status inside settings.",
+      "keywords": "Troubleshooting: Email Verification Does Not Arrive Registration & Accounts Steps to locate delayed verification emails, check spam filtering, or verify email status inside settings. Parent Individual Student Tutor Partner School No verification email visible after submitting /register or /school-partnership. Message routed to Spam, Junk, or Promotions folder. Email typo during registration form entry. Strict school or corporate domain firewall holding external mail. Wait 2–5 minutes and refresh your inbox, checking Spam, Junk, and Gmail Promotions/Updates tabs. Search your mailbox for Jaystarbliss or noreply to surface filtered messages. Sig",
+      "roles": [
+        "Parent",
+        "Individual Student",
+        "Tutor",
+        "Partner School"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:password-reset-unsuccessful",
+      "kind": "troubleshooting",
+      "title": "Troubleshooting: Password Reset Is Unsuccessful",
+      "category": "Registration & Accounts",
+      "url": "/help/password-reset-unsuccessful",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/password-reset-unsuccessful",
+      "summary": "Diagnose missing reset emails, expired links, password strength rejections, or Google-only sign-in accounts.",
+      "keywords": "Troubleshooting: Password Reset Is Unsuccessful Registration & Accounts Diagnose missing reset emails, expired links, password strength rejections, or Google-only sign-in accounts. Parent Individual Student Tutor School Admin Admin Reset email never arrives. Reset link shows expired or invalid. Account uses a username/access code instead of a personal email. Entering a username or Student Access Code into the email reset box (must be an email address). Clicking an older expired reset link after requesting multiple resets. Managed child/school student account that uses a Parent/School-issued access code instead of email. Use the Forgot Passwor",
+      "roles": [
+        "Parent",
+        "Individual Student",
+        "Tutor",
+        "School Admin",
+        "Admin"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:registration-form-not-submitting",
+      "kind": "troubleshooting",
+      "title": "Troubleshooting: Registration Form Does Not Submit",
+      "category": "Troubleshooting Playbooks",
+      "url": "/help/registration-form-not-submitting",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/registration-form-not-submitting",
+      "summary": "Common validation gates in /register and /school-partnership that prevent form completion.",
+      "keywords": "Troubleshooting: Registration Form Does Not Submit Troubleshooting Playbooks Common validation gates in /register and /school-partnership that prevent form completion. Parent Individual Student Tutor Partner School Button appears disabled or returns focus to an earlier field with red error text. Mandatory legal consent or guardian attestation checkbox unticked. Username or email already claimed by another user. Password confirmation mismatch or weak password. Tutor role missing CV/portfolio URL or schedule selections. Verify all required fields marked with * are filled in across every step (Name, Username, Email, Phone, Programme/Tracks). Con",
+      "roles": [
+        "Parent",
+        "Individual Student",
+        "Tutor",
+        "Partner School"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:redirected-to-wrong-dashboard",
+      "kind": "troubleshooting",
+      "title": "Troubleshooting: Redirected to the Wrong Dashboard",
+      "category": "Dashboard Guides",
+      "url": "/help/redirected-to-wrong-dashboard",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/redirected-to-wrong-dashboard",
+      "summary": "Resolve multi-role workspace defaults, stale cached sessions, or Student vs Parent role routing.",
+      "keywords": "Troubleshooting: Redirected to the Wrong Dashboard Dashboard Guides Resolve multi-role workspace defaults, stale cached sessions, or Student vs Parent role routing. Student Parent Tutor / Staff School Administrator Landing on /portal/student when expecting /portal/parent, or vice versa. Signing in with Google linked to a different role account. Preferred workspace cached from an earlier session on a multi-role profile. Trying to open a /portal/staff or /portal/parent URL while logged in as a student. Open https://jaystarblissstudios.com/portal?switch=1 while signed in to open the Workspace Selector. Select your intended role workspace if your",
+      "roles": [
+        "Student",
+        "Parent",
+        "Tutor / Staff",
+        "School Administrator"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:dashboard-section-missing",
+      "kind": "troubleshooting",
+      "title": "Troubleshooting: A Dashboard Section or Billing Tab Is Missing",
+      "category": "Dashboard Guides",
+      "url": "/help/dashboard-section-missing",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/dashboard-section-missing",
+      "summary": "Explains capability gates, Individual Student restricted onboarding, and Parent/School billing ownership.",
+      "keywords": "Troubleshooting: A Dashboard Section or Billing Tab Is Missing Dashboard Guides Explains capability gates, Individual Student restricted onboarding, and Parent/School billing ownership. Student Individual Student Parent Student cannot find Payments/Billing. Newly registered Individual Student sees only onboarding status. Coding Lab Assessment route redirects back to /portal/student. Restricted Individual Student onboarding is still pending approval, signed agreement, or payment. Student is managed by a Parent or Partner School (Parent/School handles billing). Account has an overdue payment lock or programme does not include Coding Lab / Asses",
+      "roles": [
+        "Student",
+        "Individual Student",
+        "Parent"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:page-does-not-load",
+      "kind": "troubleshooting",
+      "title": "Troubleshooting: A Page Does Not Load or Appears Stale",
+      "category": "Troubleshooting Playbooks",
+      "url": "/help/page-does-not-load",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/page-does-not-load",
+      "summary": "Recover from offline interruptions, cached PWA scripts, or blocked third-party browser cookies.",
+      "keywords": "Troubleshooting: A Page Does Not Load or Appears Stale Troubleshooting Playbooks Recover from offline interruptions, cached PWA scripts, or blocked third-party browser cookies. All Visitors & Portal Users Infinite loading spinner ChunkLoadError after a site update Catalogue retry notice Stale Service Worker cache after deployment Intermittent network drop Browser privacy shield blocking scripts Check your internet connection and do a hard refresh (Ctrl+Shift+R on Windows/Linux or Cmd+Shift+R on Mac). If an installed PWA shows an older cached version, clear site data/cache for jaystarblissstudios.com in browser settings and reload. Temporarily",
+      "roles": [
+        "All Visitors & Portal Users"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:programme-not-visible",
+      "kind": "troubleshooting",
+      "title": "Troubleshooting: A Programme Is Not Visible in the Catalogue",
+      "category": "Programme Enrolment",
+      "url": "/help/programme-not-visible",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/programme-not-visible",
+      "summary": "Understand hierarchy nesting, category filters, and Draft/Archived visibility rules.",
+      "keywords": "Troubleshooting: A Programme Is Not Visible in the Catalogue Programme Enrolment Understand hierarchy nesting, category filters, and Draft/Archived visibility rules. Visitor Parent Student Search yields empty state under a filtered tab Only parent track card appears at top level Category filter restricted to another root academy. Course is a nested child stage inside a series—open the parent programme details page to view its child modules. Programme is still a Draft or has been Archived by admins. On https://jaystarblissstudios.com/programs?tab=catalog#catalog-section, ensure your category filter is set to All Programmes rather than a single",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Student"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:cannot-complete-enrolment",
+      "kind": "troubleshooting",
+      "title": "Troubleshooting: Cannot Complete Programme Enrolment",
+      "category": "Programme Enrolment",
+      "url": "/help/cannot-complete-enrolment",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/cannot-complete-enrolment",
+      "summary": "Resolve paused/completed programme locks, parent-managed student restrictions, prerequisites, and pending approvals.",
+      "keywords": "Troubleshooting: Cannot Complete Programme Enrolment Programme Enrolment Resolve paused/completed programme locks, parent-managed student restrictions, prerequisites, and pending approvals. Visitor Parent Individual Student Enrol button disabled or labelled Paused/Completed Notice stating parent account must enrol Programme status is PAUSED, COMPLETED, or enrollmentControls.allowApplications is false. Parent-managed student attempting self-enrolment. Pending admissions review or unsigned agreement for an existing application. Check the programme’s availability badge on /programs/:slug: PAUSED or COMPLETED courses intentionally disable new enr",
+      "roles": [
+        "Visitor",
+        "Parent",
+        "Individual Student"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:payment-confirmation-missing",
+      "kind": "troubleshooting",
+      "title": "Troubleshooting: Payment Confirmation Is Not Displayed",
+      "category": "Payments & Billing",
+      "url": "/help/payment-confirmation-missing",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/payment-confirmation-missing",
+      "summary": "Steps when Paystack checkout succeeds but portal invoice status or confirmation takes time to refresh.",
+      "keywords": "Troubleshooting: Payment Confirmation Is Not Displayed Payments & Billing Steps when Paystack checkout succeeds but portal invoice status or confirmation takes time to refresh. Parent Individual Student School Administrator Invoice still shows Pending/Unpaid immediately after bank/card transfer Access still locked after checkout Browser closed before Paystack redirect completed callback verification. Bank transfer confirmation still propagating asynchronously to Paystack webhook. Signed into a child student account instead of the Parent payer account. Return to your portal Billing/Payments page and wait 30–60 seconds, then refresh once so web",
+      "roles": [
+        "Parent",
+        "Individual Student",
+        "School Administrator"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:uploaded-file-rejected",
+      "kind": "troubleshooting",
+      "title": "Troubleshooting: An Uploaded File Is Rejected",
+      "category": "Troubleshooting Playbooks",
+      "url": "/help/uploaded-file-rejected",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/uploaded-file-rejected",
+      "summary": "Resolve file size, file format, or HTTPS link validation rejections across avatars, assignments, and tutor CVs.",
+      "keywords": "Troubleshooting: An Uploaded File Is Rejected Troubleshooting Playbooks Resolve file size, file format, or HTTPS link validation rejections across avatars, assignments, and tutor CVs. Student Parent Tutor / Staff School Admin Toast or field warning during image upload, assignment submission, or tutor application. Unsupported file extension (e.g. HEIC camera photo or executable file). File exceeds maximum allowed byte size. External link entered without https://. Check accepted formats for that specific form: profile photos accept standard web image formats (JPG, PNG, WEBP), while document/CV fields accept valid PDF/document uploads or valid h",
+      "roles": [
+        "Student",
+        "Parent",
+        "Tutor / Staff",
+        "School Admin"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "help:session-timeout-or-permission-error",
+      "kind": "troubleshooting",
+      "title": "Troubleshooting: Session Timeout, Unresponsive Button, or Permission Error",
+      "category": "Troubleshooting Playbooks",
+      "url": "/help/session-timeout-or-permission-error",
+      "canonicalUrl": "https://jaystarblissstudios.com/help/session-timeout-or-permission-error",
+      "summary": "Handle automatic inactivity logouts, browser popup blockers, and Firestore/portal permission boundaries.",
+      "keywords": "Troubleshooting: Session Timeout, Unresponsive Button, or Permission Error Troubleshooting Playbooks Handle automatic inactivity logouts, browser popup blockers, and Firestore/portal permission boundaries. Student Parent Tutor / Staff School Administrator Admin Redirected back to /portal after idle period. Popup button fails silently. Permission-denied warning when opening a record. Idle session timeout for security. Popup blocker or third-party cookie restriction. Attempting an action reserved for Parent, School Admin, Tutor, or Studio Admin. If your session expired after inactivity, sign back in at https://jaystarblissstudios.com/portal to ",
+      "roles": [
+        "Student",
+        "Parent",
+        "Tutor / Staff",
+        "School Administrator",
+        "Admin"
+      ],
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    }
+  ]
+}

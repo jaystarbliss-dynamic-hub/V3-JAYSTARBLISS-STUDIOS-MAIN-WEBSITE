@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Jaystarbliss Studios — Public AI Knowledge Portal</title>
+  <meta name="description" content="Zero-JavaScript static AI knowledge endpoints, OpenAPI schema, Markdown docs, FAQs, and public programme directory for Jaystarbliss Studios." />
+  <link rel="canonical" href="https://jaystarblissstudios.com/ai/" />
+  <link rel="alternate" type="text/plain" title="llms.txt" href="https://jaystarblissstudios.com/llms.txt" />
+  <link rel="alternate" type="application/json" title="Programmes JSON" href="https://jaystarblissstudios.com/ai/programmes.json" />
+  <style>
+    :root { color-scheme: light dark; }
+    body { font-family: system-ui, -apple-system, sans-serif; line-height: 1.6; max-width: 980px; margin: 0 auto; padding: 2rem 1.25rem; }
+    h1, h2 { line-height: 1.25; }
+    code { padding: 0.15rem 0.35rem; border-radius: 4px; background: rgba(127,127,127,0.14); }
+    table { width: 100%; border-collapse: collapse; margin-top: 1rem; font-size: 0.92rem; }
+    th, td { text-align: left; padding: 0.55rem 0.65rem; border-bottom: 1px solid rgba(127,127,127,0.25); }
+    .meta { opacity: 0.8; font-size: 0.92rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Jaystarbliss Studios — Static AI Knowledge Layer</h1>
+    <p class="meta">Version <code>jbs-kb-2026-12-28</code> · Published <code>2026-12-28T13:14:19.643Z</code> · Canonical Domain <a href="https://jaystarblissstudios.com">https://jaystarblissstudios.com</a></p>
+    <p>Jaystarbliss Studios is a practical learning, technology, and creative company offering structured programmes in Technology &amp; Programming, Digital Literacy, Design &amp; Graphics, Music &amp; Performing Arts, and Academics alongside bespoke digital engineering and school ICT partnerships.</p>
+    <p class="meta">Served statically via Netlify CDN with <strong>0 Netlify Functions</strong> and <strong>0 Firestore database reads</strong> per retrieval request.</p>
+  </header>
+
+  <main>
+    <section>
+      <h2>Machine-Readable Endpoints</h2>
+      <ul>
+        <li><a href="/llms.txt">/llms.txt</a> — Concise AI entry directory</li>
+        <li><a href="/llms-full.txt">/llms-full.txt</a> — Consolidated complete plain-text dossier</li>
+        <li><a href="/ai/manifest.json">/ai/manifest.json</a> — Version metadata &amp; inventory (46 programmes reconciled)</li>
+        <li><a href="/ai/programmes.json">/ai/programmes.json</a> — Complete programmes JSON (including fees &amp; availability)</li>
+        <li><a href="/ai/programmes/index.json">/ai/programmes/index.json</a> — Compact index + category &amp; slug JSON shards</li>
+        <li><a href="/ai/faq.json">/ai/faq.json</a> — Official FAQs JSON (12 items)</li>
+        <li><a href="/ai/search-index.json">/ai/search-index.json</a> — Static search index (85 documents)</li>
+        <li><a href="/ai/openapi.json">/ai/openapi.json</a> (alias <a href="/openapi.json">/openapi.json</a>) — OpenAPI 3.1.0 schema</li>
+        <li><a href="/ai/sitemap.xml">/ai/sitemap.xml</a> — AI Knowledge XML sitemap</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>Markdown Knowledge Guides</h2>
+      <ul>
+        <li><a href="/ai/knowledge/organisation.md">/ai/knowledge/organisation.md</a></li>
+        <li><a href="/ai/knowledge/services.md">/ai/knowledge/services.md</a></li>
+        <li><a href="/ai/knowledge/programmes.md">/ai/knowledge/programmes.md</a></li>
+        <li><a href="/ai/knowledge/registration.md">/ai/knowledge/registration.md</a></li>
+        <li><a href="/ai/knowledge/dashboards.md">/ai/knowledge/dashboards.md</a></li>
+        <li><a href="/ai/knowledge/troubleshooting.md">/ai/knowledge/troubleshooting.md</a></li>
+        <li><a href="/ai/knowledge/policies.md">/ai/knowledge/policies.md</a></li>
+        <li><a href="/ai/knowledge/help-center.md">/ai/knowledge/help-center.md</a></li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>Public Help Centre &amp; Playbooks (22)</h2>
+      <p>Interactive human UI: <a href="https://jaystarblissstudios.com/help">https://jaystarblissstudios.com/help</a></p>
+      <ul>
+        <li><a href="https://jaystarblissstudios.com/help/website-navigation">Navigating the Jaystarbliss Studios Website</a> — Overview of all public routes, programme catalogue views, service pages, registration paths, and member portals.</li>
+<li><a href="https://jaystarblissstudios.com/help/how-to-register">How to Register &amp; Create an Account</a> — Step-by-step account creation for Parents (/register?mode=parent), Individual Students (/register?mode=student), Tutors (/register?mode=tutor), and Schools (/school-partnership).</li>
+<li><a href="https://jaystarblissstudios.com/help/login-and-account-recovery">Sign-In, Email Verification &amp; Password Reset Guide</a> — How unified portal login (/portal) resolves email, username, student access codes, Google sign-in, workspace switching, and password resets.</li>
+<li><a href="https://jaystarblissstudios.com/help/dashboard-guides">Dashboard &amp; User Role Access Guide</a> — Exact routes and capabilities for Student, Individual Student, Parent, Tutor/Staff, Partner School Administrator, and Admin portals.</li>
+<li><a href="https://jaystarblissstudios.com/help/programme-enrolment">How to Compare &amp; Enrol in Programmes</a> — Explains catalogue hierarchy, progression rules, delivery modes, availability indicators, and enrolment steps for parents, students, and schools.</li>
+<li><a href="https://jaystarblissstudios.com/help/website-features">Website &amp; Learning Ecosystem Features Guide</a> — Documents public and portal workflows actually implemented: Coding Lab, Coding Game Playground, Project Showcase, Resource Center, Find a Tutor, and Build Buds Integration.</li>
+<li><a href="https://jaystarblissstudios.com/help/payments-and-billing">Public Tuition, Agreements &amp; Payment Procedures</a> — Explains how public tuition pricing, agreements, Paystack checkout, recurring billing cycles, and payment confirmation support operate.</li>
+<li><a href="https://jaystarblissstudios.com/help/policies-and-support">Official Policies, Privacy Requests &amp; Support Escalation</a> — Authoritative contact channels, privacy request workflows, refund expectations, and escalation steps when self-service cannot resolve an account issue.</li>
+<li><a href="https://jaystarblissstudios.com/help/cannot-find-dashboard">Troubleshooting: Cannot Find My Dashboard</a> — Locate your exact Student, Parent, Tutor/Staff, School Admin, or Admin workspace from the unified portal sign-in page.</li>
+<li><a href="https://jaystarblissstudios.com/help/cannot-log-in">Troubleshooting: Cannot Log In to Portal</a> — Resolve incorrect credentials, unlinked Google login, disabled/pending accounts, or access-code issues on /portal.</li>
+<li><a href="https://jaystarblissstudios.com/help/email-already-exists">Troubleshooting: Email Address Already Exists During Registration</a> — Why /register or /school-partnership blocks duplicate emails and how to recover or reuse your existing account safely.</li>
+<li><a href="https://jaystarblissstudios.com/help/email-verification-missing">Troubleshooting: Email Verification Does Not Arrive</a> — Steps to locate delayed verification emails, check spam filtering, or verify email status inside settings.</li>
+<li><a href="https://jaystarblissstudios.com/help/password-reset-unsuccessful">Troubleshooting: Password Reset Is Unsuccessful</a> — Diagnose missing reset emails, expired links, password strength rejections, or Google-only sign-in accounts.</li>
+<li><a href="https://jaystarblissstudios.com/help/registration-form-not-submitting">Troubleshooting: Registration Form Does Not Submit</a> — Common validation gates in /register and /school-partnership that prevent form completion.</li>
+<li><a href="https://jaystarblissstudios.com/help/redirected-to-wrong-dashboard">Troubleshooting: Redirected to the Wrong Dashboard</a> — Resolve multi-role workspace defaults, stale cached sessions, or Student vs Parent role routing.</li>
+<li><a href="https://jaystarblissstudios.com/help/dashboard-section-missing">Troubleshooting: A Dashboard Section or Billing Tab Is Missing</a> — Explains capability gates, Individual Student restricted onboarding, and Parent/School billing ownership.</li>
+<li><a href="https://jaystarblissstudios.com/help/page-does-not-load">Troubleshooting: A Page Does Not Load or Appears Stale</a> — Recover from offline interruptions, cached PWA scripts, or blocked third-party browser cookies.</li>
+<li><a href="https://jaystarblissstudios.com/help/programme-not-visible">Troubleshooting: A Programme Is Not Visible in the Catalogue</a> — Understand hierarchy nesting, category filters, and Draft/Archived visibility rules.</li>
+<li><a href="https://jaystarblissstudios.com/help/cannot-complete-enrolment">Troubleshooting: Cannot Complete Programme Enrolment</a> — Resolve paused/completed programme locks, parent-managed student restrictions, prerequisites, and pending approvals.</li>
+<li><a href="https://jaystarblissstudios.com/help/payment-confirmation-missing">Troubleshooting: Payment Confirmation Is Not Displayed</a> — Steps when Paystack checkout succeeds but portal invoice status or confirmation takes time to refresh.</li>
+<li><a href="https://jaystarblissstudios.com/help/uploaded-file-rejected">Troubleshooting: An Uploaded File Is Rejected</a> — Resolve file size, file format, or HTTPS link validation rejections across avatars, assignments, and tutor CVs.</li>
+<li><a href="https://jaystarblissstudios.com/help/session-timeout-or-permission-error">Troubleshooting: Session Timeout, Unresponsive Button, or Permission Error</a> — Handle automatic inactivity logouts, browser popup blockers, and Firestore/portal permission boundaries.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>Published Programmes &amp; Learning Tracks (46)</h2>
+      <table>
+        <thead>
+          <tr><th>Programme</th><th>Type</th><th>Category</th><th>Status</th><th>Public Fee</th><th>Shard</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+          <td><a href="https://jaystarblissstudios.com/programs/academics-programme">Academics Programme</a></td>
+          <td>STANDALONE_PROGRAMME</td>
+          <td>Academics Programme</td>
+          <td>ACTIVE</td>
+          <td>₦35,000</td>
+          <td><a href="/ai/programmes/academics-programme.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/design-graphics-programme">Design &amp; Graphics Programme</a></td>
+          <td>STANDALONE_PROGRAMME</td>
+          <td>Design &amp; Graphics Programme</td>
+          <td>ACTIVE</td>
+          <td>₦35,000</td>
+          <td><a href="/ai/programmes/design-graphics-programme.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/music-programme">Music Programme</a></td>
+          <td>STANDALONE_PROGRAMME</td>
+          <td>Music Programme</td>
+          <td>ACTIVE</td>
+          <td>₦35,000</td>
+          <td><a href="/ai/programmes/music-programme.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/ofm5gZ6FJd2Sb1i1EEl6">MUSICAL ED</a></td>
+          <td>STANDALONE_PROGRAMME</td>
+          <td>Music Programme</td>
+          <td>ACTIVE</td>
+          <td>₦50,000</td>
+          <td><a href="/ai/programmes/ofm5gZ6FJd2Sb1i1EEl6.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/technology-programme">Technology Programme</a></td>
+          <td>STANDALONE_PROGRAMME</td>
+          <td>Technology Programme</td>
+          <td>ACTIVE</td>
+          <td>₦35,000</td>
+          <td><a href="/ai/programmes/technology-programme.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/vhkuLgtIWvclywsbHIQS">DIGITAL LITERACY (JUNIOR)</a></td>
+          <td>STANDALONE_PROGRAMME</td>
+          <td>Technology Programme</td>
+          <td>ACTIVE</td>
+          <td>₦40,000</td>
+          <td><a href="/ai/programmes/vhkuLgtIWvclywsbHIQS.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/fjDDhKLQp7OjD1RSUniX">Full-Stack Developer</a></td>
+          <td>LEARNING_TRACK_CONTAINER</td>
+          <td>Technology Programme</td>
+          <td>ACTIVE</td>
+          <td>₦200,000</td>
+          <td><a href="/ai/programmes/fjDDhKLQp7OjD1RSUniX.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/KezrFSk1n2zyPLv1dLtp">Junior Smart Techies</a></td>
+          <td>STANDALONE_PROGRAMME</td>
+          <td>Technology Programme</td>
+          <td>ACTIVE</td>
+          <td>₦60,000</td>
+          <td><a href="/ai/programmes/KezrFSk1n2zyPLv1dLtp.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/DxNIe9RfP0TGrxrt2A6t">Beginner Level Developers</a></td>
+          <td>STANDALONE_PROGRAMME</td>
+          <td>Technology Programme</td>
+          <td>ACTIVE</td>
+          <td>₦50,000</td>
+          <td><a href="/ai/programmes/DxNIe9RfP0TGrxrt2A6t.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/webappdev">Entry Level developer</a></td>
+          <td>STANDALONE_PROGRAMME</td>
+          <td>Technology Programme</td>
+          <td>ACTIVE</td>
+          <td>₦30,000</td>
+          <td><a href="/ai/programmes/webappdev.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/2mqwe13Ew1nBtkbzp0Mq">Pre-Developers — Early Stage</a></td>
+          <td>STANDALONE_PROGRAMME</td>
+          <td>Technology Programme</td>
+          <td>ACTIVE</td>
+          <td>₦60,000</td>
+          <td><a href="/ai/programmes/2mqwe13Ew1nBtkbzp0Mq.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/2bw3miiRxxXKYtULibnG">Pre-Developers — Late Stage</a></td>
+          <td>STANDALONE_PROGRAMME</td>
+          <td>Technology Programme</td>
+          <td>ACTIVE</td>
+          <td>₦70,000</td>
+          <td><a href="/ai/programmes/2bw3miiRxxXKYtULibnG.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/senior-smart-techies">Senior smart Techies</a></td>
+          <td>LEARNING_TRACK_CONTAINER</td>
+          <td>Technology Programme</td>
+          <td>ACTIVE</td>
+          <td>₦70,000</td>
+          <td><a href="/ai/programmes/senior-smart-techies.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/wVrssUD3ZDGLMwCGblxJ">Developers — Early Stage</a></td>
+          <td>STANDALONE_PROGRAMME</td>
+          <td>Technology Programme</td>
+          <td>ACTIVE</td>
+          <td>₦85,000</td>
+          <td><a href="/ai/programmes/wVrssUD3ZDGLMwCGblxJ.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/A3VYtle3s7CbOc0CgP7V">Developers — Late Stage / Advanced Developers</a></td>
+          <td>STANDALONE_PROGRAMME</td>
+          <td>Technology Programme</td>
+          <td>ACTIVE</td>
+          <td>₦100,000</td>
+          <td><a href="/ai/programmes/A3VYtle3s7CbOc0CgP7V.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/ifv6oKQoKZXo9cLpVCOv">UI Developers - Early Stage</a></td>
+          <td>STANDALONE_PROGRAMME</td>
+          <td>Technology Programme</td>
+          <td>ACTIVE</td>
+          <td>₦120,000</td>
+          <td><a href="/ai/programmes/ifv6oKQoKZXo9cLpVCOv.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/LudbXbCqgqbjzGyygwIq">UI Developers - Late stage</a></td>
+          <td>STANDALONE_PROGRAMME</td>
+          <td>Technology Programme</td>
+          <td>ACTIVE</td>
+          <td>₦120,000</td>
+          <td><a href="/ai/programmes/LudbXbCqgqbjzGyygwIq.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/1OGCp1hdF40EuY8bP2mL">UI Developers - Middle Stage</a></td>
+          <td>STANDALONE_PROGRAMME</td>
+          <td>Technology Programme</td>
+          <td>ACTIVE</td>
+          <td>₦120,000</td>
+          <td><a href="/ai/programmes/1OGCp1hdF40EuY8bP2mL.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/holiday-lab-creators">Holiday Lab Creators</a></td>
+          <td>STANDALONE_PROGRAMME</td>
+          <td>Technology Programme</td>
+          <td>ACTIVE</td>
+          <td>₦10,000</td>
+          <td><a href="/ai/programmes/holiday-lab-creators.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/P2pGcx4mpwFDSrTtjFEv">Python Programming</a></td>
+          <td>STANDALONE_PROGRAMME</td>
+          <td>Technology Programme</td>
+          <td>ACTIVE</td>
+          <td>₦150,000</td>
+          <td><a href="/ai/programmes/P2pGcx4mpwFDSrTtjFEv.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/kavj6NxFWiCmuDt7yp5d">Web Developer - Junior</a></td>
+          <td>STANDALONE_PROGRAMME</td>
+          <td>Technology Programme</td>
+          <td>ACTIVE</td>
+          <td>₦120,000</td>
+          <td><a href="/ai/programmes/kavj6NxFWiCmuDt7yp5d.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/AWgYHVHNllkUXcx3AVEF">Web Developer - senior</a></td>
+          <td>STANDALONE_PROGRAMME</td>
+          <td>Technology Programme</td>
+          <td>ACTIVE</td>
+          <td>₦140,000</td>
+          <td><a href="/ai/programmes/AWgYHVHNllkUXcx3AVEF.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs/B6CxfDFywqQ3gICb7E5E">WEEKEND CODING SESSIONS</a></td>
+          <td>STANDALONE_PROGRAMME</td>
+          <td>Technology Programme</td>
+          <td>ACTIVE</td>
+          <td>₦15,000</td>
+          <td><a href="/ai/programmes/B6CxfDFywqQ3gICb7E5E.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs?school=technology-programming#school-hub">School of Technology &amp; Programming: Young Coders Pathway</a></td>
+          <td>CURRICULUM_PATHWAY</td>
+          <td>School of Technology &amp; Programming</td>
+          <td>ACTIVE</td>
+          <td>See specific course page or request admissions quote</td>
+          <td><a href="/ai/programmes/track-technology-programming-young-coders.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs?school=technology-programming#school-hub">School of Technology &amp; Programming: Junior Programming Pathway</a></td>
+          <td>CURRICULUM_PATHWAY</td>
+          <td>School of Technology &amp; Programming</td>
+          <td>ACTIVE</td>
+          <td>See specific course page or request admissions quote</td>
+          <td><a href="/ai/programmes/track-technology-programming-junior-programming.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs?school=technology-programming#school-hub">School of Technology &amp; Programming: Professional Programming Pathway</a></td>
+          <td>CURRICULUM_PATHWAY</td>
+          <td>School of Technology &amp; Programming</td>
+          <td>ACTIVE</td>
+          <td>See specific course page or request admissions quote</td>
+          <td><a href="/ai/programmes/track-technology-programming-professional-programming.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs?school=technology-programming#school-hub">School of Technology &amp; Programming: AI &amp; Emerging Technology Pathway</a></td>
+          <td>CURRICULUM_PATHWAY</td>
+          <td>School of Technology &amp; Programming</td>
+          <td>ACTIVE</td>
+          <td>See specific course page or request admissions quote</td>
+          <td><a href="/ai/programmes/track-technology-programming-ai-emerging-tech.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs?school=digital-literacy#school-hub">School of Digital Literacy: Junior Digital Explorers</a></td>
+          <td>CURRICULUM_PATHWAY</td>
+          <td>School of Digital Literacy</td>
+          <td>ACTIVE</td>
+          <td>See specific course page or request admissions quote</td>
+          <td><a href="/ai/programmes/track-digital-literacy-junior-digital-explorers.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs?school=digital-literacy#school-hub">School of Digital Literacy: Senior Digital Masters</a></td>
+          <td>CURRICULUM_PATHWAY</td>
+          <td>School of Digital Literacy</td>
+          <td>ACTIVE</td>
+          <td>See specific course page or request admissions quote</td>
+          <td><a href="/ai/programmes/track-digital-literacy-senior-digital-masters.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs?school=creative-design#school-hub">School of Creative Design: Graphic Design &amp; Branding Pathway</a></td>
+          <td>CURRICULUM_PATHWAY</td>
+          <td>School of Creative Design</td>
+          <td>ACTIVE</td>
+          <td>See specific course page or request admissions quote</td>
+          <td><a href="/ai/programmes/track-creative-design-graphic-design.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs?school=creative-design#school-hub">School of Creative Design: Digital Art &amp; Illustration Pathway</a></td>
+          <td>CURRICULUM_PATHWAY</td>
+          <td>School of Creative Design</td>
+          <td>ACTIVE</td>
+          <td>See specific course page or request admissions quote</td>
+          <td><a href="/ai/programmes/track-creative-design-digital-art.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs?school=music-performing-arts#school-hub">School of Music &amp; Performing Arts: Keyboard &amp; Piano Pathway</a></td>
+          <td>CURRICULUM_PATHWAY</td>
+          <td>School of Music &amp; Performing Arts</td>
+          <td>ACTIVE</td>
+          <td>See specific course page or request admissions quote</td>
+          <td><a href="/ai/programmes/track-music-performing-arts-keyboard-piano.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs?school=music-performing-arts#school-hub">School of Music &amp; Performing Arts: Recorder Pathway</a></td>
+          <td>CURRICULUM_PATHWAY</td>
+          <td>School of Music &amp; Performing Arts</td>
+          <td>ACTIVE</td>
+          <td>See specific course page or request admissions quote</td>
+          <td><a href="/ai/programmes/track-music-performing-arts-recorder.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs?school=music-performing-arts#school-hub">School of Music &amp; Performing Arts: Violin Pathway</a></td>
+          <td>CURRICULUM_PATHWAY</td>
+          <td>School of Music &amp; Performing Arts</td>
+          <td>ACTIVE</td>
+          <td>See specific course page or request admissions quote</td>
+          <td><a href="/ai/programmes/track-music-performing-arts-violin.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs?school=music-performing-arts#school-hub">School of Music &amp; Performing Arts: Comprehensive Music Theory</a></td>
+          <td>CURRICULUM_PATHWAY</td>
+          <td>School of Music &amp; Performing Arts</td>
+          <td>ACTIVE</td>
+          <td>See specific course page or request admissions quote</td>
+          <td><a href="/ai/programmes/track-music-performing-arts-music-theory.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs?school=academic-excellence#school-hub">School of Academic Excellence: Mathematics Pathway</a></td>
+          <td>CURRICULUM_PATHWAY</td>
+          <td>School of Academic Excellence</td>
+          <td>ACTIVE</td>
+          <td>See specific course page or request admissions quote</td>
+          <td><a href="/ai/programmes/track-academic-excellence-mathematics.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs?school=academic-excellence#school-hub">School of Academic Excellence: English Language &amp; Literacy Pathway</a></td>
+          <td>CURRICULUM_PATHWAY</td>
+          <td>School of Academic Excellence</td>
+          <td>ACTIVE</td>
+          <td>See specific course page or request admissions quote</td>
+          <td><a href="/ai/programmes/track-academic-excellence-english-language.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs?school=academic-excellence#school-hub">School of Academic Excellence: Sciences Pathway (Physics, Chem, Bio)</a></td>
+          <td>CURRICULUM_PATHWAY</td>
+          <td>School of Academic Excellence</td>
+          <td>ACTIVE</td>
+          <td>See specific course page or request admissions quote</td>
+          <td><a href="/ai/programmes/track-academic-excellence-sciences.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs?school=academic-excellence#school-hub">School of Academic Excellence: High-Yield Examination Preparation</a></td>
+          <td>CURRICULUM_PATHWAY</td>
+          <td>School of Academic Excellence</td>
+          <td>ACTIVE</td>
+          <td>See specific course page or request admissions quote</td>
+          <td><a href="/ai/programmes/track-academic-excellence-exam-prep.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs?school=strategy-games#school-hub">School of Strategy &amp; Games: Chess Mastery Pathway</a></td>
+          <td>CURRICULUM_PATHWAY</td>
+          <td>School of Strategy &amp; Games</td>
+          <td>ACTIVE</td>
+          <td>See specific course page or request admissions quote</td>
+          <td><a href="/ai/programmes/track-strategy-games-chess-pathway.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs?school=strategy-games#school-hub">School of Strategy &amp; Games: Scrabble &amp; Word Strategy Pathway</a></td>
+          <td>CURRICULUM_PATHWAY</td>
+          <td>School of Strategy &amp; Games</td>
+          <td>ACTIVE</td>
+          <td>See specific course page or request admissions quote</td>
+          <td><a href="/ai/programmes/track-strategy-games-scrabble-pathway.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs?school=young-creators#school-hub">School of Young Creators: Young Creator Multi-Track Experience</a></td>
+          <td>CURRICULUM_PATHWAY</td>
+          <td>School of Young Creators</td>
+          <td>ACTIVE</td>
+          <td>See specific course page or request admissions quote</td>
+          <td><a href="/ai/programmes/track-young-creators-young-creator-rotation.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/programs?school=private-tutoring#school-hub">Private Learning &amp; Tutoring Ecosystem: Bespoke Multi-Subject Learning Plan</a></td>
+          <td>CURRICULUM_PATHWAY</td>
+          <td>Private Learning &amp; Tutoring Ecosystem</td>
+          <td>ACTIVE</td>
+          <td>See specific course page or request admissions quote</td>
+          <td><a href="/ai/programmes/track-private-tutoring-bespoke-plan.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/school-partnership">Partner School Delivery — Foundation Tier (1 Day / Week)</a></td>
+          <td>SCHOOL_DELIVERY_TIER</td>
+          <td>School Partnerships</td>
+          <td>ACTIVE</td>
+          <td>Custom Institutional Partnership Proposal</td>
+          <td><a href="/ai/programmes/school-partnership-foundation.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/school-partnership">Partner School Delivery — Development Tier (2 Days / Week)</a></td>
+          <td>SCHOOL_DELIVERY_TIER</td>
+          <td>School Partnerships</td>
+          <td>ACTIVE</td>
+          <td>Custom Institutional Partnership Proposal</td>
+          <td><a href="/ai/programmes/school-partnership-development.json">JSON</a></td>
+        </tr>
+<tr>
+          <td><a href="https://jaystarblissstudios.com/school-partnership">Partner School Delivery — Intensive Tier (3 Days / Week)</a></td>
+          <td>SCHOOL_DELIVERY_TIER</td>
+          <td>School Partnerships</td>
+          <td>ACTIVE</td>
+          <td>Custom Institutional Partnership Proposal</td>
+          <td><a href="/ai/programmes/school-partnership-intensive.json">JSON</a></td>
+        </tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+</body>
+</html>

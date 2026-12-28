@@ -1,0 +1,77 @@
+{
+  "id": "ecosystem-digital-literacy-junior-digital-explorers",
+  "title": "School of Digital Literacy: Junior Digital Explorers",
+  "slug": "track-digital-literacy-junior-digital-explorers",
+  "recordType": "CURRICULUM_PATHWAY",
+  "category": "School of Digital Literacy",
+  "categoryKey": "technology",
+  "track": "Junior Digital Explorers",
+  "level": "Level 1 (Computer Explorer & Typing Made Fun) -> Level 2 (Digital Creator (Word & Paint)) -> Level 3 (Smart Search & PowerPoint Kids) -> Level 4 (AI Explorer & Playground)",
+  "stage": null,
+  "hierarchyPath": "School of Digital Literacy > Junior Digital Explorers",
+  "nodeType": "HYBRID",
+  "isEnrollable": true,
+  "shortDescription": "Essential foundational computer literacy based on our flagship introductory package.",
+  "detailedDescription": "Essential foundational computer literacy based on our flagship introductory package. Levels covered: Level 1 (Computer Explorer & Typing Made Fun) -> Level 2 (Digital Creator (Word & Paint)) -> Level 3 (Smart Search & PowerPoint Kids) -> Level 4 (AI Explorer & Playground). Stages framework spans Discover, Build, Apply, Create, and Master.",
+  "skillsTaught": [
+    "Proper hand positioning & typing games",
+    "Desktop navigation & folder filing",
+    "Safe mouse control & shortcuts",
+    "Digital wellness",
+    "Creative digital drawing with Paint",
+    "Writing stories in Microsoft Word",
+    "Text styling, colors & font pairing",
+    "Inserting pictures & shapes",
+    "Safe search engine techniques",
+    "Building multi-slide PowerPoint decks",
+    "Slide transitions & voice narration",
+    "Fact-checking online sources",
+    "Conversational AI playground",
+    "Prompting AI for creative ideas",
+    "Image generation for storybooks",
+    "Smart digital safety rules"
+  ],
+  "learningOutcomes": [
+    "Level 1: Computer Explorer & Typing Made Fun",
+    "Level 2: Digital Creator (Word & Paint)",
+    "Level 3: Smart Search & PowerPoint Kids",
+    "Level 4: AI Explorer & Playground"
+  ],
+  "intendedAgeRange": "Ages 6–10",
+  "schoolClassLevel": "Ages 6–10",
+  "prerequisites": [
+    "Matched to learner age and diagnostic starting level during admission"
+  ],
+  "duration": "Multi-level progressive track (termly or modular progression)",
+  "sessionFrequency": "1–3 sessions weekly (Public Group, Private Mentorship, or School Cohort)",
+  "deliveryFormat": "Live Interactive Online & Physical Lagos / Partner School Options",
+  "deliveryOptions": [
+    "Public Group Cohort",
+    "1-on-1 Private Mentorship",
+    "Partner School Cohort"
+  ],
+  "publicFee": {
+    "paymentRequirement": "UNSPECIFIED",
+    "amount": null,
+    "currency": "NGN",
+    "billingType": "UNSPECIFIED",
+    "billingInterval": null,
+    "setupFee": null,
+    "feeLabel": "See specific course page or request admissions quote",
+    "cadenceLabel": "Varies by chosen stage and delivery mode (Group, 1-on-1, or School)",
+    "complimentaryTrialActive": false,
+    "complimentarySummary": null
+  },
+  "schedule": "Flexible weekday afternoons, evenings, and Saturday cohorts",
+  "location": "Live Interactive Online & Lagos, Nigeria HQ",
+  "registrationRequirements": [
+    "Select this academy track on /programs or /register and complete learner placement."
+  ],
+  "registrationUrl": "https://jaystarblissstudios.com/register",
+  "canonicalUrl": "https://jaystarblissstudios.com/programs?school=digital-literacy#school-hub",
+  "availabilityStatus": "ACTIVE",
+  "applicationsOpen": true,
+  "faqs": [],
+  "updatedAt": "2026-12-28T13:14:19.643Z",
+  "sourceType": "ECOSYSTEM_TRACK"
+}

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { collection, addDoc, doc, getDoc } from 'firebase/firestore';
+import { collection, addDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { fetchCachedPublicSetting } from '../lib/publicSettingsClient';
 import MainLayout from '../components/layout/MainLayout';
 import SEO from '../components/ui/SEO';
 import { CheckCircle2, MapPin, Mail, Phone, Globe, ExternalLink, MessageSquare, HelpCircle } from 'lucide-react';
@@ -34,9 +35,8 @@ const Contact: React.FC = () => {
   useEffect(() => {
     const loadChannels = async () => {
       try {
-        const snap = await getDoc(doc(db, 'settings', 'global'));
-        if (snap.exists()) {
-          const d = snap.data();
+        const d = await fetchCachedPublicSetting('global');
+        if (d) {
           setChannelData(prev => ({ ...prev, ...d }));
         }
       } catch {}

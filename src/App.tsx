@@ -48,6 +48,8 @@ const ProjectRequest = lazy(() => import("./pages/ProjectRequest"));
 const SchoolPartnership = lazy(() => import("./pages/SchoolPartnershipV2"));
 const TutorApplication = lazy(() => import("./pages/TutorApplication"));
 const FAQ = lazy(() => import("./pages/FAQ"));
+const HelpCenter = lazy(() => import("./pages/HelpCenter"));
+const HelpTopicDetails = lazy(() => import("./pages/HelpTopicDetails"));
 const FindTutor = lazy(() => import("./pages/FindTutor"));
 const SecurePortalLogin = lazy(() => import("./pages/SecurePortalLogin"));
 const Register = lazy(() => import("./pages/Register"));
@@ -432,6 +434,8 @@ function AnimatedRoutes() {
         <Route path="/find-tutor" element={<PageTransition><FindTutor /></PageTransition>} />
         <Route path="/tutor-application" element={<PageTransition><TutorApplication /></PageTransition>} />
         <Route path="/faq" element={<PageTransition><FAQ /></PageTransition>} />
+        <Route path="/help" element={<PageTransition><HelpCenter /></PageTransition>} />
+        <Route path="/help/:slug" element={<PageTransition><HelpTopicDetails /></PageTransition>} />
         <Route path="/privacy-policy" element={<PageTransition><PrivacyPolicy /></PageTransition>} />
         <Route path="/terms-of-service" element={<PageTransition><TermsOfService /></PageTransition>} />
         <Route path="/cookie-policy" element={<PageTransition><CookiePolicy /></PageTransition>} />

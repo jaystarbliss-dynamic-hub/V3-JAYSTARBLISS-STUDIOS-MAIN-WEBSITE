@@ -1,0 +1,77 @@
+{
+  "id": "ecosystem-creative-design-graphic-design",
+  "title": "School of Creative Design: Graphic Design & Branding Pathway",
+  "slug": "track-creative-design-graphic-design",
+  "recordType": "CURRICULUM_PATHWAY",
+  "category": "School of Creative Design",
+  "categoryKey": "design-graphics",
+  "track": "Graphic Design & Branding Pathway",
+  "level": "Beginner (Design Foundations & Canva) -> Intermediate (Branding, Posters & Social Media) -> Advanced (Brand Identity & UI Design) -> Professional (Client Projects & Portfolio)",
+  "stage": null,
+  "hierarchyPath": "School of Creative Design > Graphic Design & Branding Pathway",
+  "nodeType": "HYBRID",
+  "isEnrollable": true,
+  "shortDescription": "Comprehensive pathway from visual design basics to professional branding identities.",
+  "detailedDescription": "Comprehensive pathway from visual design basics to professional branding identities. Levels covered: Beginner (Design Foundations & Canva) -> Intermediate (Branding, Posters & Social Media) -> Advanced (Brand Identity & UI Design) -> Professional (Client Projects & Portfolio). Stages framework spans Discover, Build, Apply, Create, and Master.",
+  "skillsTaught": [
+    "Visual hierarchy & whitespace",
+    "Color palettes & contrast",
+    "Font selection & typographic scale",
+    "Canva design workflows",
+    "Flyers & promotional posters",
+    "Social media carousel templates",
+    "Presentation deck styling",
+    "Vector shape creation",
+    "Logo design principles & variations",
+    "Brand style guide creation",
+    "Mobile & web interface design",
+    "Figma layout grids & components",
+    "Responding to client briefs",
+    "Mockup presentation & storytelling",
+    "Design contracts & freelance pricing",
+    "Live portfolio website launch"
+  ],
+  "learningOutcomes": [
+    "Beginner: Design Foundations & Canva",
+    "Intermediate: Branding, Posters & Social Media",
+    "Advanced: Brand Identity & UI Design",
+    "Professional: Client Projects & Portfolio"
+  ],
+  "intendedAgeRange": "Ages 8 to Adults",
+  "schoolClassLevel": "Ages 8 to Adults",
+  "prerequisites": [
+    "Matched to learner age and diagnostic starting level during admission"
+  ],
+  "duration": "Multi-level progressive track (termly or modular progression)",
+  "sessionFrequency": "1–3 sessions weekly (Public Group, Private Mentorship, or School Cohort)",
+  "deliveryFormat": "Live Interactive Online & Physical Lagos / Partner School Options",
+  "deliveryOptions": [
+    "Public Group Cohort",
+    "1-on-1 Private Mentorship",
+    "Partner School Cohort"
+  ],
+  "publicFee": {
+    "paymentRequirement": "UNSPECIFIED",
+    "amount": null,
+    "currency": "NGN",
+    "billingType": "UNSPECIFIED",
+    "billingInterval": null,
+    "setupFee": null,
+    "feeLabel": "See specific course page or request admissions quote",
+    "cadenceLabel": "Varies by chosen stage and delivery mode (Group, 1-on-1, or School)",
+    "complimentaryTrialActive": false,
+    "complimentarySummary": null
+  },
+  "schedule": "Flexible weekday afternoons, evenings, and Saturday cohorts",
+  "location": "Live Interactive Online & Lagos, Nigeria HQ",
+  "registrationRequirements": [
+    "Select this academy track on /programs or /register and complete learner placement."
+  ],
+  "registrationUrl": "https://jaystarblissstudios.com/register",
+  "canonicalUrl": "https://jaystarblissstudios.com/programs?school=creative-design#school-hub",
+  "availabilityStatus": "ACTIVE",
+  "applicationsOpen": true,
+  "faqs": [],
+  "updatedAt": "2026-12-28T13:14:19.643Z",
+  "sourceType": "ECOSYSTEM_TRACK"
+}

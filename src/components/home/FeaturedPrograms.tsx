@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { collection, query, where, getDocs } from 'firebase/firestore';
+import { collection, query, where, getDocs, limit } from 'firebase/firestore';
 import { getAllClientDatabases } from '../../lib/firebase';
+import { cachedRead } from '../../lib/firestoreReadCache';
 import { Link } from 'react-router-dom';
 import { StaggerGroup, Reveal } from '../ui/Reveal';
 import { staggerItem } from '../ui/animationVariants';
@@ -102,54 +103,64 @@ const FeaturedPrograms: React.FC = () => {
   });
 
   useEffect(() => {
+    let active = true;
     const fetchCorePrograms = async () => {
       try {
-        const dbs = getAllClientDatabases();
-        const snaps = await Promise.all(
-          dbs.map((clientDb) =>
-            getDocs(
-              query(collection(clientDb, 'programs'), where('status', '==', 'PUBLISHED'))
-            ).catch(() => null)
-          )
+        const mergedCore = await cachedRead<CoreProgramCardItem[]>(
+          'home_featured_programs_v1',
+          10 * 60 * 1000,
+          async () => {
+            const dbs = getAllClientDatabases();
+            const snaps = await Promise.all(
+              dbs.map((clientDb) =>
+                getDocs(
+                  query(collection(clientDb, 'programs'), where('status', '==', 'PUBLISHED'), limit(60))
+                ).catch(() => null)
+              )
+            );
+            const byRootKey = new Map<string, any>();
+            snaps.forEach((snap) => {
+              if (!snap) return;
+              snap.docs.forEach((docSnap) => {
+                const data = docSnap.data();
+                const matchedRoot = matchPrimaryRootDefinition(data, docSnap.id);
+                if (matchedRoot && !data.parentProgramId && !byRootKey.has(matchedRoot.key)) {
+                  byRootKey.set(matchedRoot.key, { id: docSnap.id, ...data });
+                }
+              });
+            });
+
+            return DEFAULT_FOUR_CORE_PROGRAMS.map((coreItem) => {
+              const customRoot = byRootKey.get(coreItem.key);
+              if (!customRoot) return coreItem;
+              return {
+                ...coreItem,
+                shortDescription: customRoot.shortDescription || coreItem.shortDescription,
+                deliveryFormat:
+                  customRoot.deliveryFormat || customRoot.deliveryMode || coreItem.deliveryFormat,
+                image:
+                  customRoot.image ||
+                  customRoot.coverImage ||
+                  customRoot.bannerImage ||
+                  customRoot.featuredImage ||
+                  coreItem.image,
+              };
+            });
+          }
         );
-        const byRootKey = new Map<string, any>();
-        snaps.forEach((snap) => {
-          if (!snap) return;
-          snap.docs.forEach((docSnap) => {
-            const data = docSnap.data();
-            const matchedRoot = matchPrimaryRootDefinition(data, docSnap.id);
-            if (matchedRoot && !data.parentProgramId && !byRootKey.has(matchedRoot.key)) {
-              byRootKey.set(matchedRoot.key, { id: docSnap.id, ...data });
-            }
-          });
-        });
 
-        const mergedCore = DEFAULT_FOUR_CORE_PROGRAMS.map((coreItem) => {
-          const customRoot = byRootKey.get(coreItem.key);
-          if (!customRoot) return coreItem;
-          return {
-            ...coreItem,
-            shortDescription: customRoot.shortDescription || coreItem.shortDescription,
-            deliveryFormat:
-              customRoot.deliveryFormat || customRoot.deliveryMode || coreItem.deliveryFormat,
-            image:
-              customRoot.image ||
-              customRoot.coverImage ||
-              customRoot.bannerImage ||
-              customRoot.featuredImage ||
-              coreItem.image,
-          };
-        });
-
-        setPrograms(mergedCore);
+        if (active) setPrograms(mergedCore);
       } catch (error) {
         console.error('Error fetching core programs:', error);
-        setPrograms(DEFAULT_FOUR_CORE_PROGRAMS);
+        if (active) setPrograms(DEFAULT_FOUR_CORE_PROGRAMS);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
-    fetchCorePrograms();
+    void fetchCorePrograms();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const ctaLabel = resolveCoreCtaText(sectionInfo.ctaText);

@@ -1,0 +1,57 @@
+{
+  "id": "root-music-programme",
+  "title": "Music Programme",
+  "slug": "music-programme",
+  "recordType": "STANDALONE_PROGRAMME",
+  "category": "Music Programme",
+  "categoryKey": "music",
+  "track": "Music Programme",
+  "level": "Stage 1",
+  "stage": 1,
+  "hierarchyPath": "Music Programme",
+  "nodeType": "HYBRID",
+  "isEnrollable": true,
+  "shortDescription": "Primary programme root for instrumental mastery, music theory, sight reading, vocal coaching, and ensemble performance.",
+  "detailedDescription": "Practical and theoretical music education covering keyboard, piano, recorder, acoustic guitar, sight reading, and graded performance preparation.",
+  "skillsTaught": [],
+  "learningOutcomes": [
+    "Read standard musical notation and rhythmic patterns accurately",
+    "Demonstrate proper posture, fingering, and tonal control",
+    "Perform graded repertoire pieces with confidence"
+  ],
+  "intendedAgeRange": "Specified on programme details",
+  "schoolClassLevel": "Primary, Secondary & Adult Cohorts where listed",
+  "prerequisites": [],
+  "duration": "12 Weeks / Term",
+  "sessionFrequency": "2 session(s) per week · 60 mins",
+  "deliveryFormat": "Online / Hybrid",
+  "deliveryOptions": [
+    "Public Group Cohort",
+    "1-on-1 Private Mentorship",
+    "Partner School Cohort"
+  ],
+  "publicFee": {
+    "paymentRequirement": "PAID",
+    "amount": 35000,
+    "currency": "NGN",
+    "billingType": "ONE_TIME",
+    "billingInterval": null,
+    "setupFee": null,
+    "feeLabel": "₦35,000",
+    "cadenceLabel": "Per Term / Cohort",
+    "complimentaryTrialActive": false,
+    "complimentarySummary": null
+  },
+  "schedule": "Duration: 12 Weeks / Term · 2x weekly · 60 mins",
+  "location": "Live Interactive Online & Lagos HQ Hybrid Options",
+  "registrationRequirements": [
+    "Published programme tuition required prior to full portal activation."
+  ],
+  "registrationUrl": "https://jaystarblissstudios.com/register?applyProgram=root-music-programme&programSlug=music-programme",
+  "canonicalUrl": "https://jaystarblissstudios.com/programs/music-programme",
+  "availabilityStatus": "ACTIVE",
+  "applicationsOpen": true,
+  "faqs": [],
+  "updatedAt": "2026-10-12T11:10:00.000Z",
+  "sourceType": "FIRESTORE_PROGRAM"
+}

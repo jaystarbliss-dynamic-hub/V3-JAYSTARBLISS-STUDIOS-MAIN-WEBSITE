@@ -132,8 +132,16 @@ export async function resolveProgramWithTutorAssignments(
 
   if (!matchedDoc) return null;
 
+  // Prefer the dedicated private staff collection; fall back to legacy field during transition
+  const privateStaffSnap = await db
+    .collection("programInternalStaff")
+    .doc(matchedDoc.id)
+    .get()
+    .catch(() => null);
+  const privateStaffData = privateStaffSnap?.exists ? privateStaffSnap.data() || {} : null;
+
   const rawAssignments = normalizeProgrammeTutorAssignments(
-    matchedDoc.data.tutorAssignments
+    privateStaffData?.tutorAssignments ?? matchedDoc.data.tutorAssignments
   );
   if (rawAssignments.length === 0) return null;
 

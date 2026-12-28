@@ -225,4 +225,58 @@ test('transactional email outbox, webhook events, and suppression collections de
   assert.ok(shapes.includes('category:ASCENDING,createdAt:DESCENDING'), 'Missing emailDeliveries category+createdAt index');
 });
 
+test('settings collection is strictly admin-only while publicSettings holds intentionally public configuration', () => {
+  const settingsBlock = extractMatchBlock(rules, 'match /settings/{document=**} {');
+  assert.equal(
+    /allow read:\s*if\s+true;/.test(settingsBlock),
+    false,
+    'settings/{document=**} MUST NOT allow unauthenticated public reads'
+  );
+  assert.ok(
+    settingsBlock.includes('allow read, write: if isAnyAdmin();'),
+    'settings/{document=**} must enforce admin-only reads and writes'
+  );
 
+  const publicSettingsBlock = extractMatchBlock(rules, 'match /publicSettings/{document=**} {');
+  assert.ok(publicSettingsBlock.includes('allow read: if true;'));
+  assert.ok(publicSettingsBlock.includes('allow write: if isAnyAdmin();'));
+});
+
+test('programInternalStaff and programs/{programId}/internal restrict tutor assignments to admins and assigned tutors only', () => {
+  const staffBlock = extractMatchBlock(rules, 'match /programInternalStaff/{programId} {');
+  assert.equal(
+    /allow read:\s*if\s+true;/.test(staffBlock),
+    false,
+    'programInternalStaff MUST NOT be publicly readable'
+  );
+  assert.ok(staffBlock.includes('isAnyAdmin()'));
+  assert.ok(staffBlock.includes("request.auth.uid in resource.data.get('assignedTutorIds', [])"));
+  assert.ok(staffBlock.includes('allow write: if isAnyAdmin();'));
+
+  assert.equal(
+    rules.includes('match /programs/{document=**}'),
+    false,
+    'programs must not use wildcard {document=**} that exposes internal subcollections publicly'
+  );
+  const programsBlock = extractMatchBlock(rules, 'match /programs/{programId} {');
+  const internalBlock = extractMatchBlock(programsBlock, 'match /internal/{docId} {');
+  assert.ok(internalBlock.includes('isAnyAdmin()'));
+  assert.ok(internalBlock.includes('allow write: if isAnyAdmin();'));
+});
+
+test('coding-lab-media server function never falls back to Firestore settings/cloudinary for API secrets', () => {
+  const mediaFnPath = path.resolve(process.cwd(), 'netlify/functions/coding-lab-media.ts');
+  const mediaSrc = fs.readFileSync(mediaFnPath, 'utf8');
+  assert.equal(
+    mediaSrc.includes("doc('settings/cloudinary')"),
+    false,
+    'coding-lab-media must not read settings/cloudinary from Firestore'
+  );
+  assert.equal(
+    mediaSrc.includes('data.apiSecret'),
+    false,
+    'coding-lab-media must not read apiSecret from Firestore'
+  );
+  assert.ok(mediaSrc.includes('process.env.CLOUDINARY_API_KEY'));
+  assert.ok(mediaSrc.includes('process.env.CLOUDINARY_API_SECRET'));
+});

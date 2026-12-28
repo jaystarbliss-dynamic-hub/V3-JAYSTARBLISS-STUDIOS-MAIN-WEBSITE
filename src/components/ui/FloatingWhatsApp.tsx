@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { doc, getDoc } from 'firebase/firestore';
-import { db } from '../../lib/firebase';
+import { fetchCachedPublicSetting } from '../../lib/publicSettingsClient';
 
 const VERIFIED_WHATSAPP_NUMBER = '2349136518194';
 const INACTIVITY_DELAY_MS = 10_000;
@@ -45,11 +44,9 @@ export const FloatingWhatsApp: React.FC = () => {
     let active = true;
     const fetchNumber = async () => {
       try {
-        const docRef = doc(db, 'settings', 'global');
-        const snap = await getDoc(docRef);
+        const data = await fetchCachedPublicSetting('global');
         if (!active) return;
-        if (snap.exists()) {
-          const data = snap.data();
+        if (data) {
           const raw = data.whatsappNumber || data.contactPhone || VERIFIED_WHATSAPP_NUMBER;
           const clean = String(raw).replace(/[^0-9]/g, '');
           if (clean && !clean.includes('913658194') && clean !== '234913658194') {

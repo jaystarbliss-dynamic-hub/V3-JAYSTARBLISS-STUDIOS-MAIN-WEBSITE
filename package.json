@@ -5,10 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 3000",
+    "generate:ai-knowledge": "node --experimental-strip-types scripts/generate-ai-knowledge.mjs",
+    "migrate:firestore-security": "node --experimental-strip-types scripts/migrate-firestore-security.mjs",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
     "typecheck:functions": "tsc -p tsconfig.functions.json",
+    "test:ai-knowledge": "node --experimental-strip-types --test tests/ai-knowledge-system.test.mjs",
     "test:assessment": "node --test tests/jdi-assessment.test.mjs",
     "test:portal-login": "node --test tests/student-login-compat.test.mjs",
     "test:admin": "node --test tests/admin-roles-and-deletion.test.mjs",

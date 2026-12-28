@@ -301,7 +301,7 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
       const billingResult = await billingGet<any>('billing-data').catch(() => null);
 
       // 2. Fetch directly from Firestore collections to ensure 100% test transfers and direct payments appear
-      const [schoolSnap, paymentsSnap, withdrawalsSnap, usersSnap, parentsSnap, enrollSnap, indivSnap, studSnap, progEarningsSnap, programsSnap, staffWalletsSnap] = await Promise.all([
+      const [schoolSnap, paymentsSnap, withdrawalsSnap, usersSnap, parentsSnap, enrollSnap, indivSnap, studSnap, progEarningsSnap, programsSnap, programStaffSnap, staffWalletsSnap] = await Promise.all([
         getDocs(query(collection(db, 'schools'), limit(200))).catch(() => ({ docs: [] } as any)),
         getDocs(query(collection(db, 'payments'), limit(400))).catch(() => ({ docs: [] } as any)),
         getDocs(query(collection(db, 'walletWithdrawals'), limit(200))).catch(() => ({ docs: [] } as any)),
@@ -312,6 +312,7 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
         getDocs(query(collection(db, 'students'), limit(500))).catch(() => ({ docs: [] } as any)),
         getDocs(query(collection(db, 'programmeTutorEarnings'), limit(400))).catch(() => ({ docs: [] } as any)),
         getDocs(query(collection(db, 'programs'), limit(250))).catch(() => ({ docs: [] } as any)),
+        getDocs(query(collection(db, 'programInternalStaff'), limit(250))).catch(() => ({ docs: [] } as any)),
         getDocs(query(collection(db, 'staffWallets'), limit(200))).catch(() => ({ docs: [] } as any)),
       ]);
 
@@ -723,10 +724,20 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
       const mergedProgrammeEarnings = Array.from(progEarningMap.values()).sort((a: any, b: any) =>
         String(b.paidAt || b.createdAt || '').localeCompare(String(a.paidAt || a.createdAt || ''))
       );
-      const mergedPrograms = (programsSnap?.docs || []).map((d: any) => ({
-        id: d.id,
-        ...d.data(),
-      }));
+      const programStaffMap = new Map<string, any>();
+      (programStaffSnap?.docs || []).forEach((d: any) => {
+        programStaffMap.set(d.id, d.data());
+      });
+      const mergedPrograms = (programsSnap?.docs || []).map((d: any) => {
+        const raw = d.data();
+        const staffDoc = programStaffMap.get(d.id);
+        return {
+          id: d.id,
+          ...raw,
+          tutorAssignments: staffDoc?.tutorAssignments ?? raw.tutorAssignments ?? [],
+          assignedTutorIds: staffDoc?.assignedTutorIds ?? raw.assignedTutorIds ?? [],
+        };
+      });
       const mergedStaffWallets = (staffWalletsSnap?.docs || []).length > 0
         ? (staffWalletsSnap.docs || []).map((d: any) => ({ id: d.id, staffId: d.id, ...d.data() }))
         : (billingResult?.staffWallets || []);

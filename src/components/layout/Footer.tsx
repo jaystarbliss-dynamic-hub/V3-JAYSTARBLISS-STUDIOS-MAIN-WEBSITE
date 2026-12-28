@@ -1,8 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { Mail, Phone, MapPin, ExternalLink, Globe, ShieldCheck, Loader2 } from 'lucide-react';
-import { doc, getDoc } from 'firebase/firestore';
-import { db } from '../../lib/firebase';
+import { fetchCachedPublicSetting } from '../../lib/publicSettingsClient';
 import { JaystarblissIcon } from '../common/JaystarblissLogo';
 import { useToast } from '../../contexts/ToastContext';
 import { useCookieConsent } from '../../contexts/CookieConsentContext';
@@ -32,9 +31,9 @@ const Footer: React.FC = () => {
     let isMounted = true;
     const fetchSettings = async () => {
       try {
-        const docSnap = await getDoc(doc(db, 'settings', 'global'));
-        if (docSnap.exists() && isMounted) {
-          setSettings(prev => ({ ...prev, ...docSnap.data() }));
+        const data = await fetchCachedPublicSetting('global');
+        if (data && isMounted) {
+          setSettings(prev => ({ ...prev, ...data }));
         }
       } catch (error) {
         console.warn("Notice: Using default settings configuration:", error);
@@ -129,6 +128,7 @@ const Footer: React.FC = () => {
             <h3 className="text-white font-bold mb-6 tracking-wide uppercase text-sm">Resources</h3>
             <ul className="space-y-4">
               <li><Link to="/tutors" className="text-gray-400 hover:text-brand-red transition-colors font-medium">Find a Mentor</Link></li>
+              <li><Link to="/help" className="text-gray-400 hover:text-brand-red transition-colors font-medium">Help Centre</Link></li>
               <li><Link to="/resources" className="text-gray-400 hover:text-brand-red transition-colors font-medium">Resource Center</Link></li>
               <li><Link to="/blog" className="text-gray-400 hover:text-brand-red transition-colors font-medium">Blog</Link></li>
               <li><Link to="/faq" className="text-gray-400 hover:text-brand-red transition-colors font-medium">FAQ</Link></li>

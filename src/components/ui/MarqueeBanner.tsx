@@ -38,7 +38,7 @@ export const MarqueeBanner: React.FC = () => {
 
   useEffect(() => {
     let active = true;
-    const bannerRef = doc(db, 'settings', 'banner');
+    const bannerRef = doc(db, 'publicSettings', 'banner');
 
     const unsubscribe = onSnapshot(
       bannerRef,
@@ -59,7 +59,7 @@ export const MarqueeBanner: React.FC = () => {
           // confirmation so the banner never appears and then disappears.
           if (resolved.enabled && snap.metadata.fromCache && !snap.metadata.hasPendingWrites) {
             logBannerDiagnostic('MarqueeBanner', 'awaiting_server_confirmation', {
-              docPath: 'settings/banner',
+              docPath: 'publicSettings/banner',
               fromCache: true,
               cachedEnabled: true,
             });
@@ -73,7 +73,7 @@ export const MarqueeBanner: React.FC = () => {
             'MarqueeBanner',
             'snapshot_received',
             {
-              docPath: 'settings/banner',
+              docPath: 'publicSettings/banner',
               exists: true,
               fromCache: snap.metadata.fromCache,
               hasPendingWrites: snap.metadata.hasPendingWrites,
@@ -107,7 +107,7 @@ export const MarqueeBanner: React.FC = () => {
             'MarqueeBanner',
             'snapshot_missing',
             {
-              docPath: 'settings/banner',
+              docPath: 'publicSettings/banner',
               exists: false,
               fromCache: snap.metadata.fromCache,
               enabled: false,
@@ -124,7 +124,7 @@ export const MarqueeBanner: React.FC = () => {
           'MarqueeBanner',
           'snapshot_error',
           {
-            docPath: 'settings/banner',
+            docPath: 'publicSettings/banner',
             code: err?.code || 'unknown',
             message: err?.message || String(err),
             enabled: false,

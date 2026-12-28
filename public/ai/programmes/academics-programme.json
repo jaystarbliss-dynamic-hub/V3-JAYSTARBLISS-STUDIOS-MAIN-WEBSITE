@@ -1,0 +1,57 @@
+{
+  "id": "root-academics-programme",
+  "title": "Academics Programme",
+  "slug": "academics-programme",
+  "recordType": "STANDALONE_PROGRAMME",
+  "category": "Academics Programme",
+  "categoryKey": "academics",
+  "track": "Academics Programme",
+  "level": "Stage 1",
+  "stage": 1,
+  "hierarchyPath": "Academics Programme",
+  "nodeType": "HYBRID",
+  "isEnrollable": true,
+  "shortDescription": "Primary programme root for core STEM tutoring, WAEC preparation, JAMB UTME readiness, and personalised academic coaching.",
+  "detailedDescription": "Rigorous academic instruction supporting secondary and senior school scholars across Mathematics, Sciences, English Language, WAEC, and JAMB UTME tracks.",
+  "skillsTaught": [],
+  "learningOutcomes": [
+    "Master core syllabus topics in Mathematics, Sciences, and English",
+    "Build speed and accuracy under timed CBT and written exam conditions",
+    "Resolve individual subject weaknesses through targeted remediation"
+  ],
+  "intendedAgeRange": "Specified on programme details",
+  "schoolClassLevel": "Primary, Secondary & Adult Cohorts where listed",
+  "prerequisites": [],
+  "duration": "12 Weeks / Term",
+  "sessionFrequency": "3 session(s) per week · 90 mins",
+  "deliveryFormat": "Online / Hybrid",
+  "deliveryOptions": [
+    "Public Group Cohort",
+    "1-on-1 Private Mentorship",
+    "Partner School Cohort"
+  ],
+  "publicFee": {
+    "paymentRequirement": "PAID",
+    "amount": 35000,
+    "currency": "NGN",
+    "billingType": "ONE_TIME",
+    "billingInterval": null,
+    "setupFee": null,
+    "feeLabel": "₦35,000",
+    "cadenceLabel": "Per Term / Cohort",
+    "complimentaryTrialActive": false,
+    "complimentarySummary": null
+  },
+  "schedule": "Duration: 12 Weeks / Term · 3x weekly · 90 mins",
+  "location": "Live Interactive Online & Lagos HQ Hybrid Options",
+  "registrationRequirements": [
+    "Published programme tuition required prior to full portal activation."
+  ],
+  "registrationUrl": "https://jaystarblissstudios.com/register?applyProgram=root-academics-programme&programSlug=academics-programme",
+  "canonicalUrl": "https://jaystarblissstudios.com/programs/academics-programme",
+  "availabilityStatus": "ACTIVE",
+  "applicationsOpen": true,
+  "faqs": [],
+  "updatedAt": "2026-10-16T08:45:00.000Z",
+  "sourceType": "FIRESTORE_PROGRAM"
+}

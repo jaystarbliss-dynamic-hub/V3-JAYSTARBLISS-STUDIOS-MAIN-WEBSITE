@@ -413,7 +413,7 @@ export function normalizePromotionRecord(
 }
 
 export async function fetchAllPromotions(): Promise<PromotionCampaign[]> {
-  const snap = await getDocs(collection(db, 'promotions'));
+  const snap = await getDocs(query(collection(db, 'promotions'), limit(50)));
   return snap.docs
     .map((d) => normalizePromotionRecord(d.id, d.data() as Record<string, any>))
     .sort((a, b) => {
@@ -445,8 +445,8 @@ export async function fetchActivePublicPromotions(
 ): Promise<PromotionCampaign[]> {
   // Use single-field status queries so no composite index is required on any Firestore edition
   // and Firestore public read security rules statically authorize every query.
-  const qActive = query(collection(db, 'promotions'), where('status', '==', 'ACTIVE'));
-  const qScheduled = query(collection(db, 'promotions'), where('status', '==', 'SCHEDULED'));
+  const qActive = query(collection(db, 'promotions'), where('status', '==', 'ACTIVE'), limit(25));
+  const qScheduled = query(collection(db, 'promotions'), where('status', '==', 'SCHEDULED'), limit(25));
   const [activeRes, scheduledRes] = await Promise.allSettled([
     getDocs(qActive),
     getDocs(qScheduled),

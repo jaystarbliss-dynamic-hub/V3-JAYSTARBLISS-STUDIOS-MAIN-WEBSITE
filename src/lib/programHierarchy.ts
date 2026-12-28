@@ -1004,7 +1004,11 @@ export function normalizeCanonicalRootKey(
     clean === 'technology' ||
     clean === 'technology-programme' ||
     clean === 'technology-programming' ||
+    clean === 'tech-programming' ||
     clean === 'digital-and-technology' ||
+    clean === 'digital-literacy' ||
+    clean === 'young-creators' ||
+    clean === 'strategy-games' ||
     clean === 'tech' ||
     clean === 'coding' ||
     clean === 'root-technology-programme'
@@ -1023,6 +1027,7 @@ export function normalizeCanonicalRootKey(
     clean === 'academics' ||
     clean === 'academics-programme' ||
     clean === 'academic-excellence' ||
+    clean === 'private-tutoring' ||
     clean === 'exam-preparation' ||
     clean === 'root-academics-programme'
   ) {

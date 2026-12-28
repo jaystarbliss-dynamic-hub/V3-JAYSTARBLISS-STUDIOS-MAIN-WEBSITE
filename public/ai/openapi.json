@@ -1,0 +1,483 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Jaystarbliss Studios Public AI Knowledge & Directory API (Static CDN)",
+    "version": "jbs-kb-2026-12-28",
+    "description": "Read-only static CDN endpoints serving allowlisted public knowledge for Jaystarbliss Studios. Zero runtime serverless functions, zero runtime database reads, and zero authentication required.",
+    "contact": {
+      "name": "Jaystarbliss Studios Support",
+      "email": "support@jaystarblissstudios.com",
+      "url": "https://jaystarblissstudios.com/contact"
+    }
+  },
+  "servers": [
+    {
+      "url": "https://jaystarblissstudios.com",
+      "description": "Canonical Production CDN Origin"
+    }
+  ],
+  "security": [],
+  "tags": [
+    {
+      "name": "Discovery",
+      "description": "AI entry manifests, llms.txt, and sitemaps"
+    },
+    {
+      "name": "Programmes",
+      "description": "Published academies, tracks, fees, and shards"
+    },
+    {
+      "name": "Help & FAQ",
+      "description": "Static search index, FAQs, and Markdown knowledge base"
+    }
+  ],
+  "paths": {
+    "/llms.txt": {
+      "get": {
+        "tags": [
+          "Discovery"
+        ],
+        "summary": "Retrieve the concise AI directory index (llms.txt)",
+        "operationId": "getLlmsTxt",
+        "responses": {
+          "200": {
+            "description": "Plain-text llms.txt index",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/llms-full.txt": {
+      "get": {
+        "tags": [
+          "Discovery"
+        ],
+        "summary": "Retrieve the complete single-file AI knowledge dossier",
+        "operationId": "getLlmsFullTxt",
+        "responses": {
+          "200": {
+            "description": "Complete Markdown/text knowledge dossier",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ai/manifest.json": {
+      "get": {
+        "tags": [
+          "Discovery"
+        ],
+        "summary": "Retrieve snapshot version, reconciliation metrics, and resource list",
+        "operationId": "getKnowledgeManifest",
+        "responses": {
+          "200": {
+            "description": "Snapshot manifest JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicKnowledgeManifest"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ai/programmes.json": {
+      "get": {
+        "tags": [
+          "Programmes"
+        ],
+        "summary": "List all published public programmes, tracks, fees, and availability status",
+        "operationId": "listAllProgrammes",
+        "responses": {
+          "200": {
+            "description": "Complete static programme catalogue JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "version": {
+                      "type": "string"
+                    },
+                    "generatedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "canonicalDomain": {
+                      "type": "string"
+                    },
+                    "reconciliation": {
+                      "type": "object"
+                    },
+                    "programmes": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/PublicProgrammeRecord"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ai/programmes/index.json": {
+      "get": {
+        "tags": [
+          "Programmes"
+        ],
+        "summary": "Retrieve lightweight programme index and shard paths",
+        "operationId": "getProgrammesIndex",
+        "responses": {
+          "200": {
+            "description": "Compact programme summary list and category shard pointers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ai/programmes/{slug}.json": {
+      "get": {
+        "tags": [
+          "Programmes"
+        ],
+        "summary": "Retrieve a single published programme JSON record by slug",
+        "operationId": "getProgrammeBySlug",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "URL slug of the published programme"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Single PublicProgrammeRecord JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicProgrammeRecord"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ai/faq.json": {
+      "get": {
+        "tags": [
+          "Help & FAQ"
+        ],
+        "summary": "Retrieve official FAQs with category tags and canonical links",
+        "operationId": "listPublicFaqs",
+        "responses": {
+          "200": {
+            "description": "Published FAQ list JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "version": {
+                      "type": "string"
+                    },
+                    "generatedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "faqs": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/PublicFaqItem"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ai/search-index.json": {
+      "get": {
+        "tags": [
+          "Help & FAQ"
+        ],
+        "summary": "Retrieve static keyword search index covering programmes, services, FAQs, and playbooks",
+        "operationId": "getStaticSearchIndex",
+        "responses": {
+          "200": {
+            "description": "Static search index JSON",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "version": {
+                      "type": "string"
+                    },
+                    "generatedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "documents": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/StaticSearchDocument"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ai/knowledge/{documentName}": {
+      "get": {
+        "tags": [
+          "Help & FAQ"
+        ],
+        "summary": "Retrieve a topic-specific Markdown knowledge document",
+        "operationId": "getKnowledgeMarkdown",
+        "parameters": [
+          {
+            "name": "documentName",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "organisation.md",
+                "services.md",
+                "programmes.md",
+                "registration.md",
+                "dashboards.md",
+                "troubleshooting.md",
+                "policies.md",
+                "help-center.md"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Static Markdown document",
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "PublicKnowledgeManifest": {
+        "type": "object",
+        "properties": {
+          "knowledgeVersion": {
+            "type": "string"
+          },
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "canonicalDomain": {
+            "type": "string"
+          },
+          "architecture": {
+            "type": "string",
+            "enum": [
+              "STATIC_CDN_FIRST"
+            ]
+          },
+          "netlifyFunctionsUsedForRetrieval": {
+            "type": "integer",
+            "enum": [
+              0
+            ]
+          },
+          "runtimeFirestoreReadsForRetrieval": {
+            "type": "integer",
+            "enum": [
+              0
+            ]
+          }
+        }
+      },
+      "PublicProgrammeRecord": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "recordType": {
+            "type": "string",
+            "enum": [
+              "STANDALONE_PROGRAMME",
+              "LEARNING_TRACK_CONTAINER",
+              "CURRICULUM_PATHWAY",
+              "SCHOOL_DELIVERY_TIER"
+            ]
+          },
+          "category": {
+            "type": "string"
+          },
+          "categoryKey": {
+            "type": "string"
+          },
+          "track": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          },
+          "availabilityStatus": {
+            "type": "string",
+            "enum": [
+              "ACTIVE",
+              "UPCOMING",
+              "PAUSED",
+              "COMPLETED",
+              "UNCONFIRMED"
+            ]
+          },
+          "applicationsOpen": {
+            "type": "boolean"
+          },
+          "publicFee": {
+            "type": "object",
+            "properties": {
+              "paymentRequirement": {
+                "type": "string",
+                "enum": [
+                  "FREE",
+                  "PAID",
+                  "UNSPECIFIED"
+                ]
+              },
+              "amount": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "currency": {
+                "type": "string"
+              },
+              "feeLabel": {
+                "type": "string"
+              },
+              "cadenceLabel": {
+                "type": "string"
+              }
+            }
+          },
+          "canonicalUrl": {
+            "type": "string",
+            "format": "uri"
+          },
+          "registrationUrl": {
+            "type": "string",
+            "format": "uri"
+          }
+        }
+      },
+      "PublicFaqItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "question": {
+            "type": "string"
+          },
+          "answer": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "canonicalUrl": {
+            "type": "string",
+            "format": "uri"
+          }
+        }
+      },
+      "StaticSearchDocument": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "programme",
+              "service",
+              "faq",
+              "help",
+              "troubleshooting"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "canonicalUrl": {
+            "type": "string",
+            "format": "uri"
+          },
+          "summary": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

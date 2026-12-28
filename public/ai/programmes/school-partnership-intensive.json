@@ -1,0 +1,64 @@
+{
+  "id": "school-tier-intensive",
+  "title": "Partner School Delivery — Intensive Tier (3 Days / Week)",
+  "slug": "school-partnership-intensive",
+  "recordType": "SCHOOL_DELIVERY_TIER",
+  "category": "School Partnerships",
+  "categoryKey": "school-partnerships",
+  "track": "Institutional School Coding & Tech Integration",
+  "level": "Tier 3",
+  "stage": 3,
+  "hierarchyPath": "School Partnerships > Intensive Tier",
+  "nodeType": "ENROLLABLE",
+  "isEnrollable": true,
+  "shortDescription": "Our most comprehensive institutional delivery model. Transforms your school into a hub for digital literacy, creative arts, and academic excellence with deep instructional immersion.",
+  "detailedDescription": "Our most comprehensive institutional delivery model. Transforms your school into a hub for digital literacy, creative arts, and academic excellence with deep instructional immersion. Ideal for: Full school Computer & ICT curriculum handover; Dedicated multi-school competitive coding & chess teams; Music academy integration with orchestra & choir leadership; Comprehensive exam preparation clinics. Sample structure: Mon: Digital Literacy (2h) | Wed: Programming & Robotics (2h) | Fri: Creative Design & AI (2h).",
+  "skillsTaught": [
+    "Full school Computer & ICT curriculum handover",
+    "Dedicated multi-school competitive coding & chess teams",
+    "Music academy integration with orchestra & choir leadership",
+    "Comprehensive exam preparation clinics"
+  ],
+  "learningOutcomes": [
+    "Full Jaystarbliss instructional team on-site with backup instructors",
+    "Turnkey computer laboratory setup guidance & hardware recommendations",
+    "Custom school branding on all learning materials and digital portals",
+    "National & international competition coaching (Coding Olympiads, Hackathons, Chess Championships)",
+    "School administrator analytics dashboard with real-time attendance and assessment scores"
+  ],
+  "intendedAgeRange": "Primary & Secondary Grades 1–12",
+  "schoolClassLevel": "Primary 1–6 & Secondary JSS1–SSS3",
+  "prerequisites": [
+    "Accredited partner school application submitted by authorised school staff"
+  ],
+  "duration": "Academic Term / Year Partnership",
+  "sessionFrequency": "3 days per week (12 sessions / month) · 2–4 hours per session",
+  "deliveryFormat": "On-Site Certified Instructor Deployment or Live Interactive School Lab",
+  "deliveryOptions": [
+    "Partner School Cohort"
+  ],
+  "publicFee": {
+    "paymentRequirement": "UNSPECIFIED",
+    "amount": null,
+    "currency": "NGN",
+    "billingType": "RECURRING",
+    "billingInterval": "quarterly",
+    "setupFee": null,
+    "feeLabel": "Custom Institutional Partnership Proposal",
+    "cadenceLabel": "Termly school partnership agreement",
+    "complimentaryTrialActive": false,
+    "complimentarySummary": null
+  },
+  "schedule": "Monday, Wednesday & Friday (Mon: Digital Literacy (2h) | Wed: Programming & Robotics (2h) | Fri: Creative Design & AI (2h))",
+  "location": "On-site Partner School Premises or Online Lab",
+  "registrationRequirements": [
+    "Submit institutional application at https://jaystarblissstudios.com/school-partnership"
+  ],
+  "registrationUrl": "https://jaystarblissstudios.com/school-partnership",
+  "canonicalUrl": "https://jaystarblissstudios.com/school-partnership",
+  "availabilityStatus": "ACTIVE",
+  "applicationsOpen": true,
+  "faqs": [],
+  "updatedAt": "2026-12-28T13:14:19.643Z",
+  "sourceType": "SCHOOL_DELIVERY_TIER"
+}

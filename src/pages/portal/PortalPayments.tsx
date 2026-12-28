@@ -158,7 +158,9 @@ export const PortalPayments: React.FC = () => {
           });
 
         if (fetchedPlans.length === 0) {
-          const programsSnap = await getDocs(query(collection(db, 'programs'), where('status', '==', 'PUBLISHED'))).catch(() => getDocs(collection(db, 'programs')));
+          const programsSnap = await getDocs(
+            query(collection(db, 'programs'), where('status', '==', 'PUBLISHED'), limit(100))
+          ).catch(() => getDocs(query(collection(db, 'programs'), limit(100))));
           fetchedPlans = programsSnap.docs.map((docSnap: any) => {
             const p = docSnap.data();
             const baseAmount = Number(p.price || p.tuition || p.baseAmount || 25000);

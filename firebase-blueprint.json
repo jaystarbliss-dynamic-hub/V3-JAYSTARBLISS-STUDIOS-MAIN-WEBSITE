@@ -859,7 +859,15 @@
     },
     "settings/{settingId}": {
       "schema": { "$ref": "#/entities/SiteSettings" },
-      "description": "Global settings singleton (e.g., settings/global)."
+      "description": "Admin-only internal settings (e.g., settings/global, settings/cloudinary). Never publicly readable."
+    },
+    "publicSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/SiteSettings" },
+      "description": "Public-safe allowlisted branding, contact, banner, atmosphere, and unsigned upload settings."
+    },
+    "programInternalStaff/{programId}": {
+      "schema": { "$ref": "#/entities/SiteSettings" },
+      "description": "Private programme tutor assignments and payout split metadata readable only by admins and assigned tutors."
     },
     "schools/{schoolId}": {
       "schema": { "$ref": "#/entities/SiteSettings" },

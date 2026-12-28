@@ -161,9 +161,11 @@ export const handler: Handler = async (event) => {
       return json(400, { ok: false, error: `Unsupported action "${action}".` });
     }
 
+    const publicDocRef = adminDb.collection('publicSettings').doc('atmosphere');
     const auditRef = adminDb.collection('adminAuditLogs').doc();
     const batch = adminDb.batch();
     batch.set(docRef, nextConfig, { merge: false });
+    batch.set(publicDocRef, nextConfig, { merge: false });
     batch.set(auditRef, {
       action: `atmosphere.${action}`,
       actorUid: caller.uid,

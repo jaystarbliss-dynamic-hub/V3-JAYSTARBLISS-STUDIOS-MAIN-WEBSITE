@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { fetchCachedPublicSetting } from '../../lib/publicSettingsClient';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -210,9 +211,9 @@ export const TypingMastersAcademyCard: React.FC<TypingMastersAcademyCardProps> =
           : ['edclub'];
       let edclubSettings: Record<string, any> | null = null;
       for (const key of settingsKeys) {
-        const snap = await getDoc(doc(db, 'settings', key)).catch(() => null);
-        if (snap?.exists()) {
-          edclubSettings = snap.data() as Record<string, any>;
+        const data = await fetchCachedPublicSetting(key).catch(() => null);
+        if (data) {
+          edclubSettings = data;
           break;
         }
       }

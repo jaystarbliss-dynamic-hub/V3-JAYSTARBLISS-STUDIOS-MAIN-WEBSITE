@@ -1200,13 +1200,31 @@ service cloud.firestore {
     match /page_sections/{document=**} { allow read: if true; allow write: if isAnyAdmin(); }
     match /pages/{document=**} { allow read: if true; allow write: if isAnyAdmin(); }
     match /sections/{document=**} { allow read: if true; allow write: if isAnyAdmin(); }
-    match /settings/{document=**} { allow read: if true; allow write: if isAnyAdmin(); }
+    // Private admin/system settings (strictly admin-only — public contact/branding/banner/atmosphere live in publicSettings)
+    match /settings/{document=**} { allow read, write: if isAnyAdmin(); }
     match /publicSettings/{document=**} { allow read: if true; allow write: if isAnyAdmin(); }
     match /payment_config/{document=**} { allow read: if true; allow write: if isAnyAdmin(); }
-    match /programs/{document=**} { 
+    // Private internal staff & tutor payout splits separated from publicly readable programs docs
+    match /programInternalStaff/{programId} {
+      allow read: if isAnyAdmin() || (
+        isStaffOrTutor() &&
+        request.auth.uid in resource.data.get('assignedTutorIds', [])
+      );
+      allow write: if isAnyAdmin();
+    }
+    match /programs/{programId} {
       allow read: if true;
       allow create, delete: if isAnyAdmin();
       allow update: if isAnyAdmin() || (isTutorOrSuperAdmin() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['curriculumPdfUrl','curriculumTitle','curriculumSummary','curriculum','topics','updatedAt']));
+
+      // Defense-in-depth: any internal subcollection under programs is strictly non-public
+      match /internal/{docId} {
+        allow read: if isAnyAdmin() || (
+          isStaffOrTutor() &&
+          request.auth.uid in resource.data.get('assignedTutorIds', [])
+        );
+        allow write: if isAnyAdmin();
+      }
     }
     match /services/{document=**} { allow read: if true; allow write: if isAnyAdmin(); }
     match /portfolio/{projectId} {

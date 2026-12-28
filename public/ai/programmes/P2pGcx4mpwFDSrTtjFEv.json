@@ -1,0 +1,53 @@
+{
+  "id": "P2pGcx4mpwFDSrTtjFEv",
+  "title": "Python Programming",
+  "slug": "P2pGcx4mpwFDSrTtjFEv",
+  "recordType": "STANDALONE_PROGRAMME",
+  "category": "Technology Programme",
+  "categoryKey": "technology",
+  "track": "Technology Programme",
+  "level": "Technology Programme → Python Programming",
+  "stage": 10,
+  "hierarchyPath": "Technology Programme > Python Programming",
+  "nodeType": "ENROLLABLE",
+  "isEnrollable": true,
+  "shortDescription": "Python Programming Fundamentals & Application Development",
+  "detailedDescription": "Introduce learners to Python as a professional programming language and provide a bridge from visual/web programming into general-purpose software development.",
+  "skillsTaught": [],
+  "learningOutcomes": [],
+  "intendedAgeRange": "Specified on programme details",
+  "schoolClassLevel": "Primary, Secondary & Adult Cohorts where listed",
+  "prerequisites": [],
+  "duration": "8 Weeks",
+  "sessionFrequency": "2 session(s) per week · 60 mins",
+  "deliveryFormat": "Online / Hybrid",
+  "deliveryOptions": [
+    "Public Group Cohort",
+    "1-on-1 Private Mentorship",
+    "Partner School Cohort"
+  ],
+  "publicFee": {
+    "paymentRequirement": "PAID",
+    "amount": 150000,
+    "currency": "NGN",
+    "billingType": "ONE_TIME",
+    "billingInterval": null,
+    "setupFee": null,
+    "feeLabel": "₦150,000",
+    "cadenceLabel": "Per Term / Cohort",
+    "complimentaryTrialActive": false,
+    "complimentarySummary": null
+  },
+  "schedule": "Duration: 8 Weeks · 2x weekly · 60 mins",
+  "location": "Live Interactive Online & Lagos HQ Hybrid Options",
+  "registrationRequirements": [
+    "Published programme tuition required prior to full portal activation."
+  ],
+  "registrationUrl": "https://jaystarblissstudios.com/register?applyProgram=P2pGcx4mpwFDSrTtjFEv&programSlug=P2pGcx4mpwFDSrTtjFEv",
+  "canonicalUrl": "https://jaystarblissstudios.com/programs/P2pGcx4mpwFDSrTtjFEv",
+  "availabilityStatus": "ACTIVE",
+  "applicationsOpen": true,
+  "faqs": [],
+  "updatedAt": "2026-11-09T06:54:44.841Z",
+  "sourceType": "FIRESTORE_PROGRAM"
+}

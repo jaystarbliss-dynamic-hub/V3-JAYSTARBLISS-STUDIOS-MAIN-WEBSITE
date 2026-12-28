@@ -1,0 +1,57 @@
+{
+  "id": "root-technology-programme",
+  "title": "Technology Programme",
+  "slug": "technology-programme",
+  "recordType": "STANDALONE_PROGRAMME",
+  "category": "Technology Programme",
+  "categoryKey": "technology",
+  "track": "Technology Programme",
+  "level": "Stage 1",
+  "stage": 1,
+  "hierarchyPath": "Technology Programme",
+  "nodeType": "HYBRID",
+  "isEnrollable": true,
+  "shortDescription": "Primary programme root for software engineering, web development, digital literacy, coding, and robotics pathways.",
+  "detailedDescription": "Comprehensive technology education spanning foundational digital literacy through full-stack software engineering, Python programming, and embedded robotics.",
+  "skillsTaught": [],
+  "learningOutcomes": [
+    "Understand core software and hardware abstractions",
+    "Develop structured problem-solving habits across programming tracks",
+    "Build and present termly portfolio deliverables"
+  ],
+  "intendedAgeRange": "Specified on programme details",
+  "schoolClassLevel": "Primary, Secondary & Adult Cohorts where listed",
+  "prerequisites": [],
+  "duration": "12 Weeks / Term",
+  "sessionFrequency": "2 session(s) per week · 90 mins",
+  "deliveryFormat": "Online / Hybrid",
+  "deliveryOptions": [
+    "Public Group Cohort",
+    "1-on-1 Private Mentorship",
+    "Partner School Cohort"
+  ],
+  "publicFee": {
+    "paymentRequirement": "PAID",
+    "amount": 35000,
+    "currency": "NGN",
+    "billingType": "ONE_TIME",
+    "billingInterval": null,
+    "setupFee": null,
+    "feeLabel": "₦35,000",
+    "cadenceLabel": "Per Term / Cohort",
+    "complimentaryTrialActive": false,
+    "complimentarySummary": null
+  },
+  "schedule": "Duration: 12 Weeks / Term · 2x weekly · 90 mins",
+  "location": "Live Interactive Online & Lagos HQ Hybrid Options",
+  "registrationRequirements": [
+    "Published programme tuition required prior to full portal activation."
+  ],
+  "registrationUrl": "https://jaystarblissstudios.com/register?applyProgram=root-technology-programme&programSlug=technology-programme",
+  "canonicalUrl": "https://jaystarblissstudios.com/programs/technology-programme",
+  "availabilityStatus": "ACTIVE",
+  "applicationsOpen": true,
+  "faqs": [],
+  "updatedAt": "2026-10-15T09:30:00.000Z",
+  "sourceType": "FIRESTORE_PROGRAM"
+}

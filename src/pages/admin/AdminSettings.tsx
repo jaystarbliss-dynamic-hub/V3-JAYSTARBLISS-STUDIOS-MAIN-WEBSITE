@@ -57,8 +57,15 @@ import { PasswordResetEmailTemplate } from '../../components/email/PasswordReset
 import { logBannerDiagnostic } from '../../lib/bannerDiagnostics';
 import { MARQUEE_BANNER_CACHE_KEY } from '../../components/ui/MarqueeBanner';
 import AdminAtmosphereSettingsPanel from '../../components/admin/AdminAtmosphereSettingsPanel';
+import AdminSecurityMigrationPanel from '../../components/admin/AdminSecurityMigrationPanel';
 import AccountSignInMethods from '../../components/portal/AccountSignInMethods';
 import { SystemSecurityWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
+import {
+  pickPublicBannerSettings,
+  pickPublicCloudinarySettings,
+  pickPublicGlobalSettings,
+} from '../../lib/publicSettings';
+import { invalidatePublicSettingsCache } from '../../lib/publicSettingsClient';
 
 type SettingsTab = 'general' | 'communications' | 'homepage' | 'atmosphere' | 'integrations' | 'advanced';
 
@@ -297,17 +304,37 @@ const AdminSettings: React.FC = () => {
 
       await setDoc(settingsRef, safeGlobalPayload, { merge: true });
 
-      // Save Banner configuration to settings/banner
-      const bannerRef = doc(db, 'settings', 'banner');
+      // Mirror strictly allowlisted public branding & contact fields to publicSettings/global
       await setDoc(
-        bannerRef,
+        doc(db, 'publicSettings', 'global'),
         {
-          ...banner,
-          updatedAt: serverTimestamp(),
-          updatedBy: user?.uid || 'unknown'
+          ...pickPublicGlobalSettings(settings),
+          updatedAt: serverTimestamp()
         },
-        { merge: true }
+        { merge: false }
       );
+
+      // Save Banner configuration to settings/banner and publicSettings/banner
+      const bannerRef = doc(db, 'settings', 'banner');
+      await Promise.all([
+        setDoc(
+          bannerRef,
+          {
+            ...banner,
+            updatedAt: serverTimestamp(),
+            updatedBy: user?.uid || 'unknown'
+          },
+          { merge: true }
+        ),
+        setDoc(
+          doc(db, 'publicSettings', 'banner'),
+          {
+            ...pickPublicBannerSettings(banner),
+            updatedAt: serverTimestamp()
+          },
+          { merge: false }
+        )
+      ]);
 
       try {
         sessionStorage.removeItem(MARQUEE_BANNER_CACHE_KEY);
@@ -315,7 +342,7 @@ const AdminSettings: React.FC = () => {
         // ignore storage errors
       }
       logBannerDiagnostic('AdminSettings', 'marquee_banner_saved', {
-        docPath: 'settings/banner',
+        docPath: 'publicSettings/banner',
         enabled: banner.enabled,
         variant: banner.variant,
         speed: banner.speed,
@@ -326,20 +353,34 @@ const AdminSettings: React.FC = () => {
 
       // Save public Cloudinary configuration only; scrub any legacy secret fields
       const cloudinaryRef = doc(db, 'settings', 'cloudinary');
-      await setDoc(
-        cloudinaryRef,
-        {
-          cloudName: settings.cloudinaryCloudName || 'jaystarbliss',
-          uploadPreset: settings.cloudinaryUploadPreset || 'jaystarbliss_cms',
-          apiSecret: deleteField(),
-          apiKey: deleteField(),
-          updatedAt: serverTimestamp()
-        },
-        { merge: true }
-      );
+      const publicCloudConfig = pickPublicCloudinarySettings({
+        cloudName: settings.cloudinaryCloudName,
+        uploadPreset: settings.cloudinaryUploadPreset
+      });
+      await Promise.all([
+        setDoc(
+          cloudinaryRef,
+          {
+            ...publicCloudConfig,
+            apiSecret: deleteField(),
+            apiKey: deleteField(),
+            updatedAt: serverTimestamp()
+          },
+          { merge: true }
+        ),
+        setDoc(
+          doc(db, 'publicSettings', 'cloudinary'),
+          {
+            ...publicCloudConfig,
+            updatedAt: serverTimestamp()
+          },
+          { merge: false }
+        )
+      ]);
 
       localStorage.setItem('cloudinary_cloud_name', settings.cloudinaryCloudName);
       localStorage.setItem('cloudinary_upload_preset', settings.cloudinaryUploadPreset);
+      invalidatePublicSettingsCache();
 
       setHasUnsavedChanges(false);
       setMessage({ type: 'success', text: 'All platform settings saved successfully.' });
@@ -1737,6 +1778,9 @@ const AdminSettings: React.FC = () => {
         {/* ================= ADVANCED SYSTEM TOOLS TAB (SUPER ADMIN ONLY) ================= */}
         {activeTab === 'advanced' && (
           <div className="space-y-4">
+            {/* Firestore Security & Data Hardening Migration */}
+            <AdminSecurityMigrationPanel />
+
             {/* Dual-Database Failover & Incremental Outbox Replication */}
             <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 md:p-6">
               <div className="flex flex-col lg:flex-row gap-6 lg:gap-10">

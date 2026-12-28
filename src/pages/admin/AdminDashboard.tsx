@@ -512,14 +512,18 @@ const AdminDashboard: React.FC = () => {
     }
     setSavingEdclub(true);
     try {
-      await setDoc(doc(db, 'settings', 'edclub'), {
+      const edclubPayload = {
         portalUrl: clean,
         bannerUrl: edclubBannerInput.trim(),
         title: edclubTitle.trim() || 'Keyboarding & Speed Typing Hub',
         subtitle: edclubSubtitle.trim() || 'Touch Typing Foundations • Home Row & Punctuation',
         name: 'Jaystarbliss Studios • Typing Masters Academy',
         updatedAt: serverTimestamp()
-      }, { merge: true });
+      };
+      await Promise.all([
+        setDoc(doc(db, 'settings', 'edclub'), edclubPayload, { merge: true }),
+        setDoc(doc(db, 'publicSettings', 'edclub'), edclubPayload, { merge: true }),
+      ]);
       setEdclubUrl(clean);
       setEdclubBannerUrl(edclubBannerInput.trim());
       setIsEditingEdclub(false);

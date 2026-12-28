@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { doc, getDoc } from 'firebase/firestore';
 import {
   ChevronDown,
   Cookie,
@@ -11,7 +10,7 @@ import {
 } from 'lucide-react';
 import MainLayout from '../layout/MainLayout';
 import SEO from '../ui/SEO';
-import { db } from '../../lib/firebase';
+import { fetchCachedPublicSetting } from '../../lib/publicSettingsClient';
 import {
   CANONICAL_LEGAL_IDENTITY,
   LEGAL_EFFECTIVE_DATE,
@@ -169,9 +168,9 @@ const LegalDocumentShell: React.FC<LegalDocumentShellProps> = ({
     let active = true;
     const loadIdentity = async () => {
       try {
-        const snap = await getDoc(doc(db, 'settings', 'global'));
-        if (active && snap.exists()) {
-          setIdentity(resolveLegalIdentity(snap.data()));
+        const data = await fetchCachedPublicSetting('global');
+        if (active && data) {
+          setIdentity(resolveLegalIdentity(data));
         }
       } catch {
         // Keep canonical legal identity fallback

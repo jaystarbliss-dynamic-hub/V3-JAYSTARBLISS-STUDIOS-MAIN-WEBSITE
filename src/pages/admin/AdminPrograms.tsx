@@ -17,6 +17,15 @@ import type {
 } from '../../components/admin/programs-preview/types';
 import { ProgramsCoursesPreviewPage } from './ProgramsCoursesPreviewPage';
 import { LearningOperationsWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
+import { AdminAiKnowledgePanel } from '../../components/admin/AdminAiKnowledgePanel';
+import {
+  fetchAllProgramInternalStaffMap,
+  isCorruptedLegacyProgramSlug,
+  PROGRAM_INTERNAL_STAFF_COLLECTION,
+  saveProgramInternalStaff,
+  slugifyCleanProgramTitle,
+  splitPublicProgramPayload,
+} from '../../lib/programInternalStaff';
 
 function toPreviewProgramRecord(id: string, raw: Record<string, any>): PreviewProgramRecord {
   const base = normalizeProgramRecord(id, raw);
@@ -134,12 +143,24 @@ export const AdminPrograms: React.FC = () => {
     setProgramsError(null);
     setProposalsError(null);
 
+    const staffMapPromise = fetchAllProgramInternalStaffMap(db);
+
     const unsubPrograms = onSnapshot(
       query(collection(db, 'programs'), limit(250)),
-      (snap) => {
-        const docs = snap.docs.map((d) =>
-          toPreviewProgramRecord(d.id, d.data() as Record<string, any>)
-        );
+      async (snap) => {
+        const staffMap = await staffMapPromise;
+        const docs = snap.docs.map((d) => {
+          const raw = d.data() as Record<string, any>;
+          const staff = staffMap.get(d.id);
+          const mergedRaw = staff
+            ? {
+                ...raw,
+                tutorAssignments: staff.tutorAssignments,
+                assignedTutorIds: staff.assignedTutorIds,
+              }
+            : raw;
+          return toPreviewProgramRecord(d.id, mergedRaw);
+        });
         setLivePrograms(recalculateHierarchyMetadata(docs));
         setProgramsError(null);
         setProgramsLoading(false);
@@ -185,15 +206,24 @@ export const AdminPrograms: React.FC = () => {
   }, []);
 
   const handlePersistProgram = useCallback(async (prog: PreviewProgramRecord) => {
-    const cleanPayload = JSON.parse(
+    const safeSlug = isCorruptedLegacyProgramSlug(prog.slug)
+      ? slugifyCleanProgramTitle(prog.title, prog.id)
+      : prog.slug;
+    const rawClean = JSON.parse(
       JSON.stringify({
         ...prog,
+        slug: safeSlug,
         hasCodingLab: Boolean(prog.hasCodingLab),
         hasEdclub: Boolean(prog.hasEdclub),
         hasEdClub: Boolean(prog.hasEdclub),
       })
     );
-    await setDoc(doc(db, 'programs', prog.id), cleanPayload, { merge: true });
+    const { publicPayload, tutorAssignments, assignedTutorIds } =
+      splitPublicProgramPayload(rawClean);
+    await Promise.all([
+      setDoc(doc(db, 'programs', prog.id), publicPayload, { merge: true }),
+      saveProgramInternalStaff(db, prog.id, tutorAssignments, assignedTutorIds),
+    ]);
   }, []);
 
   const handlePersistProposal = useCallback(async (prop: PreviewProposalRecord) => {
@@ -206,16 +236,33 @@ export const AdminPrograms: React.FC = () => {
   const handlePersistBatchPrograms = useCallback(
     async (progs: PreviewProgramRecord[]) => {
       const batch = writeBatch(db);
-      progs.slice(0, 400).forEach((p) => {
+      const nowIso = new Date().toISOString();
+      progs.slice(0, 200).forEach((p) => {
+        const safeSlug = isCorruptedLegacyProgramSlug(p.slug)
+          ? slugifyCleanProgramTitle(p.title, p.id)
+          : p.slug;
         const clean = JSON.parse(
           JSON.stringify({
             ...p,
+            slug: safeSlug,
             hasCodingLab: Boolean(p.hasCodingLab),
             hasEdclub: Boolean(p.hasEdclub),
             hasEdClub: Boolean(p.hasEdclub),
           })
         );
-        batch.set(doc(db, 'programs', p.id), clean, { merge: true });
+        const { publicPayload, tutorAssignments, assignedTutorIds } =
+          splitPublicProgramPayload(clean);
+        batch.set(doc(db, 'programs', p.id), publicPayload, { merge: true });
+        batch.set(
+          doc(db, PROGRAM_INTERNAL_STAFF_COLLECTION, p.id),
+          {
+            programId: p.id,
+            tutorAssignments,
+            assignedTutorIds,
+            updatedAt: nowIso,
+          },
+          { merge: true }
+        );
       });
       await batch.commit();
     },
@@ -225,6 +272,7 @@ export const AdminPrograms: React.FC = () => {
   return (
     <div className="space-y-4">
       <LearningOperationsWorkspaceNav />
+      <AdminAiKnowledgePanel livePrograms={livePrograms} />
       <ProgramsCoursesPreviewPage
         embeddedInAdminLayout={true}
         externalPrograms={livePrograms}

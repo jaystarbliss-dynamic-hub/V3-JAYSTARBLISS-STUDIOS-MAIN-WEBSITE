@@ -1,0 +1,53 @@
+{
+  "id": "vhkuLgtIWvclywsbHIQS",
+  "title": "DIGITAL LITERACY (JUNIOR)",
+  "slug": "vhkuLgtIWvclywsbHIQS",
+  "recordType": "STANDALONE_PROGRAMME",
+  "category": "Technology Programme",
+  "categoryKey": "technology",
+  "track": "Technology Programme",
+  "level": "Technology Programme → DIGITAL LITERACY (JUNIOR)",
+  "stage": 1,
+  "hierarchyPath": "Technology Programme > DIGITAL LITERACY (JUNIOR)",
+  "nodeType": "ENROLLABLE",
+  "isEnrollable": true,
+  "shortDescription": "Build strong confidence in computer skills and other related concepts",
+  "detailedDescription": "School edition on digital literacy for students to build professional typing skills, strong foundations in computer utility and internet access",
+  "skillsTaught": [],
+  "learningOutcomes": [],
+  "intendedAgeRange": "Specified on programme details",
+  "schoolClassLevel": "Primary, Secondary & Adult Cohorts where listed",
+  "prerequisites": [],
+  "duration": "8 Weeks",
+  "sessionFrequency": "2 session(s) per week · 60 mins",
+  "deliveryFormat": "Online / Hybrid",
+  "deliveryOptions": [
+    "Public Group Cohort",
+    "1-on-1 Private Mentorship",
+    "Partner School Cohort"
+  ],
+  "publicFee": {
+    "paymentRequirement": "PAID",
+    "amount": 40000,
+    "currency": "NGN",
+    "billingType": "ONE_TIME",
+    "billingInterval": null,
+    "setupFee": null,
+    "feeLabel": "₦40,000",
+    "cadenceLabel": "Per Term / Cohort",
+    "complimentaryTrialActive": false,
+    "complimentarySummary": null
+  },
+  "schedule": "Duration: 8 Weeks · 2x weekly · 60 mins",
+  "location": "Live Interactive Online & Lagos HQ Hybrid Options",
+  "registrationRequirements": [
+    "Published programme tuition required prior to full portal activation."
+  ],
+  "registrationUrl": "https://jaystarblissstudios.com/register?applyProgram=vhkuLgtIWvclywsbHIQS&programSlug=vhkuLgtIWvclywsbHIQS",
+  "canonicalUrl": "https://jaystarblissstudios.com/programs/vhkuLgtIWvclywsbHIQS",
+  "availabilityStatus": "ACTIVE",
+  "applicationsOpen": true,
+  "faqs": [],
+  "updatedAt": "2026-11-09T06:53:06.131Z",
+  "sourceType": "FIRESTORE_PROGRAM"
+}

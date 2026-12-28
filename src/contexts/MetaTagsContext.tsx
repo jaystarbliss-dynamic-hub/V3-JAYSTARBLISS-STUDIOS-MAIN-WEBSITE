@@ -75,6 +75,12 @@ const ROUTE_META_MAP: Record<string, MetaData> = {
     keywords: 'Jaystarbliss FAQ, coding class admission questions, school partnership costs',
     type: 'website'
   },
+  '/help': {
+    title: `${BRAND_NAME} | Help Centre & Documentation`,
+    description: 'Search official Jaystarbliss Studios guides, student/parent/school portal help, programme fees, and step-by-step troubleshooting playbooks.',
+    keywords: 'Jaystarbliss Help Centre, portal guide, programme enrolment help, login troubleshooting',
+    type: 'website'
+  },
   '/contact': {
     title: `${BRAND_NAME} | Contact Us & Studio Location`,
     description: 'Get in touch with Jaystarbliss Studios. Book a consultation, visit our studio in Lagos, or reach out via WhatsApp, phone, or email.',
@@ -215,6 +221,13 @@ export const MetaTagsProvider: React.FC<{ children: ReactNode }> = ({ children }
         title: `${BRAND_NAME} | Service Details & Capabilities`,
         description: 'Discover specialized digital solutions, engineering specs, and project deliverables from Jaystarbliss Studios.',
         type: 'website' as const
+      };
+    }
+    if (pathname.startsWith('/help/')) {
+      return {
+        title: `${BRAND_NAME} | Help Centre Guide`,
+        description: 'Official documentation and step-by-step troubleshooting playbook from Jaystarbliss Studios.',
+        type: 'article' as const
       };
     }
     if (pathname.startsWith('/blog/')) {

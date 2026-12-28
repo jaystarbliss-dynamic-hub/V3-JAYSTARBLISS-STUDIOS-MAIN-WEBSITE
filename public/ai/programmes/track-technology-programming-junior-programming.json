@@ -1,0 +1,82 @@
+{
+  "id": "ecosystem-tech-programming-junior-programming",
+  "title": "School of Technology & Programming: Junior Programming Pathway",
+  "slug": "track-technology-programming-junior-programming",
+  "recordType": "CURRICULUM_PATHWAY",
+  "category": "School of Technology & Programming",
+  "categoryKey": "technology",
+  "track": "Junior Programming Pathway",
+  "level": "Level 1 (Foundations & Scratch) -> Level 2 (Web Foundations) -> Level 3 (Creative JavaScript) -> Level 4 (Python Foundations) -> Level 5 (Junior Developer)",
+  "stage": null,
+  "hierarchyPath": "School of Technology & Programming > Junior Programming Pathway",
+  "nodeType": "HYBRID",
+  "isEnrollable": true,
+  "shortDescription": "Transition from visual block logic to real web code and Python fundamentals.",
+  "detailedDescription": "Transition from visual block logic to real web code and Python fundamentals. Levels covered: Level 1 (Foundations & Scratch) -> Level 2 (Web Foundations) -> Level 3 (Creative JavaScript) -> Level 4 (Python Foundations) -> Level 5 (Junior Developer). Stages framework spans Discover, Build, Apply, Create, and Master.",
+  "skillsTaught": [
+    "Computational algorithms",
+    "Variables & operators",
+    "Game mechanics & physics",
+    "Score systems",
+    "HTML5 page structure",
+    "CSS3 styling & colors",
+    "Responsive layouts",
+    "Publishing web pages",
+    "JS syntax & data types",
+    "DOM manipulation",
+    "Event listeners",
+    "Interactive browser games",
+    "Variables, lists & loops",
+    "Functions & logic branches",
+    "Turtle graphics",
+    "Text-based adventure games",
+    "Multi-page web applications",
+    "Game development capstone",
+    "Mini utility tools",
+    "Junior developer portfolio"
+  ],
+  "learningOutcomes": [
+    "Level 1: Foundations & Scratch",
+    "Level 2: Web Foundations",
+    "Level 3: Creative JavaScript",
+    "Level 4: Python Foundations",
+    "Level 5: Junior Developer"
+  ],
+  "intendedAgeRange": "Ages 7–11",
+  "schoolClassLevel": "Ages 7–11",
+  "prerequisites": [
+    "Matched to learner age and diagnostic starting level during admission"
+  ],
+  "duration": "Multi-level progressive track (termly or modular progression)",
+  "sessionFrequency": "1–3 sessions weekly (Public Group, Private Mentorship, or School Cohort)",
+  "deliveryFormat": "Live Interactive Online & Physical Lagos / Partner School Options",
+  "deliveryOptions": [
+    "Public Group Cohort",
+    "1-on-1 Private Mentorship",
+    "Partner School Cohort"
+  ],
+  "publicFee": {
+    "paymentRequirement": "UNSPECIFIED",
+    "amount": null,
+    "currency": "NGN",
+    "billingType": "UNSPECIFIED",
+    "billingInterval": null,
+    "setupFee": null,
+    "feeLabel": "See specific course page or request admissions quote",
+    "cadenceLabel": "Varies by chosen stage and delivery mode (Group, 1-on-1, or School)",
+    "complimentaryTrialActive": false,
+    "complimentarySummary": null
+  },
+  "schedule": "Flexible weekday afternoons, evenings, and Saturday cohorts",
+  "location": "Live Interactive Online & Lagos, Nigeria HQ",
+  "registrationRequirements": [
+    "Select this academy track on /programs or /register and complete learner placement."
+  ],
+  "registrationUrl": "https://jaystarblissstudios.com/register",
+  "canonicalUrl": "https://jaystarblissstudios.com/programs?school=technology-programming#school-hub",
+  "availabilityStatus": "ACTIVE",
+  "applicationsOpen": true,
+  "faqs": [],
+  "updatedAt": "2026-12-28T13:14:19.643Z",
+  "sourceType": "ECOSYSTEM_TRACK"
+}

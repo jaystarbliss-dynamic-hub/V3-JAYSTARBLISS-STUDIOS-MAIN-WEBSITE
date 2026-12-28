@@ -29,6 +29,7 @@ import { FintechWalletCard } from '../../components/portal/FintechWalletCard';
 import { FintechWithdrawalModal } from '../../components/portal/FintechWithdrawalModal';
 import { PaystackPaymentReviewModal } from '../../components/portal/PaystackPaymentReviewModal';
 import { TutorProgrammeEarningsPanel } from '../../components/portal/TutorProgrammeEarningsPanel';
+import { fetchTutorAssignedProgramStaffMap } from '../../lib/programInternalStaff';
 import {
   BillingEditorialShell,
   type BillingSubTab,
@@ -466,7 +467,7 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
           const needsProgEarnings = !Array.isArray(result.programmeTutorEarnings);
           const needsAssignedSplits = !Array.isArray(result.assignedProgrammeSplits);
           if (needsProgEarnings || needsAssignedSplits) {
-            const [progEarningsSnap, progsSnap] = await Promise.all([
+            const [progEarningsSnap, progsSnap, staffSplitsMap] = await Promise.all([
               getDocs(
                 query(
                   collection(db, 'programmeTutorEarnings'),
@@ -475,6 +476,9 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                 )
               ).catch(() => ({ docs: [] } as any)),
               getDocs(query(collection(db, 'programs'), limit(300))).catch(() => ({ docs: [] } as any)),
+              needsAssignedSplits
+                ? fetchTutorAssignedProgramStaffMap(db, currentUser.uid)
+                : Promise.resolve(new Map()),
             ]);
             const fallbackEarnings = (progEarningsSnap.docs || [])
               .map((d: any) => {
@@ -495,9 +499,10 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
               const splits: any[] = [];
               (progsSnap.docs || []).forEach((d: any) => {
                 const raw = d.data();
-                const assigned = normalizeProgrammeTutorAssignmentsClient(raw.tutorAssignments).find(
-                  (a) => a.tutorId === currentUser.uid
-                );
+                const staffDoc = staffSplitsMap.get(d.id);
+                const assigned = normalizeProgrammeTutorAssignmentsClient(
+                  staffDoc?.tutorAssignments ?? raw.tutorAssignments
+                ).find((a) => a.tutorId === currentUser.uid);
                 if (!assigned) return;
                 const fee =
                   Number(raw.publicGroupPricing?.amount ?? raw.pricingConfig?.amount ?? raw.price ?? 0) || 0;

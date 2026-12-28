@@ -78,13 +78,13 @@ const mergeClientConfig = (raw: Record<string, any> | undefined): PaymentConfig 
 
 export const getClientPaymentConfig = async (): Promise<PaymentConfig> => {
   try {
-    const configSnap = await getDoc(doc(db, 'settings', 'billing'));
-    if (configSnap.exists()) {
-      return mergeClientConfig(configSnap.data());
+    const publicSnap = await getDoc(doc(db, 'payment_config', 'settings')).catch(() => null);
+    if (publicSnap?.exists()) {
+      return mergeClientConfig(publicSnap.data());
     }
-    const legacySnap = await getDoc(doc(db, 'payment_config', 'settings'));
-    if (legacySnap.exists()) {
-      return mergeClientConfig(legacySnap.data());
+    const adminSnap = await getDoc(doc(db, 'settings', 'billing')).catch(() => null);
+    if (adminSnap?.exists()) {
+      return mergeClientConfig(adminSnap.data());
     }
   } catch (err) {
     console.warn('Direct payment config fetch notice:', err);

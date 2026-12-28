@@ -1,5 +1,4 @@
-import { doc, getDoc } from 'firebase/firestore';
-import { db } from './firebase';
+import { fetchCachedPublicSetting } from './publicSettingsClient';
 
 export interface CloudinaryConfig {
   cloudName: string;
@@ -30,10 +29,8 @@ export const getCloudinaryConfig = async (): Promise<CloudinaryConfig> => {
   }
 
   try {
-    const configRef = doc(db, 'publicSettings', 'cloudinary');
-    const snap = await getDoc(configRef);
-    if (snap.exists()) {
-      const data = snap.data();
+    const data = await fetchCachedPublicSetting('cloudinary', 30 * 60 * 1000);
+    if (data) {
       const cloudName = typeof data.cloudName === 'string' ? data.cloudName.trim() : '';
       const uploadPreset = typeof data.uploadPreset === 'string' ? data.uploadPreset.trim() : '';
 

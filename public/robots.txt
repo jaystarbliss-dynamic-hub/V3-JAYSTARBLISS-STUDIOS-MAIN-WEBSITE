@@ -1,8 +1,16 @@
 # Robots.txt for Jaystarbliss Studios (https://jaystarblissstudios.com)
-# Allow search engines and Googlebot/Googlebot-Image to index public pages and favicons
+# Policy: Allow search engines and AI search/retrieval crawlers across public pages & /ai/ static endpoints.
+# Block AI model-training scrapers and always protect private portals/admin/registration paths.
 
 User-agent: *
 Allow: /
+Allow: /help
+Allow: /programs
+Allow: /services
+Allow: /llms.txt
+Allow: /llms-full.txt
+Allow: /openapi.json
+Allow: /ai/
 Allow: /favicon.ico
 Allow: /favicon.png
 Allow: /favicon.svg
@@ -13,6 +21,71 @@ Allow: /site.webmanifest
 Disallow: /admin
 Disallow: /portal
 Disallow: /register
+
+# Allowed AI Search & Live Retrieval Agents
+User-agent: OAI-SearchBot
+Allow: /
+Disallow: /admin
+Disallow: /portal
+Disallow: /register
+
+User-agent: ChatGPT-User
+Allow: /
+Disallow: /admin
+Disallow: /portal
+Disallow: /register
+
+User-agent: PerplexityBot
+Allow: /
+Disallow: /admin
+Disallow: /portal
+Disallow: /register
+
+User-agent: Claude-SearchBot
+Allow: /
+Disallow: /admin
+Disallow: /portal
+Disallow: /register
+
+User-agent: Claude-User
+Allow: /
+Disallow: /admin
+Disallow: /portal
+Disallow: /register
+
+User-agent: DuckAssistBot
+Allow: /
+Disallow: /admin
+Disallow: /portal
+Disallow: /register
+
+# Blocked AI Model-Training Scrapers
+User-agent: GPTBot
+Disallow: /
+
+User-agent: CCBot
+Disallow: /
+
+User-agent: Google-Extended
+Disallow: /
+
+User-agent: ClaudeBot
+Disallow: /
+
+User-agent: anthropic-ai
+Disallow: /
+
+User-agent: Bytespider
+Disallow: /
+
+User-agent: Applebot-Extended
+Disallow: /
+
+User-agent: Meta-ExternalAgent
+Disallow: /
+
+User-agent: Amazonbot
+Disallow: /
 
 # Googlebot Image Crawler (Required for Google Search Favicon & Images)
 User-agent: Googlebot-Image
@@ -27,10 +100,17 @@ Allow: /*.ico$
 Allow: /*.png$
 Allow: /*.svg$
 Allow: /*.webp$
+Disallow: /admin
+Disallow: /portal
+Disallow: /register
 
 # Googlebot specific
 User-agent: Googlebot
 Allow: /
+Allow: /llms.txt
+Allow: /llms-full.txt
+Allow: /ai/
+Allow: /help
 Allow: /favicon.ico
 Allow: /favicon.png
 Allow: /favicon.svg
@@ -46,10 +126,17 @@ Allow: /*.svg$
 Allow: /*.webp$
 Allow: /*.css$
 Allow: /*.js$
+Disallow: /admin
+Disallow: /portal
+Disallow: /register
 
 # Bingbot specific
 User-agent: Bingbot
 Allow: /
+Allow: /llms.txt
+Allow: /llms-full.txt
+Allow: /ai/
+Allow: /help
 Allow: /favicon.ico
 Allow: /favicon.png
 Allow: /favicon.svg
@@ -64,6 +151,10 @@ Allow: /*.svg$
 Allow: /*.webp$
 Allow: /*.css$
 Allow: /*.js$
+Disallow: /admin
+Disallow: /portal
+Disallow: /register
 
-# Sitemap declaration
+# Sitemap declarations
 Sitemap: https://jaystarblissstudios.com/sitemap.xml
+Sitemap: https://jaystarblissstudios.com/ai/sitemap.xml

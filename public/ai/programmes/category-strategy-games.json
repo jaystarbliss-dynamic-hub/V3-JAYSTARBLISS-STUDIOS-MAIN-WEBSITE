@@ -1,0 +1,158 @@
+{
+  "version": "jbs-kb-2026-12-28",
+  "generatedAt": "2026-12-28T13:14:19.643Z",
+  "categoryKey": "strategy-games",
+  "category": "School of Strategy & Games",
+  "count": 2,
+  "programmes": [
+    {
+      "id": "ecosystem-strategy-games-chess-pathway",
+      "title": "School of Strategy & Games: Chess Mastery Pathway",
+      "slug": "track-strategy-games-chess-pathway",
+      "recordType": "CURRICULUM_PATHWAY",
+      "category": "School of Strategy & Games",
+      "categoryKey": "strategy-games",
+      "track": "Chess Mastery Pathway",
+      "level": "Beginner (Chess Explorer) -> Intermediate (Tactical Thinker) -> Advanced (Strategic Player) -> Competitive (Tournament Competitor)",
+      "stage": null,
+      "hierarchyPath": "School of Strategy & Games > Chess Mastery Pathway",
+      "nodeType": "HYBRID",
+      "isEnrollable": true,
+      "shortDescription": "From first checkmate to rated tournament competitors.",
+      "detailedDescription": "From first checkmate to rated tournament competitors. Levels covered: Beginner (Chess Explorer) -> Intermediate (Tactical Thinker) -> Advanced (Strategic Player) -> Competitive (Tournament Competitor). Stages framework spans Discover, Build, Apply, Create, and Master.",
+      "skillsTaught": [
+        "Board geometry & piece movements",
+        "Check, checkmate & stalemate",
+        "Value of pieces & basic captures",
+        "The scholar’s mate & defense",
+        "Forks, pins, skewers & double attacks",
+        "Removing the defender & deflection",
+        "Fundamental checkmate patterns (Ladder, Queen, Rook)",
+        "Opening principles",
+        "Pawn structures & outposts",
+        "Open files & rook placement",
+        "King & pawn endgames",
+        "Transitioning from opening to middlegame",
+        "In-depth opening repertoires (Italian, Sicilian, Queen’s Gambit)",
+        "Complex endgame technique (Lucena, Philidor)",
+        "Time management & score notation",
+        "Psychology of competition"
+      ],
+      "learningOutcomes": [
+        "Beginner: Chess Explorer",
+        "Intermediate: Tactical Thinker",
+        "Advanced: Strategic Player",
+        "Competitive: Tournament Competitor"
+      ],
+      "intendedAgeRange": "Ages 5 to Adults",
+      "schoolClassLevel": "Ages 5 to Adults",
+      "prerequisites": [
+        "Matched to learner age and diagnostic starting level during admission"
+      ],
+      "duration": "Multi-level progressive track (termly or modular progression)",
+      "sessionFrequency": "1–3 sessions weekly (Public Group, Private Mentorship, or School Cohort)",
+      "deliveryFormat": "Live Interactive Online & Physical Lagos / Partner School Options",
+      "deliveryOptions": [
+        "Public Group Cohort",
+        "1-on-1 Private Mentorship",
+        "Partner School Cohort"
+      ],
+      "publicFee": {
+        "paymentRequirement": "UNSPECIFIED",
+        "amount": null,
+        "currency": "NGN",
+        "billingType": "UNSPECIFIED",
+        "billingInterval": null,
+        "setupFee": null,
+        "feeLabel": "See specific course page or request admissions quote",
+        "cadenceLabel": "Varies by chosen stage and delivery mode (Group, 1-on-1, or School)",
+        "complimentaryTrialActive": false,
+        "complimentarySummary": null
+      },
+      "schedule": "Flexible weekday afternoons, evenings, and Saturday cohorts",
+      "location": "Live Interactive Online & Lagos, Nigeria HQ",
+      "registrationRequirements": [
+        "Select this academy track on /programs or /register and complete learner placement."
+      ],
+      "registrationUrl": "https://jaystarblissstudios.com/register",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=strategy-games#school-hub",
+      "availabilityStatus": "ACTIVE",
+      "applicationsOpen": true,
+      "faqs": [],
+      "updatedAt": "2026-12-28T13:14:19.643Z",
+      "sourceType": "ECOSYSTEM_TRACK"
+    },
+    {
+      "id": "ecosystem-strategy-games-scrabble-pathway",
+      "title": "School of Strategy & Games: Scrabble & Word Strategy Pathway",
+      "slug": "track-strategy-games-scrabble-pathway",
+      "recordType": "CURRICULUM_PATHWAY",
+      "category": "School of Strategy & Games",
+      "categoryKey": "strategy-games",
+      "track": "Scrabble & Word Strategy Pathway",
+      "level": "Level 1 (Word Explorer) -> Level 2 (Board Strategist) -> Level 3 (Competitive Scrabble Player)",
+      "stage": null,
+      "hierarchyPath": "School of Strategy & Games > Scrabble & Word Strategy Pathway",
+      "nodeType": "HYBRID",
+      "isEnrollable": true,
+      "shortDescription": "Vocabulary expansion, board geometry strategy, probability, and tournament rack balance.",
+      "detailedDescription": "Vocabulary expansion, board geometry strategy, probability, and tournament rack balance. Levels covered: Level 1 (Word Explorer) -> Level 2 (Board Strategist) -> Level 3 (Competitive Scrabble Player). Stages framework spans Discover, Build, Apply, Create, and Master.",
+      "skillsTaught": [
+        "Rules of Scrabble & tile values",
+        "Prefixes, suffixes & word stems",
+        "High-frequency 2-letter & 3-letter word lists",
+        "Board bonus navigation",
+        "Parallel word plays & hooks",
+        "Triple word score defense",
+        "Rack balancing (Vowels vs. Consonants)",
+        "Anagramming 7-letter bingo words",
+        "Tile tracking & opponent deduction",
+        "Endgame tracking & lockouts",
+        "Probability of drawing key letters",
+        "Tournament clock management"
+      ],
+      "learningOutcomes": [
+        "Level 1: Word Explorer",
+        "Level 2: Board Strategist",
+        "Level 3: Competitive Scrabble Player"
+      ],
+      "intendedAgeRange": "Ages 7 to Adults",
+      "schoolClassLevel": "Ages 7 to Adults",
+      "prerequisites": [
+        "Matched to learner age and diagnostic starting level during admission"
+      ],
+      "duration": "Multi-level progressive track (termly or modular progression)",
+      "sessionFrequency": "1–3 sessions weekly (Public Group, Private Mentorship, or School Cohort)",
+      "deliveryFormat": "Live Interactive Online & Physical Lagos / Partner School Options",
+      "deliveryOptions": [
+        "Public Group Cohort",
+        "1-on-1 Private Mentorship",
+        "Partner School Cohort"
+      ],
+      "publicFee": {
+        "paymentRequirement": "UNSPECIFIED",
+        "amount": null,
+        "currency": "NGN",
+        "billingType": "UNSPECIFIED",
+        "billingInterval": null,
+        "setupFee": null,
+        "feeLabel": "See specific course page or request admissions quote",
+        "cadenceLabel": "Varies by chosen stage and delivery mode (Group, 1-on-1, or School)",
+        "complimentaryTrialActive": false,
+        "complimentarySummary": null
+      },
+      "schedule": "Flexible weekday afternoons, evenings, and Saturday cohorts",
+      "location": "Live Interactive Online & Lagos, Nigeria HQ",
+      "registrationRequirements": [
+        "Select this academy track on /programs or /register and complete learner placement."
+      ],
+      "registrationUrl": "https://jaystarblissstudios.com/register",
+      "canonicalUrl": "https://jaystarblissstudios.com/programs?school=strategy-games#school-hub",
+      "availabilityStatus": "ACTIVE",
+      "applicationsOpen": true,
+      "faqs": [],
+      "updatedAt": "2026-12-28T13:14:19.643Z",
+      "sourceType": "ECOSYSTEM_TRACK"
+    }
+  ]
+}

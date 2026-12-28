@@ -1,5 +1,9 @@
-import { doc, getDoc, onSnapshot, setDoc, type Unsubscribe } from 'firebase/firestore';
+import { doc, setDoc, type Unsubscribe } from 'firebase/firestore';
 import { auth, db, getDatabaseHeaders } from '../lib/firebase';
+import {
+  fetchCachedPublicSetting,
+  invalidatePublicSettingsCache,
+} from '../lib/publicSettingsClient';
 import {
   DEFAULT_ATMOSPHERE_CONFIG,
   sanitizeAtmosphereConfig,
@@ -7,6 +11,8 @@ import {
 } from '../../api/_lib/atmosphere';
 
 const LOCAL_CACHE_KEY = 'jdi_atmosphere_config_cache_v1';
+const ATMOSPHERE_UPDATED_EVENT = 'jdi:atmosphere-config-updated';
+const ATMOSPHERE_SESSION_TTL_MS = 10 * 60 * 1000; // 10 minutes per session
 
 function readCachedAtmosphere(): AtmosphereConfig | null {
   if (typeof window === 'undefined') return null;
@@ -28,15 +34,27 @@ function writeCachedAtmosphere(cfg: AtmosphereConfig): void {
   }
 }
 
+function broadcastAtmosphereUpdate(cfg: AtmosphereConfig): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(ATMOSPHERE_UPDATED_EVENT, { detail: cfg }));
+  } catch {
+    // Ignore in restricted environments
+  }
+}
+
 export function getInitialAtmosphereConfig(): AtmosphereConfig {
   return readCachedAtmosphere() || DEFAULT_ATMOSPHERE_CONFIG;
 }
 
-export async function fetchAtmosphereConfig(): Promise<AtmosphereConfig> {
+export async function fetchAtmosphereConfig(forceRefresh = false): Promise<AtmosphereConfig> {
   try {
-    const snap = await getDoc(doc(db, 'settings', 'atmosphere'));
-    if (snap.exists()) {
-      const cfg = sanitizeAtmosphereConfig(snap.data());
+    if (forceRefresh) {
+      invalidatePublicSettingsCache('atmosphere');
+    }
+    const raw = await fetchCachedPublicSetting('atmosphere', ATMOSPHERE_SESSION_TTL_MS);
+    if (raw) {
+      const cfg = sanitizeAtmosphereConfig(raw);
       writeCachedAtmosphere(cfg);
       return cfg;
     }
@@ -46,29 +64,41 @@ export async function fetchAtmosphereConfig(): Promise<AtmosphereConfig> {
   return readCachedAtmosphere() || DEFAULT_ATMOSPHERE_CONFIG;
 }
 
+/**
+ * Quota-safe atmosphere loader: performs a single deduplicated, 10-minute session-cached
+ * Firestore read instead of keeping a permanent `onSnapshot` WebSocket listener open for
+ * every anonymous visitor. Admin saves in the same browser propagate immediately via
+ * a local browser event.
+ */
 export function subscribeAtmosphereConfig(
   onUpdate: (config: AtmosphereConfig) => void
 ): Unsubscribe {
-  try {
-    return onSnapshot(
-      doc(db, 'settings', 'atmosphere'),
-      (snap) => {
-        if (snap.exists()) {
-          const cfg = sanitizeAtmosphereConfig(snap.data());
-          writeCachedAtmosphere(cfg);
-          onUpdate(cfg);
-        } else {
-          onUpdate(DEFAULT_ATMOSPHERE_CONFIG);
-        }
-      },
-      () => {
-        // Silent failure-safe fallback
-        onUpdate(readCachedAtmosphere() || DEFAULT_ATMOSPHERE_CONFIG);
-      }
-    );
-  } catch {
-    return () => {};
+  let active = true;
+
+  void fetchAtmosphereConfig().then((cfg) => {
+    if (active) {
+      onUpdate(cfg);
+    }
+  });
+
+  const handleLocalUpdate = (ev: Event) => {
+    if (!active) return;
+    const detail = (ev as CustomEvent<AtmosphereConfig>).detail;
+    if (detail) {
+      onUpdate(sanitizeAtmosphereConfig(detail));
+    }
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener(ATMOSPHERE_UPDATED_EVENT, handleLocalUpdate);
   }
+
+  return () => {
+    active = false;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(ATMOSPHERE_UPDATED_EVENT, handleLocalUpdate);
+    }
+  };
 }
 
 export async function saveAtmosphereConfigAdmin(
@@ -107,6 +137,8 @@ export async function saveAtmosphereConfigAdmin(
       if (res.ok && data?.ok && data?.config) {
         const saved = sanitizeAtmosphereConfig(data.config);
         writeCachedAtmosphere(saved);
+        invalidatePublicSettingsCache('atmosphere');
+        broadcastAtmosphereUpdate(saved);
         return { config: saved, viaServer: true };
       }
     }
@@ -118,7 +150,16 @@ export async function saveAtmosphereConfigAdmin(
     // which is still strictly enforced by firestore.rules (`allow write: if isAnyAdmin()`).
   }
 
-  await setDoc(doc(db, 'settings', 'atmosphere'), sanitized, { merge: false });
+  const { updatedBy: _omitUpdatedBy, ...publicSanitized } = sanitized as unknown as Record<
+    string,
+    unknown
+  >;
+  await Promise.all([
+    setDoc(doc(db, 'settings', 'atmosphere'), sanitized, { merge: false }),
+    setDoc(doc(db, 'publicSettings', 'atmosphere'), publicSanitized, { merge: false }),
+  ]);
   writeCachedAtmosphere(sanitized);
+  invalidatePublicSettingsCache('atmosphere');
+  broadcastAtmosphereUpdate(sanitized);
   return { config: sanitized, viaServer: false };
 }

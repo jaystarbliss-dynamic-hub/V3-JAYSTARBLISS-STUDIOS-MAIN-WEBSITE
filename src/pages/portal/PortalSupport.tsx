@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { fetchCachedPublicSetting } from '../../lib/publicSettingsClient';
 import {
   Phone,
   Mail,
@@ -181,9 +182,8 @@ const PortalSupport: React.FC = () => {
     let active = true;
     const loadChannels = async () => {
       try {
-        const snap = await getDoc(doc(db, 'settings', 'global'));
-        if (!snap.exists() || !active) return;
-        const data = snap.data() || {};
+        const data = await fetchCachedPublicSetting('global');
+        if (!data || !active) return;
         setChannels({
           primaryPhone: String(data.contactPhone || DEFAULT_SUPPORT_CHANNELS.primaryPhone).trim(),
           secondaryPhone: String(

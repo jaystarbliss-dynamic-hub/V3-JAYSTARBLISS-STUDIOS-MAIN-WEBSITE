@@ -1,0 +1,145 @@
+{
+  "knowledgeVersion": "jbs-kb-2026-12-28",
+  "generatedAt": "2026-12-28T13:14:19.643Z",
+  "canonicalDomain": "https://jaystarblissstudios.com",
+  "architecture": "STATIC_CDN_FIRST",
+  "netlifyFunctionsUsedForRetrieval": 0,
+  "runtimeFirestoreReadsForRetrieval": 0,
+  "reconciliation": {
+    "generatedAt": "2026-12-28T13:14:19.643Z",
+    "totalPublicProgramsDiscovered": 46,
+    "totalEnrollablePrograms": 44,
+    "totalCategoryRoots": 13,
+    "totalLearningTracks": 28,
+    "totalPublishedToKnowledgeBase": 46,
+    "liveFirestoreProgramCount": 23,
+    "ecosystemPathwayCount": 23,
+    "curriculumPathwayCount": 20,
+    "schoolDeliveryTierCount": 3,
+    "recordTypeBreakdown": {
+      "STANDALONE_PROGRAMME": 21,
+      "LEARNING_TRACK_CONTAINER": 2,
+      "CURRICULUM_PATHWAY": 20,
+      "SCHOOL_DELIVERY_TIER": 3
+    },
+    "omittedRecords": [
+      {
+        "id": "vwfzZUqhPl4XGbthfKTj",
+        "title": "[omitted unpublished record]",
+        "reason": "DRAFT_STATUS"
+      }
+    ],
+    "categoriesRepresented": [
+      "Academics Programme",
+      "Design & Graphics Programme",
+      "Music Programme",
+      "Private Learning & Tutoring Ecosystem",
+      "School Partnerships",
+      "School of Academic Excellence",
+      "School of Creative Design",
+      "School of Digital Literacy",
+      "School of Music & Performing Arts",
+      "School of Strategy & Games",
+      "School of Technology & Programming",
+      "School of Young Creators",
+      "Technology Programme"
+    ]
+  },
+  "resources": [
+    {
+      "path": "/llms.txt",
+      "contentType": "text/plain; charset=utf-8",
+      "description": "Standard AI entry directory following the llms.txt specification."
+    },
+    {
+      "path": "/llms-full.txt",
+      "contentType": "text/plain; charset=utf-8",
+      "description": "Consolidated plain-text dossier of organisation, programmes, FAQs, portals, and troubleshooting."
+    },
+    {
+      "path": "/ai/",
+      "contentType": "text/html; charset=utf-8",
+      "description": "Zero-JS static semantic HTML AI documentation portal."
+    },
+    {
+      "path": "/ai/manifest.json",
+      "contentType": "application/json; charset=utf-8",
+      "description": "Snapshot version, reconciliation counts, and static resource inventory."
+    },
+    {
+      "path": "/ai/programmes.json",
+      "contentType": "application/json; charset=utf-8",
+      "description": "Complete allowlisted public programme directory including fees, currency, and availability."
+    },
+    {
+      "path": "/ai/programmes/index.json",
+      "contentType": "application/json; charset=utf-8",
+      "description": "Compact programme index with category shard paths and individual programme JSON paths."
+    },
+    {
+      "path": "/ai/faq.json",
+      "contentType": "application/json; charset=utf-8",
+      "description": "Official published Frequently Asked Questions JSON feed."
+    },
+    {
+      "path": "/ai/search-index.json",
+      "contentType": "application/json; charset=utf-8",
+      "description": "Client/agent static keyword search index covering programmes, services, FAQs, and Help Centre playbooks."
+    },
+    {
+      "path": "/ai/openapi.json",
+      "contentType": "application/json; charset=utf-8",
+      "description": "OpenAPI 3.1.0 specification describing all read-only static CDN endpoints."
+    },
+    {
+      "path": "/openapi.json",
+      "contentType": "application/json; charset=utf-8",
+      "description": "Root alias for the read-only OpenAPI 3.1.0 specification."
+    },
+    {
+      "path": "/ai/sitemap.xml",
+      "contentType": "application/xml; charset=utf-8",
+      "description": "AI knowledge and Help Centre XML sitemap."
+    },
+    {
+      "path": "/ai/knowledge/organisation.md",
+      "contentType": "text/markdown; charset=utf-8",
+      "description": "Authoritative public Markdown guide: organisation.md"
+    },
+    {
+      "path": "/ai/knowledge/services.md",
+      "contentType": "text/markdown; charset=utf-8",
+      "description": "Authoritative public Markdown guide: services.md"
+    },
+    {
+      "path": "/ai/knowledge/programmes.md",
+      "contentType": "text/markdown; charset=utf-8",
+      "description": "Authoritative public Markdown guide: programmes.md"
+    },
+    {
+      "path": "/ai/knowledge/registration.md",
+      "contentType": "text/markdown; charset=utf-8",
+      "description": "Authoritative public Markdown guide: registration.md"
+    },
+    {
+      "path": "/ai/knowledge/dashboards.md",
+      "contentType": "text/markdown; charset=utf-8",
+      "description": "Authoritative public Markdown guide: dashboards.md"
+    },
+    {
+      "path": "/ai/knowledge/troubleshooting.md",
+      "contentType": "text/markdown; charset=utf-8",
+      "description": "Authoritative public Markdown guide: troubleshooting.md"
+    },
+    {
+      "path": "/ai/knowledge/policies.md",
+      "contentType": "text/markdown; charset=utf-8",
+      "description": "Authoritative public Markdown guide: policies.md"
+    },
+    {
+      "path": "/ai/knowledge/help-center.md",
+      "contentType": "text/markdown; charset=utf-8",
+      "description": "Authoritative public Markdown guide: help-center.md"
+    }
+  ]
+}

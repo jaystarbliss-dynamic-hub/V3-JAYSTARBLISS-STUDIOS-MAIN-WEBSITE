@@ -48,24 +48,24 @@ async function resolveCloudinaryServerConfig(): Promise<ResolvedCloudinaryServer
   let cloudName = String(
     process.env.CLOUDINARY_CLOUD_NAME || process.env.VITE_CLOUDINARY_CLOUD_NAME || ''
   ).trim();
-  let apiKey = String(process.env.CLOUDINARY_API_KEY || '').trim();
-  let apiSecret = String(process.env.CLOUDINARY_API_SECRET || '').trim();
+  const apiKey = String(process.env.CLOUDINARY_API_KEY || '').trim();
+  const apiSecret = String(process.env.CLOUDINARY_API_SECRET || '').trim();
   let uploadPreset = String(
     process.env.CLOUDINARY_UPLOAD_PRESET || process.env.VITE_CLOUDINARY_UPLOAD_PRESET || ''
   ).trim();
 
-  if ((!cloudName || !apiKey || !apiSecret) && hasAdminDb()) {
+  // Only non-secret public identifiers (cloudName, uploadPreset) may fall back to publicSettings/cloudinary.
+  // Private signing credentials (CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET) come strictly from server env vars.
+  if ((!cloudName || !uploadPreset) && hasAdminDb()) {
     try {
-      const [privSnap, pubSnap] = await Promise.all([
-        adminDb.collection('settings').doc('cloudinary').get().catch(() => null),
-        adminDb.collection('publicSettings').doc('cloudinary').get().catch(() => null),
-      ]);
-      const priv = privSnap?.exists ? (privSnap.data() as Record<string, any>) : {};
+      const pubSnap = await adminDb
+        .collection('publicSettings')
+        .doc('cloudinary')
+        .get()
+        .catch(() => null);
       const pub = pubSnap?.exists ? (pubSnap.data() as Record<string, any>) : {};
-      cloudName = cloudName || String(priv.cloudName || pub.cloudName || '').trim();
-      apiKey = apiKey || String(priv.apiKey || '').trim();
-      apiSecret = apiSecret || String(priv.apiSecret || '').trim();
-      uploadPreset = uploadPreset || String(priv.uploadPreset || pub.uploadPreset || '').trim();
+      cloudName = cloudName || String(pub.cloudName || '').trim();
+      uploadPreset = uploadPreset || String(pub.uploadPreset || '').trim();
     } catch {
       // Keep env values
     }

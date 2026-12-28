@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import MainLayout from '../components/layout/MainLayout';
 import SEO from '../components/ui/SEO';
 import { ChevronDown } from 'lucide-react';
@@ -33,12 +34,29 @@ const faqs = [
 
 const FAQ: React.FC = () => {
   const [openIndex, setOpenIndex] = useState<number | null>(0);
+  const faqStructuredData = useMemo(
+    () => ({
+      '@context': 'https://schema.org',
+      '@type': 'FAQPage',
+      mainEntity: faqs.map((item) => ({
+        '@type': 'Question',
+        name: item.question,
+        acceptedAnswer: {
+          '@type': 'Answer',
+          text: item.answer,
+        },
+      })),
+    }),
+    []
+  );
 
   return (
     <MainLayout>
       <SEO 
         title="Frequently Asked Questions" 
         description="Find answers to common questions about Jaystarbliss Studios programs, services, and educational pathways." 
+        canonical="https://jaystarblissstudios.com/faq"
+        structuredData={faqStructuredData}
       />
 
       {/* Header Banner */}
@@ -102,13 +120,21 @@ const FAQ: React.FC = () => {
             })}
           </div>
           
-          <div className="mt-16 text-center">
-            <p className="text-slate-500 dark:text-slate-400 mb-6 font-bold tracking-wider uppercase text-xs">
+          <div className="mt-16 text-center space-y-4">
+            <p className="text-slate-500 dark:text-slate-400 font-bold tracking-wider uppercase text-xs">
               Still have questions?
             </p>
-            <Button to="/contact" variant="secondary" size="lg" className="shadow-lg">
-              CONTACT US
-            </Button>
+            <div className="flex flex-wrap items-center justify-center gap-4">
+              <Button to="/contact" variant="secondary" size="lg" className="shadow-lg">
+                CONTACT US
+              </Button>
+              <Link
+                to="/help"
+                className="inline-flex items-center justify-center px-6 py-3 rounded-xl border border-slate-300 dark:border-slate-700 font-bold text-sm text-slate-800 dark:text-white hover:border-brand-red hover:text-brand-red transition-colors"
+              >
+                OPEN HELP CENTRE
+              </Link>
+            </div>
           </div>
         </div>
       </div>

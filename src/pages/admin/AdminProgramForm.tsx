@@ -1,7 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
-import { doc, getDoc, setDoc, collection } from 'firebase/firestore';
+import { doc, getDoc, setDoc, collection, deleteField } from 'firebase/firestore';
 import { db, getAllClientDatabases } from '../../lib/firebase';
+import {
+  fetchProgramInternalStaffById,
+  isCorruptedLegacyProgramSlug,
+  saveProgramInternalStaff,
+} from '../../lib/programInternalStaff';
 import {
   ArrowLeft,
   Save,
@@ -153,7 +158,10 @@ const AdminProgramForm: React.FC = () => {
         if (isEditing && id) {
           const existing = allMap.get(id);
           const docRef = doc(db, 'programs', id);
-          const docSnap = await getDoc(docRef);
+          const [docSnap, privateStaff] = await Promise.all([
+            getDoc(docRef),
+            fetchProgramInternalStaffById(db, id),
+          ]);
           const rawData = docSnap.exists() ? docSnap.data() : existing;
 
           if (rawData) {
@@ -175,11 +183,15 @@ const AdminProgramForm: React.FC = () => {
                 : norm?.parentProgramId || '';
             setInitialLoadedParentId(loadedParentId || null);
 
+            const cleanLoadedSlug = isCorruptedLegacyProgramSlug(rawData.slug)
+              ? slugifyTitle(rawData.title || id)
+              : rawData.slug;
+
             setFormData((prev) => ({
               ...prev,
               ...rawData,
               title: rawData.title || '',
-              slug: rawData.slug || slugifyTitle(rawData.title || ''),
+              slug: cleanLoadedSlug,
               categoryId: rawData.categoryId || 'DIGITAL_AND_TECHNOLOGY',
               shortDescription: rawData.shortDescription || rawData.description || '',
               longDescription: rawData.longDescription || rawData.fullDescription || '',
@@ -274,7 +286,7 @@ const AdminProgramForm: React.FC = () => {
                   ? rawData.hasLiveClasses
                   : true,
               tutorAssignments: normalizeProgrammeTutorAssignmentsClient(
-                rawData.tutorAssignments ?? norm?.tutorAssignments
+                privateStaff?.tutorAssignments ?? rawData.tutorAssignments ?? norm?.tutorAssignments
               ),
               complimentaryOfferEnabled: Boolean(
                 rawData.complimentaryOffer?.enabled ?? norm?.complimentaryOffer?.enabled ?? false
@@ -556,13 +568,22 @@ const AdminProgramForm: React.FC = () => {
 
       const nowIso = new Date().toISOString();
 
+      const {
+        tutorAssignments: _omitFormTutorAssignments,
+        ...publicFormData
+      } = formData;
+      const sanitizedSlug = isCorruptedLegacyProgramSlug(formData.slug)
+        ? slugifyTitle(formData.title)
+        : formData.slug.trim();
+
       const payload: any = {
-        ...formData,
-        tutorAssignments: tutorValidation.normalized,
-        assignedTutorIds: tutorValidation.normalized.map((a) => a.tutorId),
+        ...publicFormData,
+        // Private staff & payout assignments are stored strictly in programInternalStaff/{id}, never on public programs docs
+        tutorAssignments: deleteField(),
+        assignedTutorIds: deleteField(),
         categoryId: resolvedCategoryId,
         primaryRootKey: parentRootRes?.rootKey ?? existingRecord?.primaryRootKey ?? null,
-        slug: formData.slug.trim() || slugifyTitle(formData.title),
+        slug: sanitizedSlug || slugifyTitle(formData.title),
         shortDescription: formData.shortDescription,
         fullDescription: formData.longDescription,
         description: formData.shortDescription,
@@ -690,7 +711,15 @@ const AdminProgramForm: React.FC = () => {
       const dbs = getAllClientDatabases();
       await Promise.all(
         dbs.map((database) =>
-          setDoc(doc(database, 'programs', targetId), payload, { merge: true }).catch((err) => {
+          Promise.all([
+            setDoc(doc(database, 'programs', targetId), payload, { merge: true }),
+            saveProgramInternalStaff(
+              database,
+              targetId,
+              tutorValidation.normalized,
+              tutorValidation.normalized.map((a) => a.tutorId)
+            ),
+          ]).catch((err) => {
             if (database === db) throw err;
           })
         )

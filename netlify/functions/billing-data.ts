@@ -187,6 +187,7 @@ export const handler: Handler = async event => {
         usersStudentSnap,
         programmeEarningsSnap,
         programsSnap,
+        programStaffSnap,
         staffWalletsSnap,
       ] = await Promise.all([
         adminDb.collection("payments").limit(500).get(),
@@ -201,6 +202,7 @@ export const handler: Handler = async event => {
         adminDb.collection("users").where("role", "in", ["STUDENT", "student", "SCHOLAR", "scholar", "CADET", "cadet"]).limit(500).get(),
         adminDb.collection("programmeTutorEarnings").limit(500).get().catch(() => ({ docs: [] } as any)),
         adminDb.collection("programs").limit(300).get().catch(() => ({ docs: [] } as any)),
+        adminDb.collection("programInternalStaff").limit(300).get().catch(() => ({ docs: [] } as any)),
         adminDb.collection("staffWallets").limit(200).get().catch(() => ({ docs: [] } as any)),
       ]);
 
@@ -260,10 +262,20 @@ export const handler: Handler = async event => {
         .sort((a: any, b: any) =>
           String(b.paidAt || b.createdAt || "").localeCompare(String(a.paidAt || a.createdAt || ""))
         );
-      const programsList = (programsSnap.docs || []).map((d: any) => ({
-        id: d.id,
-        ...plain(d.data()),
-      }));
+      const adminProgramStaffMap = new Map<string, any>();
+      (programStaffSnap?.docs || []).forEach((d: any) => {
+        adminProgramStaffMap.set(d.id, plain(d.data()));
+      });
+      const programsList = (programsSnap.docs || []).map((d: any) => {
+        const raw = plain(d.data());
+        const staffDoc = adminProgramStaffMap.get(d.id);
+        return {
+          id: d.id,
+          ...raw,
+          tutorAssignments: staffDoc?.tutorAssignments ?? raw.tutorAssignments ?? [],
+          assignedTutorIds: staffDoc?.assignedTutorIds ?? raw.assignedTutorIds ?? [],
+        };
+      });
       const staffWallets = (staffWalletsSnap.docs || []).map((d: any) =>
         safeWallet({ id: d.id, staffId: d.id, ...plain(d.data()) })
       );
@@ -308,13 +320,14 @@ export const handler: Handler = async event => {
 
     // Staff / Tutor Role
     if (isStaffRole(role)) {
-      const [payments, students, walletSnap, withdrawalSnap, progEarningsSnap, programsSnap] = await Promise.all([
+      const [payments, students, walletSnap, withdrawalSnap, progEarningsSnap, programsSnap, staffProgramMapSnap] = await Promise.all([
         staffPayments(decoded.uid),
         assignedStudentRecords(decoded.uid),
         adminDb.collection("staffWallets").doc(decoded.uid).get(),
         adminDb.collection("walletWithdrawals").where("staffId", "==", decoded.uid).limit(25).get(),
         adminDb.collection("programmeTutorEarnings").where("tutorId", "==", decoded.uid).limit(200).get().catch(() => ({ docs: [] } as any)),
         adminDb.collection("programs").limit(300).get().catch(() => ({ docs: [] } as any)),
+        adminDb.collection("programInternalStaff").where("assignedTutorIds", "array-contains", decoded.uid).limit(100).get().catch(() => ({ docs: [] } as any)),
       ]);
       const wallet = walletSnap.exists ? safeWallet(plain(walletSnap.data())) : { availableBalance: 0, reservedBalance: 0, lifetimeEarned: 0 };
       const programmeTutorEarnings = (progEarningsSnap.docs || [])
@@ -322,10 +335,20 @@ export const handler: Handler = async event => {
         .sort((a: any, b: any) =>
           String(b.paidAt || b.createdAt || "").localeCompare(String(a.paidAt || a.createdAt || ""))
         );
-      const programsList = (programsSnap.docs || []).map((d: any) => ({
-        id: d.id,
-        ...plain(d.data()),
-      }));
+      const staffProgramStaffMap = new Map<string, any>();
+      (staffProgramMapSnap?.docs || []).forEach((d: any) => {
+        staffProgramStaffMap.set(d.id, plain(d.data()));
+      });
+      const programsList = (programsSnap.docs || []).map((d: any) => {
+        const raw = plain(d.data());
+        const staffDoc = staffProgramStaffMap.get(d.id);
+        return {
+          id: d.id,
+          ...raw,
+          tutorAssignments: staffDoc?.tutorAssignments ?? raw.tutorAssignments ?? [],
+          assignedTutorIds: staffDoc?.assignedTutorIds ?? raw.assignedTutorIds ?? [],
+        };
+      });
       const programmeEarningsSummary = summarizeProgrammeTutorEarnings({
         earnings: programmeTutorEarnings,
         programs: programsList,

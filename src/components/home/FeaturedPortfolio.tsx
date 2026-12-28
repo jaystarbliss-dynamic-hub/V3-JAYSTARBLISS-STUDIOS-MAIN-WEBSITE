@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { collection, query, where, getDocs } from 'firebase/firestore';
+import { collection, query, where, getDocs, limit } from 'firebase/firestore';
 import { getAllClientDatabases } from '../../lib/firebase';
+import { cachedRead } from '../../lib/firestoreReadCache';
 import { ArrowRight } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import DOMPurify from 'dompurify';
@@ -22,62 +23,71 @@ const FeaturedPortfolio: React.FC = () => {
   });
 
   useEffect(() => {
+    let active = true;
     const fetchFeaturedProjects = async () => {
       try {
-        const dbs = getAllClientDatabases();
-        const [portfolioSnaps, kidsSnaps] = await Promise.all([
-          Promise.all(
-            dbs.map((clientDb) =>
-              getDocs(query(collection(clientDb, 'portfolio'), where('status', '==', 'PUBLISHED'))).catch(() => null)
-            )
-          ),
-          Promise.all(
-            dbs.map((clientDb) =>
-              getDocs(query(collection(clientDb, 'kidsProjects'))).catch(() => null)
-            )
-          )
-        ]);
+        const { orgRaw, kidsRaw } = await cachedRead<{ orgRaw: any[]; kidsRaw: any[] }>(
+          'home_featured_portfolio_v1',
+          10 * 60 * 1000,
+          async () => {
+            const dbs = getAllClientDatabases();
+            const [portfolioSnaps, kidsSnaps] = await Promise.all([
+              Promise.all(
+                dbs.map((clientDb) =>
+                  getDocs(query(collection(clientDb, 'portfolio'), where('status', '==', 'PUBLISHED'), limit(30))).catch(() => null)
+                )
+              ),
+              Promise.all(
+                dbs.map((clientDb) =>
+                  getDocs(query(collection(clientDb, 'kidsProjects'), limit(30))).catch(() => null)
+                )
+              )
+            ]);
+            const orgRawList: any[] = [];
+            const kidsRawList: any[] = [];
+            portfolioSnaps.forEach((snap) => {
+              if (!snap) return;
+              snap.docs.forEach((docSnap) => orgRawList.push({ id: docSnap.id, ...docSnap.data() }));
+            });
+            kidsSnaps.forEach((snap) => {
+              if (!snap) return;
+              snap.docs.forEach((docSnap) => kidsRawList.push({ id: docSnap.id, ...docSnap.data() }));
+            });
+            return { orgRaw: orgRawList, kidsRaw: kidsRawList };
+          }
+        );
+        if (!active) return;
 
         const byId = new Map<string, any>();
         const kidsById = new Map<string, any>();
 
-        portfolioSnaps.forEach((snap) => {
-          if (!snap) return;
-          snap.docs.forEach((docSnap) => {
-            const raw = docSnap.data();
-            if (raw.portfolioType === 'STUDENT_WORK' || raw.portfolioType === 'KIDS_CORNER') {
-              if (!kidsById.has(docSnap.id)) {
-                kidsById.set(docSnap.id, {
-                  ...raw,
-                  id: docSnap.id,
-                  portfolioType: 'STUDENT_WORK',
-                  studentName: raw.creator || raw.creatorName || raw.studentName || 'Academy Student',
-                  featuredImage: raw.imageUrl || raw.featuredImage || '',
-                  isFeatured: Boolean(raw.isFeatured || raw.featured)
-                });
-              }
-            } else if (!byId.has(docSnap.id)) {
-              byId.set(docSnap.id, { ...raw, id: docSnap.id });
-            }
-          });
-        });
-
-        kidsSnaps.forEach((snap) => {
-          if (!snap) return;
-          snap.docs.forEach((docSnap) => {
-            const raw = docSnap.data();
-            if (raw.status === 'DRAFT') return;
-            if (!kidsById.has(docSnap.id) && !byId.has(docSnap.id)) {
-              kidsById.set(docSnap.id, {
+        orgRaw.forEach((raw) => {
+          if (raw.portfolioType === 'STUDENT_WORK' || raw.portfolioType === 'KIDS_CORNER') {
+            if (!kidsById.has(raw.id)) {
+              kidsById.set(raw.id, {
                 ...raw,
-                id: docSnap.id,
                 portfolioType: 'STUDENT_WORK',
                 studentName: raw.creator || raw.creatorName || raw.studentName || 'Academy Student',
                 featuredImage: raw.imageUrl || raw.featuredImage || '',
                 isFeatured: Boolean(raw.isFeatured || raw.featured)
               });
             }
-          });
+          } else if (!byId.has(raw.id)) {
+            byId.set(raw.id, raw);
+          }
+        });
+
+        kidsRaw.forEach((raw) => {
+          if (raw.status === 'DRAFT') return;
+          if (!kidsById.has(raw.id) && !byId.has(raw.id)) {
+            kidsById.set(raw.id, {
+              ...raw,
+              portfolioType: 'STUDENT_WORK',
+              studentName: raw.creator || raw.creatorName || raw.studentName || 'Academy Student',
+              featuredImage: raw.imageUrl || raw.featuredImage || '',
+              isFeatured: Boolean(raw.isFeatured || raw.featured)
+            });
+          }
         });
 
         const orgList = Array.from(byId.values()).sort(
@@ -102,15 +112,18 @@ const FeaturedPortfolio: React.FC = () => {
           pushUnique(item);
         }
 
-        setProjects(combined.slice(0, 2));
+        if (active) setProjects(combined.slice(0, 2));
       } catch (error) {
         console.error('Error fetching featured portfolio:', error);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     };
 
-    fetchFeaturedProjects();
+    void fetchFeaturedProjects();
+    return () => {
+      active = false;
+    };
   }, []);
 
   return (

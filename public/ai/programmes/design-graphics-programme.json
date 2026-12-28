@@ -1,0 +1,57 @@
+{
+  "id": "root-design-graphics-programme",
+  "title": "Design & Graphics Programme",
+  "slug": "design-graphics-programme",
+  "recordType": "STANDALONE_PROGRAMME",
+  "category": "Design & Graphics Programme",
+  "categoryKey": "design-graphics",
+  "track": "Design & Graphics Programme",
+  "level": "Stage 1",
+  "stage": 1,
+  "hierarchyPath": "Design & Graphics Programme",
+  "nodeType": "HYBRID",
+  "isEnrollable": true,
+  "shortDescription": "Primary programme root for visual identity, graphic design, digital illustration, UI/UX design, and print production.",
+  "detailedDescription": "Structured visual communication programme equipping learners with industry design principles, vector illustration, brand identity systems, and interface design.",
+  "skillsTaught": [],
+  "learningOutcomes": [
+    "Apply typography, grid systems, and colour harmony to real briefs",
+    "Create production-ready vector and raster design assets",
+    "Assemble a cohesive brand identity portfolio"
+  ],
+  "intendedAgeRange": "Specified on programme details",
+  "schoolClassLevel": "Primary, Secondary & Adult Cohorts where listed",
+  "prerequisites": [],
+  "duration": "12 Weeks / Term",
+  "sessionFrequency": "2 session(s) per week · 90 mins",
+  "deliveryFormat": "Online / Hybrid",
+  "deliveryOptions": [
+    "Public Group Cohort",
+    "1-on-1 Private Mentorship",
+    "Partner School Cohort"
+  ],
+  "publicFee": {
+    "paymentRequirement": "PAID",
+    "amount": 35000,
+    "currency": "NGN",
+    "billingType": "ONE_TIME",
+    "billingInterval": null,
+    "setupFee": null,
+    "feeLabel": "₦35,000",
+    "cadenceLabel": "Per Term / Cohort",
+    "complimentaryTrialActive": false,
+    "complimentarySummary": null
+  },
+  "schedule": "Duration: 12 Weeks / Term · 2x weekly · 90 mins",
+  "location": "Live Interactive Online & Lagos HQ Hybrid Options",
+  "registrationRequirements": [
+    "Published programme tuition required prior to full portal activation."
+  ],
+  "registrationUrl": "https://jaystarblissstudios.com/register?applyProgram=root-design-graphics-programme&programSlug=design-graphics-programme",
+  "canonicalUrl": "https://jaystarblissstudios.com/programs/design-graphics-programme",
+  "availabilityStatus": "ACTIVE",
+  "applicationsOpen": true,
+  "faqs": [],
+  "updatedAt": "2026-10-14T14:20:00.000Z",
+  "sourceType": "FIRESTORE_PROGRAM"
+}

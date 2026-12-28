@@ -1,0 +1,164 @@
+{
+  "version": "jbs-kb-2026-12-28",
+  "generatedAt": "2026-12-28T13:14:19.643Z",
+  "canonicalDomain": "https://jaystarblissstudios.com",
+  "totalCount": 12,
+  "faqs": [
+    {
+      "id": "faq-prior-experience",
+      "question": "Do I need prior experience to join a programme?",
+      "answer": "For most beginner programmes, no prior experience is required. Learners start from foundations and progress step by step. Advanced levels or sequential series state prerequisites directly on their programme details page.",
+      "category": "Admissions & Eligibility",
+      "slug": "faq-prior-experience",
+      "relatedUrls": [
+        "https://jaystarblissstudios.com/programs",
+        "https://jaystarblissstudios.com/faq"
+      ],
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-prior-experience",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq-online-or-physical",
+      "question": "Are Jaystarbliss Studios programmes delivered online or physically?",
+      "answer": "Jaystarbliss Studios delivers live interactive online cohorts worldwide, in-person physical sessions where scheduled (such as Lagos hubs and partner schools), and hybrid options depending on the programme and chosen delivery mode (Public Group, 1-on-1 Private Mentorship, or Partner School Cohort).",
+      "category": "Delivery & Scheduling",
+      "slug": "faq-online-or-physical",
+      "relatedUrls": [
+        "https://jaystarblissstudios.com/programs",
+        "https://jaystarblissstudios.com/tutors"
+      ],
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-online-or-physical",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq-learning-tracks",
+      "question": "What learning tracks and academies are offered?",
+      "answer": "Programmes span four primary curriculum pillars—Technology Programme, Design & Graphics Programme, Music Programme, and Academics Programme—plus specialised pathways including Coding & Robotics, Digital Literacy, Visual Design, Instrumental Music & Theory, WAEC/JAMB/IGCSE Exam Prep, Chess & Scrabble Strategy, and Young Creators (ages 4–8).",
+      "category": "Programmes & Tracks",
+      "slug": "faq-learning-tracks",
+      "relatedUrls": [
+        "https://jaystarblissstudios.com/programs",
+        "https://jaystarblissstudios.com/programs?tab=catalog#catalog-section"
+      ],
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-learning-tracks",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq-certificates",
+      "question": "Do students receive certificates after completing a programme?",
+      "answer": "Yes. Upon meeting course requirements and completing the required projects or assessments, students receive a verifiable certificate or milestone completion record from Jaystarbliss Studios.",
+      "category": "Outcomes & Recognition",
+      "slug": "faq-certificates",
+      "relatedUrls": [
+        "https://jaystarblissstudios.com/programs",
+        "https://jaystarblissstudios.com/faq"
+      ],
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-certificates",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq-digital-services",
+      "question": "Does Jaystarbliss Studios build websites and software for businesses or schools?",
+      "answer": "Yes. Beyond academies, Jaystarbliss Studios builds custom websites, web applications, school management portals, and branding systems for businesses and educational institutions. A standard business website typically launches in 2–4 weeks, while custom web systems range from 2–3 months depending on scope.",
+      "category": "Digital Services",
+      "slug": "faq-digital-services",
+      "relatedUrls": [
+        "https://jaystarblissstudios.com/services",
+        "https://jaystarblissstudios.com/project-request"
+      ],
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-digital-services",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq-account-roles",
+      "question": "What portal account roles exist and where do users sign in?",
+      "answer": "All authenticated users sign in through a single portal page (/portal) using email, username, or student access code (or Google Sign-In where linked). Supported roles are Parent (/portal/parent), Student & Individual Student (/portal/student), Tutor/Staff (/portal/staff), Partner School Administrator (/portal/school), and Studio Admin (/admin).",
+      "category": "Portal & Accounts",
+      "slug": "faq-account-roles",
+      "relatedUrls": [
+        "https://jaystarblissstudios.com/portal",
+        "https://jaystarblissstudios.com/help/dashboard-guides"
+      ],
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-account-roles",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq-individual-vs-parent",
+      "question": "What is the difference between a Parent-managed Student and an Individual Student?",
+      "answer": "A Parent registers at /register (Parent mode), manages billing and agreements from /portal/parent, and links or creates child accounts. An Individual Student registers directly (or applies to a programme), goes through an onboarding review stage with restricted access while awaiting approval/agreement/tuition confirmation, and manages their own billing tab once eligible.",
+      "category": "Registration & Enrolment",
+      "slug": "faq-individual-vs-parent",
+      "relatedUrls": [
+        "https://jaystarblissstudios.com/register",
+        "https://jaystarblissstudios.com/help/how-to-register"
+      ],
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-individual-vs-parent",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq-school-partnerships",
+      "question": "How can a school partner with Jaystarbliss Studios?",
+      "answer": "Schools can apply at /school-partnership and choose from three delivery tiers: Foundation (1 day/week), Development (2 days/week), or Intensive (3 days/week) across Technology, Digital Literacy, Creative Design, and Music. Approved partner schools receive an Administrator Portal at /portal/school to manage student rosters, credentials, schedules, and analytics.",
+      "category": "School Partnerships",
+      "slug": "faq-school-partnerships",
+      "relatedUrls": [
+        "https://jaystarblissstudios.com/school-partnership",
+        "https://jaystarblissstudios.com/help/dashboard-guides"
+      ],
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-school-partnerships",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq-hire-students",
+      "question": "Can organisations hire graduates or collaborate with student talent?",
+      "answer": "Yes. Organisations interested in hiring trained junior developers, designers, or digital specialists can reach out through the official contact page.",
+      "category": "Community & Careers",
+      "slug": "faq-hire-students",
+      "relatedUrls": [
+        "https://jaystarblissstudios.com/contact",
+        "https://jaystarblissstudios.com/portfolio"
+      ],
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-hire-students",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq-coding-lab-free",
+      "question": "Is the Jaystarbliss Coding Lab accessible without paying first?",
+      "answer": "The public Coding Game / Playground (/coding-game) allows visitors to explore block coding, while enrolled students access assigned challenges, Coding Lab Studio projects, and timed Coding Lab Assessments inside /coding-lab when permitted by their active programme entitlement or tutor/admin grant.",
+      "category": "Website Features",
+      "slug": "faq-coding-lab-free",
+      "relatedUrls": [
+        "https://jaystarblissstudios.com/coding-game",
+        "https://jaystarblissstudios.com/help/website-features"
+      ],
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-coding-lab-free",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq-payments-privacy",
+      "question": "Can AI assistants check my payment receipt, grades, or account status?",
+      "answer": "No. All personal student, parent, school, examination, and billing ledger data is private and accessible only inside your authenticated portal session or through official support channels.",
+      "category": "Security & Privacy",
+      "slug": "faq-payments-privacy",
+      "relatedUrls": [
+        "https://jaystarblissstudios.com/portal",
+        "https://jaystarblissstudios.com/privacy-policy"
+      ],
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-payments-privacy",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    },
+    {
+      "id": "faq-privacy-rights",
+      "question": "How do I submit a privacy, data correction, or deletion request?",
+      "answer": "Submit formal requests on /privacy-request or email privacy@jaystarblissstudios.com directly.",
+      "category": "Policies & Legal",
+      "slug": "faq-privacy-rights",
+      "relatedUrls": [
+        "https://jaystarblissstudios.com/privacy-request",
+        "https://jaystarblissstudios.com/privacy-policy"
+      ],
+      "canonicalUrl": "https://jaystarblissstudios.com/help/faq-privacy-rights",
+      "updatedAt": "2026-12-28T13:14:19.643Z"
+    }
+  ]
+}
