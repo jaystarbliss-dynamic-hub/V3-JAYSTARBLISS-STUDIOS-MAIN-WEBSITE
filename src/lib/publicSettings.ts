@@ -32,6 +32,7 @@ export const PUBLIC_GLOBAL_SETTINGS_KEYS = [
   'facebook',
   'youtube',
   'customChannels',
+  'defaultSchedulingTimeZone',
 ] as const;
 
 export const PUBLIC_BANNER_SETTINGS_KEYS = [

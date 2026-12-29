@@ -33,14 +33,17 @@ import {
   calculateDurationMinutes,
   doesScheduleMatchStudent,
   formatDateKeyFriendly,
+  getDateKeyInTimeZone,
   getLagosNowParts,
   getMondayDateKey,
+  isScheduleVisibleToNonAdmin,
   normalizeScheduleWithAuthoritativeStatus,
   resolveFullStudentEnrollmentContext,
   resolveOccurrenceMeetingLink,
   validateMeetingLink,
 } from '../../lib/scheduleEngine';
 import { doesStudentDocBelongToParent } from '../../lib/parentChildHelpers';
+import { useTimeZone } from '../../contexts/TimeZoneContext';
 
 type Schedule = CalendarScheduleItem & {
   id: string;
@@ -139,6 +142,7 @@ const format12Hour = (time24 = '') => {
 };
 
 const PortalCalendar: React.FC = () => {
+  const { effectiveTimeZone } = useTimeZone();
   const effective = getEffectiveAuth();
   const rawRole = norm(
     effective.effectiveRole || sessionStorage.getItem('userRole') || ''
@@ -157,7 +161,9 @@ const PortalCalendar: React.FC = () => {
   const [rawSchedules, setRawSchedules] = useState<Schedule[]>([]);
   const [loading, setLoading] = useState(true);
   const [viewMode, setViewMode] = useState<'CALENDAR' | 'LIST'>('CALENDAR');
-  const [selectedDateKey, setSelectedDateKey] = useState<string>(() => getLagosNowParts().dateKey);
+  const [selectedDateKey, setSelectedDateKey] = useState<string>(() =>
+    getDateKeyInTimeZone(new Date(), effectiveTimeZone)
+  );
   const [openWeeks, setOpenWeeks] = useState<Record<string, boolean>>({});
   const [openDays, setOpenDays] = useState<Record<string, boolean>>({});
   const [statusFilter, setStatusFilter] = useState<string>('UPCOMING_AND_ONGOING');
@@ -189,9 +195,12 @@ const PortalCalendar: React.FC = () => {
         if (user) {
           try {
             const token = await user.getIdToken();
-            const res = await fetch('/.netlify/functions/class-schedules', {
-              headers: { Authorization: `Bearer ${token}` },
-            });
+            const res = await fetch(
+              `/.netlify/functions/class-schedules?viewerTimeZone=${encodeURIComponent(effectiveTimeZone)}`,
+              {
+                headers: { Authorization: `Bearer ${token}` },
+              }
+            );
             if (res.ok) {
               const p = await res.json();
               if (Array.isArray(p?.schedules)) {
@@ -441,16 +450,21 @@ const PortalCalendar: React.FC = () => {
           });
         }
 
-        // Normalize every schedule with authoritative Africa/Lagos status (auto-completing past sessions)
-        const normalizedRows = rows.map((s) =>
-          normalizeScheduleWithAuthoritativeStatus(s)
-        );
+        // Strictly exclude conflicted/draft/pending schedules and project into viewer's IANA time zone
+        const lagosNow = getLagosNowParts();
+        const normalizedRows = rows
+          .filter((s) => isScheduleVisibleToNonAdmin(s))
+          .map((s) => normalizeScheduleWithAuthoritativeStatus(s, lagosNow, effectiveTimeZone));
 
-        normalizedRows.sort(
-          (a, b) =>
-            String(a.date || '').localeCompare(String(b.date || '')) ||
-            timeMinutes(a.startTime) - timeMinutes(b.startTime)
-        );
+        normalizedRows.sort((a, b) => {
+          if (a.startAtIso && b.startAtIso) {
+            return String(a.startAtIso).localeCompare(String(b.startAtIso));
+          }
+          return (
+            String(a.displayDate || a.date || '').localeCompare(String(b.displayDate || b.date || '')) ||
+            timeMinutes(a.displayStartTime || a.startTime) - timeMinutes(b.displayStartTime || b.startTime)
+          );
+        });
 
         if (!cancelled) {
           setRawSchedules(normalizedRows);
@@ -474,6 +488,7 @@ const PortalCalendar: React.FC = () => {
     isSchoolRole,
     effective.effectiveUid,
     effective.effectiveEmail,
+    effectiveTimeZone,
   ]);
 
   // Available programmes for filtering

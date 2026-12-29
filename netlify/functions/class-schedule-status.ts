@@ -14,6 +14,10 @@ import {
   type TutorAuthScope,
   type TutorMatchIdentity,
 } from '../../api/_lib/class-schedules-core';
+import {
+  releaseScheduleSlotLocks,
+  rescheduleOccurrenceWithConflictSafety,
+} from '../../api/_lib/schedule-conflict-service';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
   statusCode,
@@ -149,6 +153,7 @@ export const handler: Handler = async (event) => {
       newDate: body.newDate ?? body.rescheduledDate,
       newStartTime: body.newStartTime ?? body.rescheduledStartTime,
       newEndTime: body.newEndTime ?? body.rescheduledEndTime,
+      newTimeZone: body.newTimeZone ?? body.scheduleTimeZone,
       now: nowDate,
     });
 
@@ -169,6 +174,7 @@ export const handler: Handler = async (event) => {
     const actorName = String(
       user.name || user.fullName || user.displayName || decoded.email || 'Authorized Faculty'
     ).trim();
+    const actor = { uid: decoded.uid, name: actorName, role: viewerRole };
     const previousStatus = String(schedule.status || 'SCHEDULED').toUpperCase();
     const actorAudit = {
       previousStatus,
@@ -182,14 +188,6 @@ export const handler: Handler = async (event) => {
 
     if (validation.status === 'RESCHEDULED') {
       const replacementId = validation.replacementId!;
-      const replacementRef = adminDb.collection('classSchedules').doc(replacementId);
-      const existingReplacement = await replacementRef.get();
-      if (existingReplacement.exists) {
-        return json(409, {
-          error: 'A rescheduled session already exists for that target date and time.',
-        });
-      }
-
       const replacementPayload = buildRescheduleReplacementPayload({
         sourceSchedule: schedule,
         sourceId: scheduleId,
@@ -197,23 +195,29 @@ export const handler: Handler = async (event) => {
         newDate: validation.newDate!,
         newStartTime: validation.newStartTime!,
         newEndTime: validation.newEndTime!,
+        newTimeZone: validation.newTimeZone,
         reason: validation.reason,
         now: nowDate,
       });
 
-      await scheduleRef.set(
-        {
-          status: 'RESCHEDULED',
-          rescheduleReason: validation.reason,
-          rescheduledToDate: validation.newDate,
-          rescheduledToStartTime: validation.newStartTime,
-          rescheduledToEndTime: validation.newEndTime,
-          replacementId,
-          ...actorAudit,
-        },
-        { merge: true }
-      );
-      await replacementRef.set(replacementPayload, { merge: false });
+      const reschedResult = await rescheduleOccurrenceWithConflictSafety(adminDb, {
+        sourceScheduleId: scheduleId,
+        sourceRecord: schedule,
+        replacementPayload,
+        sourceAuditFields: actorAudit,
+        reason: validation.reason,
+        actor,
+      });
+      if (!reschedResult.ok) {
+        return json(409, {
+          error:
+            reschedResult.summary ||
+            'Target reschedule date/time conflicts with an existing confirmed class.',
+          conflictDetected: true,
+          conflicts: reschedResult.conflicts,
+          preservedActiveBooking: true,
+        });
+      }
       return json(200, {
         ok: true,
         status: 'RESCHEDULED',
@@ -238,6 +242,10 @@ export const handler: Handler = async (event) => {
     if (validation.status === 'COMPLETED') {
       update.completionSource = 'MANUAL';
       update.completedAt = nowDate;
+    }
+
+    if (['CANCELLED', 'ABSENT', 'NOT_COMPLETED'].includes(validation.status)) {
+      await releaseScheduleSlotLocks(adminDb, { id: scheduleId, ...schedule });
     }
 
     await scheduleRef.set(update, { merge: true });

@@ -434,3 +434,54 @@ test('16.3: ParentLearningTracks initializes expandedNodes empty and uses studen
   assert.match(src, /Previous Programmes/);
   assert.match(src, /Up Next in Pathway/);
 });
+
+test('16.5: Regression — mergeNonEmptyStudentDocs preserves non-empty tutor, programme, due date, and structured enrolledPrograms', async () => {
+  const {
+    mergeNonEmptyStudentDocs,
+    resolveAuthoritativeNextDueDate,
+    resolveCatalogProgramFee,
+  } = await import('../api/_lib/parent-billing-resolver.ts');
+
+  const primary = {
+    id: 'child_1',
+    fullName: 'Emeka',
+    programTitle: 'Fullstack Web Development',
+    tutorId: 'tutor_1',
+    tutorName: 'Mr. David',
+    nextDueDate: '2026-10-15T00:00:00.000Z',
+    enrolledPrograms: [
+      { id: 'prog_fs', programId: 'prog_fs', name: 'Fullstack Web Development', status: 'ACTIVE' },
+    ],
+  };
+  const emptyMirror = {
+    id: 'child_1',
+    programTitle: '',
+    tutorName: 'Unassigned',
+    nextDueDate: null,
+    enrolledPrograms: ['Fullstack Web Development'],
+    tuitionFee: 0,
+  };
+
+  const merged = mergeNonEmptyStudentDocs(primary, emptyMirror);
+  assert.equal(merged.programTitle, 'Fullstack Web Development');
+  assert.equal(merged.tutorName, 'Mr. David');
+  assert.equal(merged.nextDueDate, '2026-10-15T00:00:00.000Z');
+  assert.equal(Array.isArray(merged.enrolledPrograms), true);
+  assert.equal(typeof merged.enrolledPrograms[0], 'object');
+
+  // Unpaid enrolment with configured nextDueDate still surfaces nextDueDate
+  const resolvedDue = resolveAuthoritativeNextDueDate({
+    record: { status: 'ACTIVE', paymentStatus: 'UNPAID', nextDueDate: '2026-11-01T00:00:00.000Z' },
+    subscription: null,
+    childFallback: null,
+  });
+  assert.equal(resolvedDue, '2026-11-01T00:00:00.000Z');
+
+  // Private 1-on-1 mentorship fee must be resolved separately from public group fee
+  const catalogProgram = {
+    publicGroupPricing: { amount: 35000 },
+    privateMentorshipPricing: { amount: 85000 },
+  };
+  assert.equal(resolveCatalogProgramFee(catalogProgram, 'PUBLIC_GROUP'), 35000);
+  assert.equal(resolveCatalogProgramFee(catalogProgram, 'PRIVATE_MENTORSHIP'), 85000);
+});

@@ -21,7 +21,11 @@ import {
   getLagosDayOfWeek,
   getLagosNowParts,
   getMondayDateKey,
+  isConflictedSchedule,
   isHistoricalOccurrence,
+  isScheduleActiveEligible,
+  isScheduleBlockingResourceSlot,
+  isScheduleVisibleToNonAdmin,
   isValidDateKey,
   isValidScheduleStatus,
   isValidTime24,
@@ -46,6 +50,17 @@ import {
   type ScheduleOccurrenceLinkView,
   type ScheduleViewerScope,
 } from '../../api/_lib/schedule-link-planner';
+import {
+  ORG_DEFAULT_TIME_ZONE,
+  formatTimeSensitiveEvent,
+  getDateKeyInTimeZone,
+  getTimeZoneAbbreviation,
+  instantToZonedParts,
+  isValidIanaTimeZone,
+  projectScheduleToViewerTimeZone,
+  resolveScheduleInstants,
+  type ProjectedScheduleTime,
+} from '../../api/_lib/timezone-core';
 import { getLagosDateKey } from '../../api/_lib/subscription-core';
 
 export interface MeetingLinkValidation {
@@ -1193,22 +1208,51 @@ export async function deleteScheduleWithScope(params: {
 }
 
 /**
- * Normalizes a schedule record with its authoritative Africa/Lagos effective status
- * (including automatic completion of past SCHEDULED/ONGOING classes once their endTime passes)
- * so every portal view (Calendar, List, School Timetable, Live Classrooms, Tutor Manager)
- * displays identical status values.
+ * Normalizes a schedule record with its authoritative absolute-instant effective status
+ * and projects date/time display fields into the requested viewer IANA time zone.
+ * Automatically scrubs meeting links for conflicted/draft/pending schedules.
  */
 export function normalizeScheduleWithAuthoritativeStatus<T extends Record<string, any>>(
   schedule: T,
-  lagosNow: LagosNowParts = getLagosNowParts()
+  lagosNow: LagosNowParts = getLagosNowParts(),
+  viewerTimeZone?: string
 ): T & {
   status: AuthoritativeScheduleStatus;
   storedStatus: string;
   isLiveNow: boolean;
   isAutoCompleted: boolean;
   completionSource: 'AUTOMATIC' | 'MANUAL' | 'TUTOR_OVERRIDE' | null;
+  isActiveEligible: boolean;
+  isConflicted: boolean;
+  displayDate?: string;
+  displayEndDate?: string;
+  displayDayOfWeek?: string;
+  displayStartTime?: string;
+  displayEndTime?: string;
+  displayTimeRange12?: string;
+  displayFormattedDate?: string;
+  displayTimeZone?: string;
+  displayTimeZoneAbbr?: string;
+  sourceTimeZone?: string;
+  sourceTimeZoneAbbr?: string;
+  sourceFormattedDate?: string;
+  sourceTimeRange12?: string;
+  differsFromSourceTimeZone?: boolean;
+  dateDiffersFromSource?: boolean;
+  startAtIso?: string;
+  endAtIso?: string;
+  scheduleTimeZone?: string;
 } {
   const resolved = resolveAuthoritativeScheduleStatus(schedule, lagosNow);
+  const activeEligible = isScheduleActiveEligible(schedule);
+  const conflicted = isConflictedSchedule(schedule);
+  const safeViewerTz = isValidIanaTimeZone(viewerTimeZone)
+    ? String(viewerTimeZone).trim()
+    : isValidIanaTimeZone(schedule.displayTimeZone)
+      ? String(schedule.displayTimeZone).trim()
+      : ORG_DEFAULT_TIME_ZONE;
+  const projection = projectScheduleToViewerTimeZone(schedule, safeViewerTz);
+
   return {
     ...schedule,
     storedStatus: resolved.storedStatus,
@@ -1216,6 +1260,27 @@ export function normalizeScheduleWithAuthoritativeStatus<T extends Record<string
     isLiveNow: resolved.isLiveNow,
     isAutoCompleted: resolved.isAutoCompleted,
     completionSource: resolved.completionSource,
+    isActiveEligible: activeEligible,
+    isConflicted: conflicted,
+    scheduleTimeZone: projection.sourceTimeZone,
+    startAtIso: projection.startAtIso || schedule.startAtIso,
+    endAtIso: projection.endAtIso || schedule.endAtIso,
+    displayDate: projection.displayDate,
+    displayEndDate: projection.displayEndDate,
+    displayDayOfWeek: projection.displayDayOfWeek,
+    displayStartTime: projection.displayStartTime,
+    displayEndTime: projection.displayEndTime,
+    displayTimeRange12: projection.displayTimeRange12,
+    displayFormattedDate: projection.displayFormattedDate,
+    displayTimeZone: projection.viewerTimeZone,
+    displayTimeZoneAbbr: projection.displayTimeZoneAbbr,
+    sourceTimeZone: projection.sourceTimeZone,
+    sourceTimeZoneAbbr: projection.sourceTimeZoneAbbr,
+    sourceFormattedDate: projection.sourceFormattedDate,
+    sourceTimeRange12: projection.sourceTimeRange12,
+    differsFromSourceTimeZone: projection.differsFromSourceTimeZone,
+    dateDiffersFromSource: projection.dateDiffersFromSource,
+    ...(conflicted ? { meetingLink: '', defaultMeetingLink: '' } : {}),
   };
 }
 
@@ -1247,19 +1312,31 @@ export function formatTimeRange12h(startTime?: string | null, endTime?: string |
 
 export {
   CANONICAL_CLASSES,
+  ORG_DEFAULT_TIME_ZONE,
   addDaysToDateKey,
   normalizeClassList,
   normalizeClassName,
   classifyAuthoritativeSchedule,
   formatDateKeyFriendly,
+  formatTimeSensitiveEvent,
+  getDateKeyInTimeZone,
   getLagosDayOfWeek,
   getMondayDateKey,
+  getTimeZoneAbbreviation,
+  instantToZonedParts,
+  isConflictedSchedule,
+  isScheduleActiveEligible,
+  isScheduleBlockingResourceSlot,
+  isScheduleVisibleToNonAdmin,
   isValidDateKey,
+  isValidIanaTimeZone,
   isValidScheduleStatus,
   isValidTime24,
   normalizeScheduleForViewer,
+  projectScheduleToViewerTimeZone,
   resolveOccurrenceMeetingLink,
   resolveAuthoritativeScheduleStatus,
+  resolveScheduleInstants,
   planAutomaticCompletionReconciliation,
   planScheduleDeletion,
   buildMonthlyCalendarGrid,
@@ -1274,6 +1351,7 @@ export {
   type MeetingLinkUpdateScope,
   type MonthlyCalendarGrid,
   type NormalizedScheduleRecord,
+  type ProjectedScheduleTime,
   type ResolvedScheduleStatusInfo,
   type ScheduleClassification,
   type ScheduleDeleteScope,

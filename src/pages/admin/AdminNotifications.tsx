@@ -32,6 +32,9 @@ import {
   ChevronRight,
   Loader2,
   ShieldCheck,
+  Gauge,
+  PauseCircle,
+  Save,
 } from 'lucide-react';
 import type {
   AppNotification,
@@ -171,7 +174,62 @@ interface AttachmentDraft {
   sizeBytes: number;
 }
 
-type WorkspaceTab = 'overview' | 'compose' | 'templates' | 'deliveries';
+interface EmailQuotaConfigView {
+  monthlyLimit: number | null;
+  dailyLimit: number | null;
+  providerPlanVerified: boolean;
+  providerPlanName: string;
+  warningThresholds: number[];
+  autoDeferAtPercent: {
+    p4: number;
+    p3: number;
+    p2: number;
+  };
+  suspendOptionalEmails: boolean;
+  categoryBudgets: Record<string, number>;
+  adminAlertEmails: string[];
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+interface EmailQuotaOverviewData {
+  currentMonthKey: string;
+  todayKey: string;
+  config: EmailQuotaConfigView;
+  currentMonthUsage: {
+    monthKey: string;
+    totalSent: number;
+    totalFailed: number;
+    totalSuppressed: number;
+    totalSkippedNoEmail: number;
+    totalDeferredQuota: number;
+    totalRateLimited: number;
+    byPriority: Record<string, number>;
+    byCategory: Record<string, number>;
+    byTrigger: Record<string, number>;
+    byDay: Record<string, number>;
+    alertsSentThresholds: number[];
+    hardLimitAlertSentAt?: string | null;
+  };
+  dailyUsed: number;
+  monthlyUsed: number;
+  remainingAllowance: number | null;
+  usagePercent: number | null;
+  upcoming7DayRemindersEstimate: number;
+  topTriggers: Array<{ trigger: string; count: number }>;
+  history: Array<{
+    monthKey: string;
+    totalSent?: number;
+    totalFailed?: number;
+    totalDeferredQuota?: number;
+  }>;
+  resendConfigured: boolean;
+  verifiedSenderConfigured: boolean;
+  verifiedSenderAddress: string | null;
+  providerPlanVerified: boolean;
+}
+
+type WorkspaceTab = 'overview' | 'quota' | 'compose' | 'templates' | 'deliveries';
 
 const MULTI_RECIPIENT_TYPES = new Set([
   'all',
@@ -246,6 +304,16 @@ const STATUS_STYLE: Record<string, { label: string; dot: string; text: string }>
     dot: 'bg-slate-300',
     text: 'text-slate-500 dark:text-slate-400',
   },
+  DEFERRED_QUOTA: {
+    label: 'Deferred (Quota)',
+    dot: 'bg-amber-600',
+    text: 'text-amber-700 dark:text-amber-400',
+  },
+  RATE_LIMITED: {
+    label: 'Rate Limited',
+    dot: 'bg-orange-600',
+    text: 'text-orange-700 dark:text-orange-400',
+  },
 };
 
 const formatDateShort = (iso?: string | null) => {
@@ -292,7 +360,7 @@ const AdminNotifications: React.FC = () => {
   const [priority, setPriority] = useState<NotificationPriority>('normal');
   const [category, setCategory] = useState<NotificationCategory>('broadcast');
   const [deliveryChannel, setDeliveryChannel] = useState<'portal_and_email' | 'portal_only'>(
-    'portal_and_email'
+    'portal_only'
   );
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('general_announcement');
   const [layoutVariant, setLayoutVariant] = useState<EmailLayoutVariant>('newsletter_feature');
@@ -349,6 +417,21 @@ const AdminNotifications: React.FC = () => {
   const [testEmailTarget, setTestEmailTarget] = useState<string>('');
   const [testTemplateId, setTestTemplateId] = useState<string>('');
   const [sendingTestEmail, setSendingTestEmail] = useState(false);
+
+  // Quota & Operations state
+  const [quotaLoading, setQuotaLoading] = useState(false);
+  const [quotaSaving, setQuotaSaving] = useState(false);
+  const [quotaOverview, setQuotaOverview] = useState<EmailQuotaOverviewData | null>(null);
+  const [quotaMonthlyInput, setQuotaMonthlyInput] = useState<string>('');
+  const [quotaDailyInput, setQuotaDailyInput] = useState<string>('');
+  const [quotaPlanName, setQuotaPlanName] = useState<string>('');
+  const [quotaPlanVerified, setQuotaPlanVerified] = useState<boolean>(false);
+  const [quotaWarnInput, setQuotaWarnInput] = useState<string>('70, 85, 95');
+  const [quotaDeferP4, setQuotaDeferP4] = useState<number>(85);
+  const [quotaDeferP3, setQuotaDeferP3] = useState<number>(90);
+  const [quotaDeferP2, setQuotaDeferP2] = useState<number>(95);
+  const [quotaSuspendOptional, setQuotaSuspendOptional] = useState<boolean>(false);
+  const [quotaAlertEmailsInput, setQuotaAlertEmailsInput] = useState<string>('');
 
   const callDispatchApi = useCallback(async (payload: Record<string, unknown>) => {
     const user = auth.currentUser;
@@ -501,6 +584,80 @@ const AdminNotifications: React.FC = () => {
     toast,
   ]);
 
+  const fetchQuotaOverview = useCallback(async () => {
+    setQuotaLoading(true);
+    try {
+      const data = (await callDispatchApi({
+        action: 'get_email_quota_overview',
+      })) as EmailQuotaOverviewData;
+      setQuotaOverview(data);
+      if (data.config) {
+        setQuotaMonthlyInput(
+          data.config.monthlyLimit !== null && data.config.monthlyLimit !== undefined
+            ? String(data.config.monthlyLimit)
+            : ''
+        );
+        setQuotaDailyInput(
+          data.config.dailyLimit !== null && data.config.dailyLimit !== undefined
+            ? String(data.config.dailyLimit)
+            : ''
+        );
+        setQuotaPlanName(data.config.providerPlanName || '');
+        setQuotaPlanVerified(Boolean(data.config.providerPlanVerified));
+        setQuotaWarnInput((data.config.warningThresholds || [70, 85, 95]).join(', '));
+        setQuotaDeferP4(Number(data.config.autoDeferAtPercent?.p4 ?? 85));
+        setQuotaDeferP3(Number(data.config.autoDeferAtPercent?.p3 ?? 90));
+        setQuotaDeferP2(Number(data.config.autoDeferAtPercent?.p2 ?? 95));
+        setQuotaSuspendOptional(Boolean(data.config.suspendOptionalEmails));
+        setQuotaAlertEmailsInput((data.config.adminAlertEmails || []).join(', '));
+      }
+    } catch (err: any) {
+      console.error(err);
+      toast.error(err?.message || 'Could not load email quota overview.');
+    } finally {
+      setQuotaLoading(false);
+    }
+  }, [callDispatchApi, toast]);
+
+  const handleSaveQuotaConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setQuotaSaving(true);
+    try {
+      const warningThresholds = quotaWarnInput
+        .split(',')
+        .map((v) => Math.round(Number(v.trim())))
+        .filter((n) => Number.isFinite(n) && n >= 10 && n <= 100);
+      const adminAlertEmails = quotaAlertEmailsInput
+        .split(',')
+        .map((v) => v.trim().toLowerCase())
+        .filter(Boolean);
+
+      await callDispatchApi({
+        action: 'save_email_quota_config',
+        config: {
+          monthlyLimit: quotaMonthlyInput.trim() === '' ? null : Number(quotaMonthlyInput),
+          dailyLimit: quotaDailyInput.trim() === '' ? null : Number(quotaDailyInput),
+          providerPlanName: quotaPlanName.trim(),
+          providerPlanVerified: quotaPlanVerified,
+          warningThresholds: warningThresholds.length > 0 ? warningThresholds : [70, 85, 95],
+          autoDeferAtPercent: {
+            p4: quotaDeferP4,
+            p3: quotaDeferP3,
+            p2: quotaDeferP2,
+          },
+          suspendOptionalEmails: quotaSuspendOptional,
+          adminAlertEmails,
+        },
+      });
+      toast.success('Email quota policy saved.');
+      await fetchQuotaOverview();
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not save quota policy.');
+    } finally {
+      setQuotaSaving(false);
+    }
+  };
+
   useEffect(() => {
     void fetchAudienceAndHistory();
     void fetchTemplates();
@@ -511,9 +668,10 @@ const AdminNotifications: React.FC = () => {
 
   useEffect(() => {
     if (activeTab === 'overview') void fetchAnalytics();
+    if (activeTab === 'quota') void fetchQuotaOverview();
     if (activeTab === 'deliveries') void fetchEmailDeliveries();
     if (activeTab === 'templates') void fetchTemplates();
-  }, [activeTab, fetchAnalytics, fetchEmailDeliveries, fetchTemplates]);
+  }, [activeTab, fetchAnalytics, fetchQuotaOverview, fetchEmailDeliveries, fetchTemplates]);
 
   const publishedTemplates = useMemo(
     () => templates.filter((t) => t.status === 'PUBLISHED'),
@@ -843,6 +1001,7 @@ const AdminNotifications: React.FC = () => {
       <div className="flex items-center gap-1 border-b border-slate-200 dark:border-slate-800 overflow-x-auto">
         {[
           { id: 'overview' as WorkspaceTab, label: 'Overview', icon: BarChart3 },
+          { id: 'quota' as WorkspaceTab, label: 'Quota & Operations', icon: Gauge },
           { id: 'compose' as WorkspaceTab, label: 'Compose', icon: Send },
           { id: 'templates' as WorkspaceTab, label: 'Templates & Defaults', icon: Layers },
           { id: 'deliveries' as WorkspaceTab, label: 'Delivery Centre', icon: Mail },
@@ -1716,6 +1875,8 @@ const AdminNotifications: React.FC = () => {
                   Accepted / Sent ({deliverySummary.accepted + deliverySummary.sent})
                 </option>
                 <option value="FAILED">Failed ({deliverySummary.failed})</option>
+                <option value="DEFERRED_QUOTA">Deferred (Quota)</option>
+                <option value="RATE_LIMITED">Rate Limited</option>
                 <option value="BOUNCED">Bounced ({deliverySummary.bounced})</option>
                 <option value="COMPLAINED">Complained ({deliverySummary.complained})</option>
                 <option value="SUPPRESSED">Suppressed ({deliverySummary.suppressed})</option>
@@ -1877,6 +2038,386 @@ const AdminNotifications: React.FC = () => {
                   )}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* TAB 2: RESEND QUOTA & EMAIL OPERATIONS                              */}
+      {/* =================================================================== */}
+      {activeTab === 'quota' && (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Resend Quota &amp; Priority Protection ({quotaOverview?.currentMonthKey || 'Current Month'})
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Protect password resets (P0) and payment/academic emails (P1) while throttling optional broadcasts near quota limits.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setDeliveryStatusFilter('DEFERRED_QUOTA');
+                  setActiveTab('deliveries');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-900"
+              >
+                <Clock className="w-3.5 h-3.5 text-amber-600" />
+                Review Deferred Queue
+              </button>
+              <button
+                type="button"
+                onClick={() => void fetchQuotaOverview()}
+                disabled={quotaLoading}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${quotaLoading ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
+            </div>
+          </div>
+
+          {/* Honest Unverified Provider Plan Notice */}
+          {quotaOverview && !quotaOverview.providerPlanVerified && (
+            <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 p-4 flex items-start gap-3">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="text-xs text-amber-900 dark:text-amber-200 space-y-1">
+                <p className="font-semibold">Unverified Resend Plan Allowance</p>
+                <p className="text-amber-800/90 dark:text-amber-300/90">
+                  Live Resend subscription limits are not assumed automatically. Enter the exact monthly and daily sending allowances from your Resend dashboard below and tick &ldquo;Confirmed in Resend Dashboard&rdquo; to activate threshold alerts and automatic deferral.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Kill-Switch Active Banner */}
+          {quotaOverview?.config?.suspendOptionalEmails && (
+            <div className="rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 p-4 flex items-start gap-3">
+              <PauseCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+              <div className="text-xs text-red-900 dark:text-red-200">
+                <span className="font-semibold">Optional Email Kill-Switch Active:</span> P3 and P4 optional emails and broadcasts are currently deferred (<span className="font-mono">DEFERRED_QUOTA</span>). P0 security and P1 payment/academic emails continue uninterrupted.
+              </div>
+            </div>
+          )}
+
+          {/* KPI Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-4">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Sent This Month (UTC)</div>
+              <div className="mt-1.5 flex items-baseline justify-between">
+                <span className="text-2xl font-semibold text-slate-900 dark:text-white tabular-nums">
+                  {quotaOverview?.monthlyUsed ?? 0}
+                </span>
+                <span className="text-xs text-slate-500 tabular-nums">
+                  {quotaOverview?.config?.monthlyLimit
+                    ? `/ ${quotaOverview.config.monthlyLimit.toLocaleString()}`
+                    : 'No limit set'}
+                </span>
+              </div>
+              {quotaOverview?.usagePercent !== null && quotaOverview?.usagePercent !== undefined && (
+                <div className="mt-3">
+                  <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        quotaOverview.usagePercent >= 95
+                          ? 'bg-red-600'
+                          : quotaOverview.usagePercent >= 80
+                          ? 'bg-amber-500'
+                          : 'bg-emerald-500'
+                      }`}
+                      style={{ width: `${Math.min(100, quotaOverview.usagePercent)}%` }}
+                    />
+                  </div>
+                  <div className="mt-1 flex justify-between text-[11px] text-slate-500 tabular-nums">
+                    <span>{quotaOverview.usagePercent}% used</span>
+                    <span>{quotaOverview.remainingAllowance?.toLocaleString() ?? 0} left</span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-4">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Sent Today (UTC)</div>
+              <div className="mt-1.5 flex items-baseline justify-between">
+                <span className="text-2xl font-semibold text-slate-900 dark:text-white tabular-nums">
+                  {quotaOverview?.dailyUsed ?? 0}
+                </span>
+                <span className="text-xs text-slate-500 tabular-nums">
+                  {quotaOverview?.config?.dailyLimit
+                    ? `/ ${quotaOverview.config.dailyLimit.toLocaleString()}`
+                    : 'No daily cap'}
+                </span>
+              </div>
+              <div className="mt-2 text-[11px] text-slate-500">
+                Date: {quotaOverview?.todayKey || '—'}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-4">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Next 7-Day Billing Forecast</div>
+              <div className="mt-1.5 text-2xl font-semibold text-slate-900 dark:text-white tabular-nums">
+                {quotaOverview?.upcoming7DayRemindersEstimate ?? 0}
+              </div>
+              <div className="mt-2 text-[11px] text-slate-500">
+                Estimated scheduled billing due/grace emails
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-4">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Protected / Skipped This Month</div>
+              <div className="mt-1.5 text-2xl font-semibold text-slate-900 dark:text-white tabular-nums">
+                {(quotaOverview?.currentMonthUsage?.totalDeferredQuota ?? 0) +
+                  (quotaOverview?.currentMonthUsage?.totalSuppressed ?? 0) +
+                  (quotaOverview?.currentMonthUsage?.totalSkippedNoEmail ?? 0)}
+              </div>
+              <div className="mt-2 text-[11px] text-slate-500 tabular-nums">
+                {quotaOverview?.currentMonthUsage?.totalDeferredQuota ?? 0} deferred ·{' '}
+                {quotaOverview?.currentMonthUsage?.totalSuppressed ?? 0} suppressed ·{' '}
+                {quotaOverview?.currentMonthUsage?.totalSkippedNoEmail ?? 0} skipped
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Left: Quota Policy Configuration Form */}
+            <form
+              onSubmit={handleSaveQuotaConfig}
+              className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-5 space-y-5"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Quota Allowance &amp; Throttling Policy
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Stored securely in server-only <span className="font-mono">emailQuotaConfig/global</span>.
+                  </p>
+                </div>
+                {quotaOverview?.config?.updatedAt && (
+                  <span className="text-[11px] text-slate-400 tabular-nums">
+                    Saved {formatDateShort(quotaOverview.config.updatedAt)}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Monthly Resend Allowance
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    placeholder="e.g. 3000 or 50000"
+                    value={quotaMonthlyInput}
+                    onChange={(e) => setQuotaMonthlyInput(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Daily Sending Cap (Optional)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    placeholder="e.g. 100 (Free plan daily cap)"
+                    value={quotaDailyInput}
+                    onChange={(e) => setQuotaDailyInput(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Resend Plan Label
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Resend Free / Resend Pro"
+                    value={quotaPlanName}
+                    onChange={(e) => setQuotaPlanName(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                  />
+                </div>
+                <label className="flex items-center gap-2.5 text-xs text-slate-700 dark:text-slate-300 pt-4 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={quotaPlanVerified}
+                    onChange={(e) => setQuotaPlanVerified(e.target.checked)}
+                    className="rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                  />
+                  <span>Confirmed against live Resend dashboard</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Auto-Defer P4 (%)
+                  </label>
+                  <input
+                    type="number"
+                    min={10}
+                    max={100}
+                    value={quotaDeferP4}
+                    onChange={(e) => setQuotaDeferP4(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white tabular-nums"
+                  />
+                  <span className="text-[10px] text-slate-400">Broadcasts &amp; Marketing</span>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Auto-Defer P3 (%)
+                  </label>
+                  <input
+                    type="number"
+                    min={10}
+                    max={100}
+                    value={quotaDeferP3}
+                    onChange={(e) => setQuotaDeferP3(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white tabular-nums"
+                  />
+                  <span className="text-[10px] text-slate-400">Optional Notices</span>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Auto-Defer P2 (%)
+                  </label>
+                  <input
+                    type="number"
+                    min={10}
+                    max={100}
+                    value={quotaDeferP2}
+                    onChange={(e) => setQuotaDeferP2(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white tabular-nums"
+                  />
+                  <span className="text-[10px] text-slate-400">Operational Alerts</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Warning Thresholds (%)
+                  </label>
+                  <input
+                    type="text"
+                    value={quotaWarnInput}
+                    onChange={(e) => setQuotaWarnInput(e.target.value)}
+                    placeholder="70, 85, 95"
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Admin Alert Emails (Comma-Separated)
+                  </label>
+                  <input
+                    type="text"
+                    value={quotaAlertEmailsInput}
+                    onChange={(e) => setQuotaAlertEmailsInput(e.target.value)}
+                    placeholder="admin@jaystarbliss-studios.name.ng"
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                  />
+                </div>
+              </div>
+
+              {/* Manual Emergency Kill-Switch */}
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3.5 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-xs font-semibold text-slate-900 dark:text-white">
+                    Suspend Optional Emails (P3 &amp; P4 Kill-Switch)
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    Immediately pause bulk broadcasts and non-critical notices while keeping P0 password resets and P1 payments/reports active.
+                  </div>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={quotaSuspendOptional}
+                    onChange={(e) => setQuotaSuspendOptional(e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-10 h-5 bg-slate-300 dark:bg-slate-700 peer-checked:bg-red-600 rounded-full after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5" />
+                </label>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={quotaSaving}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-medium hover:opacity-90 disabled:opacity-50"
+                >
+                  {quotaSaving ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  Save Quota Policy
+                </button>
+              </div>
+            </form>
+
+            {/* Right: Priority Breakdown & Top Triggers */}
+            <div className="lg:col-span-5 space-y-5">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-5 space-y-3">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Monthly Volume by Priority Tier
+                </h3>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                  {[
+                    { code: 'P0', label: 'Critical Security (Password Reset / Auth)', protected: true },
+                    { code: 'P1', label: 'Essential Billing, Restrictions & Reports', protected: true },
+                    { code: 'P2', label: 'Operational Alerts & Welcome Emails', protected: false },
+                    { code: 'P3', label: 'Optional Admin & Informational', protected: false },
+                    { code: 'P4', label: 'Broadcasts & Marketing', protected: false },
+                  ].map((tier) => (
+                    <div key={tier.code} className="py-2.5 flex items-center justify-between gap-2">
+                      <div>
+                        <span className="font-mono font-semibold text-slate-900 dark:text-white mr-2">
+                          {tier.code}
+                        </span>
+                        <span className="text-slate-600 dark:text-slate-300">{tier.label}</span>
+                      </div>
+                      <span className="font-semibold text-slate-900 dark:text-white tabular-nums">
+                        {quotaOverview?.currentMonthUsage?.byPriority?.[tier.code] ?? 0}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-5 space-y-3">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Top Sending Triggers ({quotaOverview?.currentMonthKey || 'Month'})
+                </h3>
+                {quotaOverview?.topTriggers && quotaOverview.topTriggers.length > 0 ? (
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                    {quotaOverview.topTriggers.map((t) => (
+                      <div key={t.trigger} className="py-2 flex items-center justify-between gap-2">
+                        <span className="font-mono text-slate-700 dark:text-slate-300 truncate">
+                          {t.trigger}
+                        </span>
+                        <span className="font-semibold text-slate-900 dark:text-white tabular-nums">
+                          {t.count}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500">
+                    No outbound email volume recorded yet for this month.
+                  </p>
+                )}
+              </div>
             </div>
           </div>
         </div>

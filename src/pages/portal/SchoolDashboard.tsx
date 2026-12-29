@@ -22,9 +22,11 @@ import { useSubscriptionEntitlement } from '../../contexts/SubscriptionEntitleme
 import { PortalLockdownView } from '../../components/portal/PortalLockdownView';
 import {
   getLagosNowParts,
+  isScheduleVisibleToNonAdmin,
   normalizeScheduleWithAuthoritativeStatus,
   resolveAuthoritativeScheduleStatus,
 } from '../../lib/scheduleEngine';
+import { useTimeZone } from '../../contexts/TimeZoneContext';
 import PortalHeroBanner, {
   PORTAL_BANNER_BTN_GLASS,
   PORTAL_BANNER_BTN_LIGHT,
@@ -96,6 +98,7 @@ const SchoolDashboard: React.FC<SchoolDashboardProps> = ({ initialTab, embedded 
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const { toast } = useToast();
+  const { effectiveTimeZone } = useTimeZone();
   const { entitlement, loading: entitlementLoading } = useSubscriptionEntitlement();
   const effective = getEffectiveAuth();
   const [tab, setTab] = useState<SchoolDashboardTab>(initialTab || 'overview');
@@ -429,12 +432,21 @@ const SchoolDashboard: React.FC<SchoolDashboardProps> = ({ initialTab, embedded 
           }
 
           let resolvedSchedules: ClassSchedule[] = [];
+          const lagosNow = getLagosNowParts();
           try {
-            const scheduleResult = await jsonFetch<{ schedules: ClassSchedule[] }>('/.netlify/functions/class-schedules');
+            const scheduleResult = await jsonFetch<{ schedules: ClassSchedule[] }>(
+              `/.netlify/functions/class-schedules?viewerTimeZone=${encodeURIComponent(effectiveTimeZone)}`
+            );
             if (Array.isArray(scheduleResult?.schedules)) {
-              resolvedSchedules = scheduleResult.schedules.map((s) =>
-                normalizeScheduleWithAuthoritativeStatus(s as unknown as Record<string, unknown>) as unknown as ClassSchedule
-              );
+              resolvedSchedules = scheduleResult.schedules
+                .filter((s) => isScheduleVisibleToNonAdmin(s as unknown as Record<string, unknown>))
+                .map((s) =>
+                  normalizeScheduleWithAuthoritativeStatus(
+                    s as unknown as Record<string, unknown>,
+                    lagosNow,
+                    effectiveTimeZone
+                  ) as unknown as ClassSchedule
+                );
             } else {
               throw new Error('Malformed server schedule response');
             }
@@ -445,12 +457,16 @@ const SchoolDashboard: React.FC<SchoolDashboardProps> = ({ initialTab, embedded 
             ]);
             const schedMap = new Map<string, ClassSchedule>();
             schedSnap.docs.forEach(d => {
-              const normalized = normalizeScheduleWithAuthoritativeStatus({ id: d.id, ...d.data() }) as unknown as ClassSchedule;
+              const raw = { id: d.id, ...d.data() };
+              if (!isScheduleVisibleToNonAdmin(raw)) return;
+              const normalized = normalizeScheduleWithAuthoritativeStatus(raw, lagosNow, effectiveTimeZone) as unknown as ClassSchedule;
               schedMap.set(d.id, normalized);
             });
             nameSnap.docs.forEach(d => {
               if (!schedMap.has(d.id)) {
-                const normalized = normalizeScheduleWithAuthoritativeStatus({ id: d.id, ...d.data() }) as unknown as ClassSchedule;
+                const raw = { id: d.id, ...d.data() };
+                if (!isScheduleVisibleToNonAdmin(raw)) return;
+                const normalized = normalizeScheduleWithAuthoritativeStatus(raw, lagosNow, effectiveTimeZone) as unknown as ClassSchedule;
                 schedMap.set(d.id, normalized);
               }
             });

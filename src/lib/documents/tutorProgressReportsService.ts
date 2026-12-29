@@ -22,6 +22,7 @@ import {
 } from './documentTemplates';
 import { formatDocumentRefNo } from '../pdf/documentBranding';
 import { normalizeReferenceCode } from '../academic-reporting/gradingEngine';
+import { triggerAutomaticAcademicReportEmail } from '../academic-reporting/emailReportService';
 
 async function registerTutorReportReference(record: {
   id: string;
@@ -750,9 +751,7 @@ export async function sendTutorProgressReportToParent(
 
   await updateDoc(doc(db, COLLECTION_NAME, base.id), updatePayload);
 
-  // Deliver in-portal notifications and optional emails to every verified recipient
-  const token = await auth.currentUser?.getIdToken().catch(() => '');
-
+  // Deliver in-portal notifications to every verified recipient (branded email dispatches automatically below)
   for (const recipient of deliveredRecipients) {
     const isSchoolAdmin = recipient.role === 'SCHOOL_ADMIN';
     const isStudentSelf = recipient.role === 'STUDENT_SELF';
@@ -789,38 +788,23 @@ export async function sendTutorProgressReportToParent(
         timestamp: serverTimestamp(),
       }).catch(() => undefined);
     }
-
-    const cleanEmail = (recipient.email || '').trim().toLowerCase();
-    if (cleanEmail) {
-      try {
-        await fetch('/.netlify/functions/send-client-email', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({
-            to: cleanEmail,
-            subject: `${
-              wasAlreadySent ? 'Updated ' : ''
-            }Student Progress Report — ${input.studentName} | Jaystarbliss Dynamic Institute`,
-            html: `<p>Dear ${
-              recipient.name ||
-              (isSchoolAdmin ? 'School Administrator' : isStudentSelf ? input.studentName : 'Parent / Guardian')
-            },</p>
-              <p><strong>${input.tutorName}</strong> has ${
-              wasAlreadySent ? 'issued an updated version of' : 'shared'
-            } an official performance &amp; progress report for <strong>${
-              input.studentName
-            }</strong> titled <em>"${input.title.trim()}"</em>.</p>
-              <p>Please sign in to your Jaystarbliss ${portalLabel} Portal to review the complete report and download the official branded A4 PDF.</p>`,
-          }),
-        }).catch(() => undefined);
-      } catch {
-        // Non-blocking email notification
-      }
-    }
   }
+
+  const autoRecipientMode =
+    requestedScope === 'SCHOOL_ADMIN'
+      ? 'school'
+      : requestedScope === 'BOTH'
+      ? 'all'
+      : requestedScope === 'STUDENT_SELF'
+      ? 'student'
+      : 'parent';
+
+  void triggerAutomaticAcademicReportEmail({
+    reportId: base.id,
+    sourceCollection: 'tutorProgressReports',
+    recipientMode: autoRecipientMode,
+    recipientScope: requestedScope,
+  });
 
   return {
     ...base,

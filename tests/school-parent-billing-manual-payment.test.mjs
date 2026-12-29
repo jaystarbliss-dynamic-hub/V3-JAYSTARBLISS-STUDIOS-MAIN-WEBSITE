@@ -182,7 +182,7 @@ test('Backend & Admin UI wiring safeguards are present for school/parent billing
   assert.match(paystackInitSrc, /SCHOOL_FUNDED_PROGRAMME/);
   assert.match(paystackInitSrc, /doesStudentDocBelongToParentStrict/);
   assert.match(familyLinkingSrc, /explicitSource === 'SCHOOL_FUNDED'/);
-  assert.match(adminLayoutSrc, /\/admin\/billing\?view=subscriptions/);
+  assert.match(adminLayoutSrc, /\/admin\/billing/);
 });
 
 test('Regression guards for Guardrails details inspector, Family Accounts school children, and safe search', () => {

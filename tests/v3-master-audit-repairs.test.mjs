@@ -16,7 +16,7 @@ registerHooks({
       specifier.endsWith("/firebase-admin")
     ) {
       return {
-        url: "data:text/javascript,export const adminDb = {}; export const adminAuth = {}; export default {};",
+        url: "data:text/javascript,export const adminDb = {}; export const adminAuth = {}; export const applyRequestDatabaseHeader = () => {}; export const hasAdminDb = () => false; export const hasAdminAuth = () => false; export const runWithRequestDatabase = (_db, fn) => fn(); export const withRequestDatabase = (_db, fn) => fn(); export default {};",
         shortCircuit: true,
       };
     }

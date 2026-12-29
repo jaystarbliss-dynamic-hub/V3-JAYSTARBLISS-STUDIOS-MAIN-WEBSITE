@@ -21,11 +21,18 @@ import {
   buildMonthlyCalendarGrid,
   formatTimeRange12h,
   formatTime12h,
+  getDateKeyInTimeZone,
   getLagosNowParts,
+  getTimeZoneAbbreviation,
+  isConflictedSchedule,
+  isScheduleVisibleToNonAdmin,
+  isValidIanaTimeZone,
+  projectScheduleToViewerTimeZone,
   resolveAuthoritativeScheduleStatus,
   resolveOccurrenceMeetingLink,
   validateMeetingLink,
 } from '../../lib/scheduleEngine';
+import { useTimeZone } from '../../contexts/TimeZoneContext';
 
 export interface CalendarScheduleItem {
   id: string;
@@ -83,6 +90,10 @@ export interface UnifiedMonthlyCalendarProps {
   emptyDayMessage?: string;
   headerActionsSlot?: React.ReactNode;
   accentTheme?: 'dark' | 'light';
+  /** Optional explicit viewer IANA time zone; defaults to active user's TimeZoneContext. */
+  viewerTimeZone?: string;
+  /** When false (default), CONFLICTED/DRAFT/PENDING_CONFIRMATION items are strictly excluded. */
+  allowUnconfirmedDisplay?: boolean;
 }
 
 const WEEKDAYS_FULL = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -176,6 +187,29 @@ export function getScheduleStatusPresentation(session: CalendarScheduleItem) {
         cellChipClass:
           'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 border-indigo-200 dark:border-indigo-500/30',
       };
+    case 'CONFLICTED':
+      return {
+        status,
+        label: 'Conflict Pending Review',
+        shortLabel: 'Conflict',
+        dotClass: 'bg-red-600',
+        textClass: 'text-red-600 dark:text-red-400',
+        pillClass: 'text-red-600 dark:text-red-400',
+        cellChipClass:
+          'bg-red-50 dark:bg-red-500/20 text-red-700 dark:text-red-200 border-red-200 dark:border-red-500/40',
+      };
+    case 'DRAFT':
+    case 'PENDING_CONFIRMATION':
+      return {
+        status,
+        label: 'Pending Confirmation',
+        shortLabel: 'Pending',
+        dotClass: 'bg-amber-500',
+        textClass: 'text-amber-600 dark:text-amber-400',
+        pillClass: 'text-amber-600 dark:text-amber-400',
+        cellChipClass:
+          'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-200 border-amber-200 dark:border-amber-500/30',
+      };
     default:
       return {
         status: 'SCHEDULED',
@@ -202,9 +236,22 @@ export const UnifiedMonthlyCalendar: React.FC<UnifiedMonthlyCalendarProps> = ({
   attendanceScheduleIds,
   emptyDayMessage = 'No classes scheduled for this date.',
   headerActionsSlot,
+  viewerTimeZone: viewerTimeZoneProp,
+  allowUnconfirmedDisplay = false,
 }) => {
-  const lagosNow = useMemo(() => getLagosNowParts(), []);
-  const todayDateKey = lagosNow.dateKey;
+  const { effectiveTimeZone } = useTimeZone();
+  const activeTimeZone = isValidIanaTimeZone(viewerTimeZoneProp)
+    ? String(viewerTimeZoneProp).trim()
+    : effectiveTimeZone;
+  const activeTzAbbr = useMemo(
+    () => getTimeZoneAbbreviation(new Date(), activeTimeZone),
+    [activeTimeZone]
+  );
+
+  const todayDateKey = useMemo(
+    () => getDateKeyInTimeZone(new Date(), activeTimeZone),
+    [activeTimeZone]
+  );
 
   const initialYearMonth = useMemo(() => {
     const [y, m] = todayDateKey.split('-').map(Number);
@@ -227,20 +274,51 @@ export const UnifiedMonthlyCalendar: React.FC<UnifiedMonthlyCalendarProps> = ({
     }
   };
 
-  // Group schedules by YYYY-MM-DD date key
+  // Project schedules into the viewer's IANA time zone and group by viewer-local date key
   const schedulesByDate = useMemo(() => {
     const map = new Map<string, CalendarScheduleItem[]>();
-    schedules.forEach((item) => {
-      const dateKey = String(item.date || '').slice(0, 10);
+    schedules.forEach((rawItem) => {
+      if (!allowUnconfirmedDisplay && !isScheduleVisibleToNonAdmin(rawItem as Record<string, unknown>)) {
+        return;
+      }
+      const projection = projectScheduleToViewerTimeZone(rawItem, activeTimeZone);
+      const projectedItem: CalendarScheduleItem = {
+        ...rawItem,
+        displayDate: projection.displayDate,
+        displayEndDate: projection.displayEndDate,
+        displayDayOfWeek: projection.displayDayOfWeek,
+        displayStartTime: projection.displayStartTime,
+        displayEndTime: projection.displayEndTime,
+        displayTimeRange12: projection.displayTimeRange12,
+        displayFormattedDate: projection.displayFormattedDate,
+        displayTimeZone: projection.viewerTimeZone,
+        displayTimeZoneAbbr: projection.displayTimeZoneAbbr,
+        sourceTimeZone: projection.sourceTimeZone,
+        sourceTimeZoneAbbr: projection.sourceTimeZoneAbbr,
+        sourceFormattedDate: projection.sourceFormattedDate,
+        sourceTimeRange12: projection.sourceTimeRange12,
+        differsFromSourceTimeZone: projection.differsFromSourceTimeZone,
+        dateDiffersFromSource: projection.dateDiffersFromSource,
+        startAtIso: projection.startAtIso || rawItem.startAtIso,
+        endAtIso: projection.endAtIso || rawItem.endAtIso,
+      };
+      const dateKey = String(projectedItem.displayDate || rawItem.date || '').slice(0, 10);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return;
       if (!map.has(dateKey)) map.set(dateKey, []);
-      map.get(dateKey)!.push(item);
+      map.get(dateKey)!.push(projectedItem);
     });
     for (const list of map.values()) {
-      list.sort((a, b) => String(a.startTime || '').localeCompare(String(b.startTime || '')));
+      list.sort((a, b) => {
+        if (a.startAtIso && b.startAtIso) {
+          return String(a.startAtIso).localeCompare(String(b.startAtIso));
+        }
+        return String(a.displayStartTime || a.startTime || '').localeCompare(
+          String(b.displayStartTime || b.startTime || '')
+        );
+      });
     }
     return map;
-  }, [schedules]);
+  }, [schedules, activeTimeZone, allowUnconfirmedDisplay]);
 
   useEffect(() => {
     if (controlledSelectedDateKey && /^\d{4}-\d{2}-\d{2}$/.test(controlledSelectedDateKey)) {
@@ -296,7 +374,7 @@ export const UnifiedMonthlyCalendar: React.FC<UnifiedMonthlyCalendarProps> = ({
       day: 'numeric',
       month: 'long',
       year: 'numeric',
-      timeZone: 'Africa/Lagos',
+      timeZone: 'UTC',
     });
   }, [selectedDateKey]);
 
@@ -311,12 +389,21 @@ export const UnifiedMonthlyCalendar: React.FC<UnifiedMonthlyCalendarProps> = ({
 
   const renderSessionDetailCard = (session: CalendarScheduleItem) => {
     const statusInfo = getScheduleStatusPresentation(session);
-    const resolvedLink = resolveOccurrenceMeetingLink(session as Record<string, unknown>);
+    const isUnconfirmedOrConflicted =
+      isConflictedSchedule(session as Record<string, unknown>) ||
+      statusInfo.status === 'CONFLICTED' ||
+      statusInfo.status === 'DRAFT' ||
+      statusInfo.status === 'PENDING_CONFIRMATION';
+    const resolvedLink = isUnconfirmedOrConflicted
+      ? { url: '', source: 'NONE', platform: '' }
+      : resolveOccurrenceMeetingLink(session as Record<string, unknown>);
     const linkCheck = validateMeetingLink(resolvedLink.url);
-    const hasValidLink = Boolean(resolvedLink.url && linkCheck.valid);
+    const hasValidLink = Boolean(!isUnconfirmedOrConflicted && resolvedLink.url && linkCheck.valid);
     const isPhysical = String(session.deliveryMode || 'online').toLowerCase() === 'physical';
     const isCancelledOrNotHeld =
-      statusInfo.status === 'CANCELLED' || statusInfo.status === 'NOT_COMPLETED';
+      statusInfo.status === 'CANCELLED' ||
+      statusInfo.status === 'NOT_COMPLETED' ||
+      isUnconfirmedOrConflicted;
     const hasAttendance =
       Boolean(session.attendanceRecorded) ||
       Boolean(session.attendanceCount && session.attendanceCount > 0) ||
@@ -428,12 +515,27 @@ export const UnifiedMonthlyCalendar: React.FC<UnifiedMonthlyCalendarProps> = ({
 
         {/* Metadata Grid */}
         <div className="mt-2.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2 text-xs text-slate-600 dark:text-slate-300">
-          <div className="flex items-center gap-2">
-            <Clock className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-            <span>
-              {formatTimeRange12h(session.startTime, session.endTime)}
-              {session.durationMinutes ? ` (${session.durationMinutes} mins)` : ''}
-            </span>
+          <div className="flex flex-col gap-0.5">
+            <div className="flex items-center gap-2">
+              <Clock className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+              <span>
+                {session.displayTimeRange12 ||
+                  formatTimeRange12h(
+                    session.displayStartTime || session.startTime,
+                    session.displayEndTime || session.endTime
+                  )}{' '}
+                <span className="text-[10px] font-mono text-slate-400">
+                  ({session.displayTimeZoneAbbr || activeTzAbbr})
+                </span>
+                {session.durationMinutes ? ` · ${session.durationMinutes} mins` : ''}
+              </span>
+            </div>
+            {session.differsFromSourceTimeZone && session.sourceTimeRange12 && (
+              <span className="pl-5 text-[10px] text-slate-400">
+                Scheduled: {session.dateDiffersFromSource ? `${session.sourceFormattedDate}, ` : ''}
+                {session.sourceTimeRange12} ({session.sourceTimeZone})
+              </span>
+            )}
           </div>
 
           {session.tutorName && (
@@ -718,7 +820,7 @@ export const UnifiedMonthlyCalendar: React.FC<UnifiedMonthlyCalendarProps> = ({
                             <div
                               key={session.id}
                               className={`flex items-center gap-1 truncate rounded border px-1.5 py-0.5 text-[10px] font-semibold transition ${st.cellChipClass}`}
-                              title={`${formatTime12h(session.startTime)} • ${
+                              title={`${formatTime12h(session.displayStartTime || session.startTime)} ${activeTzAbbr} • ${
                                 session.title || session.programName || 'Class'
                               }${childLabel ? ` (${childLabel})` : ''}`}
                             >
@@ -726,7 +828,7 @@ export const UnifiedMonthlyCalendar: React.FC<UnifiedMonthlyCalendarProps> = ({
                                 className={`h-1.5 w-1.5 shrink-0 rounded-full ${st.dotClass}`}
                               />
                               <span className="shrink-0 font-bold">
-                                {formatTime12h(session.startTime).replace(':00 ', ' ')}
+                                {formatTime12h(session.displayStartTime || session.startTime).replace(':00 ', ' ')}
                               </span>
                               <span className="truncate">
                                 {childLabel ? `[${childLabel.split(' ')[0]}] ` : ''}
@@ -788,7 +890,7 @@ export const UnifiedMonthlyCalendar: React.FC<UnifiedMonthlyCalendarProps> = ({
                                     {s.title || s.programName || 'Class'}
                                   </span>
                                   <span className="shrink-0 text-[10px] text-slate-500 dark:text-slate-400">
-                                    {formatTime12h(s.startTime)} ({st.shortLabel})
+                                    {formatTime12h(s.displayStartTime || s.startTime)} ({st.shortLabel})
                                   </span>
                                 </div>
                               );
@@ -822,7 +924,9 @@ export const UnifiedMonthlyCalendar: React.FC<UnifiedMonthlyCalendarProps> = ({
                 <span className="h-2 w-2 rounded-full bg-rose-500" /> Cancelled / Absent
               </span>
             </div>
-            <span className="text-[10px] text-slate-500">Timezone: Africa/Lagos (WAT)</span>
+            <span className="text-[10px] font-mono text-slate-500">
+              Timezone: {activeTimeZone} ({activeTzAbbr})
+            </span>
           </div>
         </div>
 

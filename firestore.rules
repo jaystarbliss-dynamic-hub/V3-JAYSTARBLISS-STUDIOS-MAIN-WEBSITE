@@ -470,7 +470,8 @@ service cloud.firestore {
             'codingLabAccessOverride',
             'googleAuthLinked','googleEmail','googleProviderId','googleLinkedAt','googleDisconnectedAt',
             'profileEmailVerified','verifiedProfileEmail','emailVerifiedAt',
-            'emailVerificationPending','emailVerificationCodeHash','emailVerificationExpiresAt','emailVerificationAttempts'
+            'emailVerificationPending','emailVerificationCodeHash','emailVerificationExpiresAt','emailVerificationAttempts',
+            'adminAssignedTimeZone','adminEnforcedTimeZone','timeZonePolicyUpdatedAt','timeZonePolicyUpdatedBy'
           ]));
       allow delete: if isSuperAdmin() || (isAuth() && request.auth.uid == userId && resource.data.get('portalAccessStatus', '') == 'restricted');
     }
@@ -610,7 +611,8 @@ service cloud.firestore {
           'codingLabAccessOverride',
           'googleAuthLinked', 'googleEmail', 'googleProviderId', 'googleLinkedAt', 'googleDisconnectedAt',
           'profileEmailVerified', 'verifiedProfileEmail', 'emailVerifiedAt',
-          'emailVerificationPending', 'emailVerificationCodeHash', 'emailVerificationExpiresAt', 'emailVerificationAttempts'
+          'emailVerificationPending', 'emailVerificationCodeHash', 'emailVerificationExpiresAt', 'emailVerificationAttempts',
+          'adminAssignedTimeZone', 'adminEnforcedTimeZone', 'timeZonePolicyUpdatedAt', 'timeZonePolicyUpdatedBy'
         ])) ||
         (isAuth() &&
           resource.data.get('onboardingManaged', false) != true &&
@@ -754,7 +756,8 @@ service cloud.firestore {
           'codingLabAccessOverride',
           'googleAuthLinked', 'googleEmail', 'googleProviderId', 'googleLinkedAt', 'googleDisconnectedAt',
           'profileEmailVerified', 'verifiedProfileEmail', 'emailVerifiedAt',
-          'emailVerificationPending', 'emailVerificationCodeHash', 'emailVerificationExpiresAt', 'emailVerificationAttempts'
+          'emailVerificationPending', 'emailVerificationCodeHash', 'emailVerificationExpiresAt', 'emailVerificationAttempts',
+          'adminAssignedTimeZone', 'adminEnforcedTimeZone', 'timeZonePolicyUpdatedAt', 'timeZonePolicyUpdatedBy'
         ])) ||
         (isAuth() &&
           resource.data.get('onboardingManaged', false) != true &&
@@ -1309,7 +1312,8 @@ service cloud.firestore {
             canTutorAccessSchedule(resource.data) &&
             !request.resource.data.diff(resource.data).affectedKeys().hasAny([
               'tutorId', 'staffId', 'assignedTutorId', 'schoolId', 'studentId',
-              'parentId', 'targetType', 'createdBy', 'createdByUid'
+              'parentId', 'targetType', 'createdBy', 'createdByUid',
+              'conflictState', 'conflictDetails', 'hasPendingConflict', 'pendingConflictEdit'
             ])
           ) ||
           (
@@ -1332,6 +1336,11 @@ service cloud.firestore {
         canTutorAccessSchedule(resource.data) &&
         !(resource.data.get('status', 'SCHEDULED') in ['COMPLETED', 'ATTENDED', 'ABSENT', 'NOT_COMPLETED'])
       );
+    }
+    // Authoritative server-managed schedule slot reservation locks (written only via Admin SDK transactions)
+    match /tutorScheduleSlots/{slotId} {
+      allow read: if isAnyAdmin();
+      allow write: if false;
     }
     match /agreements/{agreementId} {
       allow read: if isAnyAdmin() || (
@@ -2121,6 +2130,18 @@ service cloud.firestore {
     }
 
     match /emailTemplateSettings/{settingId} {
+      allow read, write: if false;
+    }
+
+    match /emailQuotaConfig/{configId} {
+      allow read, write: if false;
+    }
+
+    match /emailMonthlyUsage/{monthKey} {
+      allow read, write: if false;
+    }
+
+    match /emailRateLimits/{limitKey} {
       allow read, write: if false;
     }
 

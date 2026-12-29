@@ -16,6 +16,16 @@
  *   sessions with recorded attendance.
  */
 
+import {
+  ORG_DEFAULT_TIME_ZONE,
+  isValidIanaTimeZone,
+  normalizeIanaTimeZone,
+  projectScheduleToViewerTimeZone,
+  resolveScheduleInstants,
+  zonedWallClockToInstant,
+  type DstAdjustmentKind,
+} from "./timezone-core.ts";
+
 export type MeetingLinkSource = "INHERITED" | "CUSTOM";
 
 export type MeetingLinkUpdateScope =
@@ -27,9 +37,12 @@ export type MeetingLinkUpdateScope =
   | "RESET_TO_DEFAULT";
 
 export const AUTHORITATIVE_SCHEDULE_STATUSES = [
+  "DRAFT",
+  "PENDING_CONFIRMATION",
   "SCHEDULED",
   "ONGOING",
   "COMPLETED",
+  "CONFLICTED",
   "ATTENDED",
   "ABSENT",
   "CANCELLED",
@@ -43,6 +56,85 @@ const AUTHORITATIVE_STATUS_SET = new Set<string>(AUTHORITATIVE_SCHEDULE_STATUSES
 
 export function isValidScheduleStatus(value: unknown): value is AuthoritativeScheduleStatus {
   return AUTHORITATIVE_STATUS_SET.has(String(value || "").trim().toUpperCase());
+}
+
+const NON_ACTIVE_PORTAL_STATUSES = new Set<string>([
+  "DRAFT",
+  "PENDING_CONFIRMATION",
+  "CONFLICTED",
+  "CANCELLED",
+  "RESCHEDULED",
+]);
+
+const HIDDEN_FROM_NON_ADMIN_STATUSES = new Set<string>([
+  "DRAFT",
+  "PENDING_CONFIRMATION",
+  "CONFLICTED",
+]);
+
+const RESOURCE_BLOCKING_STATUSES = new Set<string>([
+  "SCHEDULED",
+  "ONGOING",
+  "COMPLETED",
+  "ATTENDED",
+]);
+
+/**
+ * Returns true if the schedule record is currently in an unresolved conflict state.
+ */
+export function isConflictedSchedule(record: Record<string, any> | null | undefined): boolean {
+  if (!record) return false;
+  const status = String(record.status || "").trim().toUpperCase();
+  const conflictState = String(record.conflictState || "").trim().toUpperCase();
+  return status === "CONFLICTED" || conflictState === "UNRESOLVED";
+}
+
+/**
+ * Single source of truth determining whether a schedule record is valid & active
+ * for operational workflows (live classroom access, upcoming metrics, reminders,
+ * attendance, and automatic completion).
+ *
+ * A Firestore document existing does NOT make it active!
+ */
+export function isScheduleActiveEligible(record: Record<string, any> | null | undefined): boolean {
+  if (!record) return false;
+  if (record.isArchived || record.archivedAt) return false;
+  if (isConflictedSchedule(record)) return false;
+  const status = String(record.status || "SCHEDULED").trim().toUpperCase();
+  if (NON_ACTIVE_PORTAL_STATUSES.has(status)) return false;
+  const instants = resolveScheduleInstants(record);
+  if (!instants.startAtMs || !instants.endAtMs || instants.endAtMs <= instants.startAtMs) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Determines whether a schedule may appear in student/parent/school/tutor calendars.
+ * Conflicted, draft, and unconfirmed classes are strictly excluded from active calendars,
+ * while historical exceptions (cancelled/rescheduled/absent/not completed) remain visible
+ * with their explicit status badge where applicable.
+ */
+export function isScheduleVisibleToNonAdmin(record: Record<string, any> | null | undefined): boolean {
+  if (!record) return false;
+  if (record.isArchived || record.archivedAt) return false;
+  if (isConflictedSchedule(record)) return false;
+  const status = String(record.status || "SCHEDULED").trim().toUpperCase();
+  return !HIDDEN_FROM_NON_ADMIN_STATUSES.has(status);
+}
+
+/**
+ * Determines whether an existing schedule reserves tutor/student/room capacity
+ * during conflict detection.
+ */
+export function isScheduleBlockingResourceSlot(record: Record<string, any> | null | undefined): boolean {
+  if (!record) return false;
+  if (record.isArchived || record.archivedAt) return false;
+  if (isConflictedSchedule(record)) return false;
+  const status = String(record.status || "SCHEDULED").trim().toUpperCase();
+  if (!RESOURCE_BLOCKING_STATUSES.has(status)) return false;
+  const instants = resolveScheduleInstants(record);
+  return Boolean(instants.startAtMs && instants.endAtMs && instants.endAtMs > instants.startAtMs);
 }
 
 export function isValidDateKey(value: unknown): boolean {
@@ -164,7 +256,17 @@ export interface ScheduleOccurrenceLinkView {
   date?: string | null;
   startTime?: string | null;
   endTime?: string | null;
+  scheduleTimeZone?: string | null;
+  sourceTimeZone?: string | null;
+  timeZone?: string | null;
+  startAt?: unknown;
+  endAt?: unknown;
+  startAtIso?: string | null;
+  endAtIso?: string | null;
+  durationMinutes?: number | null;
   status?: string | null;
+  conflictState?: string | null;
+  hasPendingConflict?: boolean | null;
   completionSource?: "AUTOMATIC" | "MANUAL" | "TUTOR_OVERRIDE" | string | null;
   notCompletedReason?: string | null;
   meetingLink?: string | null;
@@ -237,6 +339,9 @@ export function parseTimeToMinutes(rawTime?: string | null, fallbackMinutes = 9 
 }
 
 const EXPLICIT_NON_AUTO_STATUSES = new Set<AuthoritativeScheduleStatus>([
+  "DRAFT",
+  "PENDING_CONFIRMATION",
+  "CONFLICTED",
   "CANCELLED",
   "RESCHEDULED",
   "ABSENT",
@@ -255,32 +360,59 @@ export interface ResolvedScheduleStatusInfo {
   needsReconciliationWrite: boolean;
 }
 
+function resolveNowInstantMs(nowOrLagos?: Date | LagosNowParts): number {
+  if (!nowOrLagos) return Date.now();
+  if (nowOrLagos instanceof Date) {
+    return Number.isFinite(nowOrLagos.getTime()) ? nowOrLagos.getTime() : Date.now();
+  }
+  if (typeof (nowOrLagos as LagosNowParts).dateKey === "string") {
+    const l = nowOrLagos as LagosNowParts;
+    const resolved = zonedWallClockToInstant(l.dateKey, l.timeStr || "00:00", ORG_DEFAULT_TIME_ZONE);
+    if (resolved) return resolved.utcMs;
+  }
+  return Date.now();
+}
+
 /**
  * Single authoritative class-status resolver across the entire platform.
  *
- * Rules (Africa/Lagos):
+ * Rules (Absolute-Instant Authority):
+ * - Conflicted, draft, and pending-confirmation schedules NEVER become live or auto-completed.
  * - Respects explicit tutor/admin overrides: CANCELLED, RESCHEDULED, ABSENT, NOT_COMPLETED, ATTENDED.
  * - Respects already-stored COMPLETED sessions (preserving AUTOMATIC vs MANUAL completionSource).
- * - For SCHEDULED or ONGOING sessions, compares scheduled date + [startTime, endTime) against Africa/Lagos time:
- *   - If date < lagosDateKey, OR (date === lagosDateKey && lagosMinutes >= endMinutes),
- *     the session is automatically COMPLETED (`completionSource: "AUTOMATIC"`).
- *   - If date === lagosDateKey && startMinutes <= lagosMinutes < endMinutes,
- *     the session is ONGOING (`isLiveNow: true`).
- *   - If date > lagosDateKey (or today before startTime), the session is SCHEDULED.
+ * - For SCHEDULED or ONGOING sessions, compares exact absolute UTC instants (`startAt`, `endAt`,
+ *   derived in `scheduleTimeZone` with `Africa/Lagos` fallback for legacy records) against `now`:
+ *   - `now >= endAt` -> COMPLETED (`completionSource: "AUTOMATIC"`).
+ *   - `startAt <= now < endAt` -> ONGOING (`isLiveNow: true`).
+ *   - `now < startAt` -> SCHEDULED.
  * - Automatic completion NEVER fabricates individual attendance records (`ATTENDED` stays distinct).
  */
 export function resolveAuthoritativeScheduleStatus(
   occurrence: Partial<ScheduleOccurrenceLinkView>,
   nowOrLagos?: Date | LagosNowParts
 ): ResolvedScheduleStatusInfo {
+  const nowMs = resolveNowInstantMs(nowOrLagos);
   const lagos =
     nowOrLagos && typeof (nowOrLagos as LagosNowParts).dateKey === "string"
       ? (nowOrLagos as LagosNowParts)
-      : getLagosNowParts((nowOrLagos as Date) || new Date());
+      : getLagosNowParts(new Date(nowMs));
 
   const rawStored = String(occurrence.status || "SCHEDULED").trim().toUpperCase();
   const storedStatus = rawStored || "SCHEDULED";
-  const occDate = String(occurrence.date || "").trim().slice(0, 10);
+  const conflictState = String(occurrence.conflictState || "").trim().toUpperCase();
+
+  if (storedStatus === "CONFLICTED" || conflictState === "UNRESOLVED") {
+    return {
+      storedStatus,
+      status: "CONFLICTED",
+      effectiveStatus: "CONFLICTED",
+      isLiveNow: false,
+      isAutoCompleted: false,
+      isAutomaticallyCompleted: false,
+      completionSource: null,
+      needsReconciliationWrite: false,
+    };
+  }
 
   if (EXPLICIT_NON_AUTO_STATUSES.has(storedStatus as AuthoritativeScheduleStatus)) {
     const eff = storedStatus as AuthoritativeScheduleStatus;
@@ -294,7 +426,9 @@ export function resolveAuthoritativeScheduleStatus(
       completionSource:
         storedStatus === "NOT_COMPLETED"
           ? "TUTOR_OVERRIDE"
-          : (occurrence.completionSource as any) || "MANUAL",
+          : storedStatus === "DRAFT" || storedStatus === "PENDING_CONFIRMATION"
+            ? null
+            : (occurrence.completionSource as any) || "MANUAL",
       needsReconciliationWrite: false,
     };
   }
@@ -313,6 +447,49 @@ export function resolveAuthoritativeScheduleStatus(
     };
   }
 
+  // Authoritative absolute-instant comparison (handles all IANA zones, DST, midnight crossings, and legacy Lagos records)
+  const instants = resolveScheduleInstants(occurrence as Record<string, any>);
+  if (instants.startAtMs !== null && instants.endAtMs !== null) {
+    if (nowMs >= instants.endAtMs) {
+      return {
+        storedStatus,
+        status: "COMPLETED",
+        effectiveStatus: "COMPLETED",
+        isLiveNow: false,
+        isAutoCompleted: true,
+        isAutomaticallyCompleted: true,
+        completionSource: "AUTOMATIC",
+        needsReconciliationWrite: storedStatus !== "COMPLETED",
+      };
+    }
+
+    if (nowMs >= instants.startAtMs && nowMs < instants.endAtMs) {
+      return {
+        storedStatus,
+        status: "ONGOING",
+        effectiveStatus: "ONGOING",
+        isLiveNow: true,
+        isAutoCompleted: false,
+        isAutomaticallyCompleted: false,
+        completionSource: null,
+        needsReconciliationWrite: false,
+      };
+    }
+
+    return {
+      storedStatus,
+      status: "SCHEDULED",
+      effectiveStatus: "SCHEDULED",
+      isLiveNow: false,
+      isAutoCompleted: false,
+      isAutomaticallyCompleted: false,
+      completionSource: null,
+      needsReconciliationWrite: storedStatus === "ONGOING",
+    };
+  }
+
+  // Fallback for partial/legacy records missing startTime
+  const occDate = String(occurrence.date || "").trim().slice(0, 10);
   if (!occDate) {
     return {
       storedStatus,
@@ -381,19 +558,19 @@ export interface AutoCompletionReconciliationPatch {
 
 /**
  * Computes idempotent server-side reconciliation patches for past SCHEDULED/ONGOING sessions
- * whose end time has passed in Africa/Lagos time.
+ * whose absolute end instant has passed. Strictly skips CONFLICTED, DRAFT, and PENDING_CONFIRMATION.
  */
 export function planAutomaticCompletionReconciliation(
   occurrences: ScheduleOccurrenceLinkView[],
   now: Date = new Date()
 ): AutoCompletionReconciliationPatch[] {
-  const lagos = getLagosNowParts(now);
   const nowIso = now.toISOString();
   const patches: AutoCompletionReconciliationPatch[] = [];
 
   for (const occ of occurrences) {
     if (!occ?.id || occ.isArchived || occ.archivedAt) continue;
-    const resolved = resolveAuthoritativeScheduleStatus(occ, lagos);
+    if (!isScheduleActiveEligible(occ as Record<string, any>)) continue;
+    const resolved = resolveAuthoritativeScheduleStatus(occ, now);
     if (!resolved.needsReconciliationWrite) continue;
     if (resolved.effectiveStatus === "COMPLETED") {
       patches.push({
@@ -549,6 +726,9 @@ export function isHistoricalOccurrence(
   nowLagosDateKey: string
 ): boolean {
   const status = String(occurrence.status || "SCHEDULED").trim().toUpperCase();
+  if (status === "CONFLICTED" || status === "DRAFT" || status === "PENDING_CONFIRMATION") {
+    return false;
+  }
   if (HISTORICAL_STATUSES.has(status)) return true;
   const occDate = String(occurrence.date || "").trim().slice(0, 10);
   if (!occDate) return false;
@@ -760,7 +940,11 @@ export function planScheduleDeletion(params: {
 
   const isProtected = (occ: ScheduleOccurrenceLinkView): boolean => {
     if (attendanceSet.has(occ.id)) return true;
-    const resolved = resolveAuthoritativeScheduleStatus(occ, lagosNow);
+    const rawSt = String(occ.status || "").trim().toUpperCase();
+    if (rawSt === "CONFLICTED" || rawSt === "DRAFT" || rawSt === "PENDING_CONFIRMATION") {
+      return false;
+    }
+    const resolved = resolveAuthoritativeScheduleStatus(occ, params.now || lagosNow);
     if (
       resolved.effectiveStatus === "COMPLETED" ||
       resolved.effectiveStatus === "ATTENDED" ||
@@ -930,6 +1114,7 @@ export type ScheduleClassification =
   | "UPCOMING"
   | "ONGOING"
   | "COMPLETED"
+  | "CONFLICTED"
   | "HISTORICAL_EXCEPTION";
 
 export interface NormalizedScheduleRecord {
@@ -945,9 +1130,41 @@ export interface NormalizedScheduleRecord {
   formattedDate: string;
   startTime: string;
   endTime: string;
+  scheduleTimeZone: string;
+  viewerTimeZone: string;
+  startAtIso: string | null;
+  endAtIso: string | null;
+  durationMinutes: number;
+  dstAdjustment: DstAdjustmentKind;
+  isLegacyInferredTimeZone: boolean;
+  displayDate: string;
+  displayEndDate: string;
+  displayDayOfWeek: string;
+  displayDayOfWeekShort: string;
+  displayStartTime: string;
+  displayEndTime: string;
+  displayStartTime12: string;
+  displayEndTime12: string;
+  displayTimeRange12: string;
+  displayFormattedDate: string;
+  displayFormattedDateLong: string;
+  displayTimeZoneAbbr: string;
+  displayOffsetLabel: string;
+  sourceFormattedDate: string;
+  sourceTimeRange12: string;
+  sourceTimeZoneAbbr: string;
+  dateDiffersFromSource: boolean;
+  crossesMidnightInViewer: boolean;
+  differsFromSourceTimeZone: boolean;
   lagosNow: LagosNowParts;
   storedStatus: string;
   status: AuthoritativeScheduleStatus;
+  isActiveEligible: boolean;
+  isConflicted: boolean;
+  hasPendingConflict: boolean;
+  conflictState: string | null;
+  conflictDetails: Record<string, any> | null;
+  pendingConflictEdit: Record<string, any> | null;
   isLiveNow: boolean;
   isAutoCompleted: boolean;
   isAutomaticallyCompleted: boolean;
@@ -984,6 +1201,7 @@ export interface NormalizedScheduleRecord {
     parentName: string | null;
     tutorId: string | null;
     tutorName: string | null;
+    tutorIds: string[];
     matchedChildIds: string[];
     matchedChildNames: string[];
   };
@@ -999,6 +1217,9 @@ const EXCEPTION_STATUSES = new Set<AuthoritativeScheduleStatus>([
 export function classifyAuthoritativeSchedule(
   status: AuthoritativeScheduleStatus
 ): ScheduleClassification {
+  if (status === "CONFLICTED" || status === "DRAFT" || status === "PENDING_CONFIRMATION") {
+    return "CONFLICTED";
+  }
   if (status === "ONGOING") return "ONGOING";
   if (status === "COMPLETED" || status === "ATTENDED") return "COMPLETED";
   if (EXCEPTION_STATUSES.has(status)) return "HISTORICAL_EXCEPTION";
@@ -1008,38 +1229,65 @@ export function classifyAuthoritativeSchedule(
 /**
  * Normalizes any raw Firestore/API schedule document into the canonical contract
  * consumed identically by APIs, Student, Individual Student, Parent, School, Tutor, and Admin dashboards.
+ * Projects absolute instants into `viewerTimeZone` while preserving original `scheduleTimeZone` and legacy fields.
  */
 export function normalizeScheduleForViewer<T extends Record<string, any>>(
   raw: T,
   options?: {
     viewerScope?: ScheduleViewerScope;
+    viewerTimeZone?: string;
     nowOrLagos?: Date | LagosNowParts;
     matchedChildIds?: string[];
     matchedChildNames?: string[];
   }
 ): T & NormalizedScheduleRecord {
+  const nowMs = resolveNowInstantMs(options?.nowOrLagos);
   const lagosNow =
     options?.nowOrLagos && typeof (options.nowOrLagos as LagosNowParts).dateKey === "string"
       ? (options.nowOrLagos as LagosNowParts)
-      : getLagosNowParts((options?.nowOrLagos as Date) || new Date());
+      : getLagosNowParts(new Date(nowMs));
+  const viewerTimeZone = normalizeIanaTimeZone(options?.viewerTimeZone, ORG_DEFAULT_TIME_ZONE);
 
   const date = String(raw.date || "").trim().slice(0, 10);
   const startTime = String(raw.startTime || raw.daySessionStartTime || "").trim();
   const endTime = String(raw.endTime || raw.daySessionEndTime || "").trim();
+  const instants = resolveScheduleInstants({ ...raw, date, startTime, endTime });
+  const projection = projectScheduleToViewerTimeZone(
+    { ...raw, date, startTime, endTime },
+    viewerTimeZone
+  );
+
   const resolvedStatus = resolveAuthoritativeScheduleStatus(
     {
+      ...raw,
       id: String(raw.id || ""),
       date,
       startTime,
       endTime,
+      scheduleTimeZone: instants.scheduleTimeZone,
+      startAt: instants.startAt,
+      endAt: instants.endAt,
       status: raw.status,
+      conflictState: raw.conflictState,
       completionSource: raw.completionSource,
       notCompletedReason: raw.notCompletedReason,
       archivedAt: raw.archivedAt,
       isArchived: raw.isArchived,
     },
-    lagosNow
+    options?.nowOrLagos instanceof Date ? options.nowOrLagos : lagosNow
   );
+
+  const conflicted = isConflictedSchedule({ ...raw, status: resolvedStatus.effectiveStatus });
+  const activeEligible = isScheduleActiveEligible({
+    ...raw,
+    date,
+    startTime,
+    endTime,
+    scheduleTimeZone: instants.scheduleTimeZone,
+    startAt: instants.startAt,
+    endAt: instants.endAt,
+    status: resolvedStatus.effectiveStatus,
+  });
 
   const linkInfo = resolveOccurrenceMeetingLink({
     id: String(raw.id || ""),
@@ -1053,8 +1301,13 @@ export function normalizeScheduleForViewer<T extends Record<string, any>>(
       ? "physical"
       : "online";
   const linkValidation = validateMeetingLinkUrl(linkInfo.effectiveLink);
+  // Conflicted, draft, or pending-confirmation classes NEVER expose active classroom join links
+  const allowJoinLink =
+    !conflicted &&
+    resolvedStatus.effectiveStatus !== "DRAFT" &&
+    resolvedStatus.effectiveStatus !== "PENDING_CONFIRMATION";
   const safeHttpsLink =
-    deliveryMode === "online" && linkInfo.effectiveLink && linkValidation.valid
+    allowJoinLink && deliveryMode === "online" && linkInfo.effectiveLink && linkValidation.valid
       ? linkValidation.normalizedUrl
       : "";
 
@@ -1076,6 +1329,20 @@ export function normalizeScheduleForViewer<T extends Record<string, any>>(
       ...(Array.isArray(raw.matchedChildNames) ? raw.matchedChildNames.map(String) : []),
       ...(options?.matchedChildNames || []),
     ].filter(Boolean))
+  );
+
+  const tutorIds = Array.from(
+    new Set(
+      [
+        raw.tutorId,
+        raw.staffId,
+        raw.assignedTutorId,
+        ...(Array.isArray(raw.tutorIds) ? raw.tutorIds : []),
+        ...(Array.isArray(raw.coTutorIds) ? raw.coTutorIds : []),
+      ]
+        .map((v) => String(v || "").trim())
+        .filter(Boolean)
+    )
   );
 
   const replacementId =
@@ -1101,9 +1368,42 @@ export function normalizeScheduleForViewer<T extends Record<string, any>>(
     formattedDate: formatDateKeyFriendly(date),
     startTime,
     endTime,
+    scheduleTimeZone: instants.scheduleTimeZone,
+    viewerTimeZone,
+    startAtIso: instants.startAtIso,
+    endAtIso: instants.endAtIso,
+    durationMinutes: instants.durationMinutes,
+    dstAdjustment: instants.dstAdjustment,
+    isLegacyInferredTimeZone: instants.isLegacyInferredTimeZone,
+    displayDate: projection.displayDate,
+    displayEndDate: projection.displayEndDate,
+    displayDayOfWeek: projection.displayDayOfWeek,
+    displayDayOfWeekShort: projection.displayDayOfWeekShort,
+    displayStartTime: projection.displayStartTime,
+    displayEndTime: projection.displayEndTime,
+    displayStartTime12: projection.displayStartTime12,
+    displayEndTime12: projection.displayEndTime12,
+    displayTimeRange12: projection.displayTimeRange12,
+    displayFormattedDate: projection.displayFormattedDate,
+    displayFormattedDateLong: projection.displayFormattedDateLong,
+    displayTimeZoneAbbr: projection.displayTimeZoneAbbr,
+    displayOffsetLabel: projection.displayOffsetLabel,
+    sourceFormattedDate: projection.sourceFormattedDate,
+    sourceTimeRange12: projection.sourceTimeRange12,
+    sourceTimeZoneAbbr: projection.sourceTimeZoneAbbr,
+    dateDiffersFromSource: projection.dateDiffersFromSource,
+    crossesMidnightInViewer: projection.crossesMidnightInViewer,
+    differsFromSourceTimeZone: projection.differsFromSourceTimeZone,
     lagosNow,
     storedStatus: resolvedStatus.storedStatus,
     status: resolvedStatus.effectiveStatus,
+    isActiveEligible: activeEligible,
+    isConflicted: conflicted,
+    hasPendingConflict: Boolean(raw.hasPendingConflict && raw.pendingConflictEdit),
+    conflictState: raw.conflictState ? String(raw.conflictState) : conflicted ? "UNRESOLVED" : null,
+    conflictDetails: raw.conflictDetails && typeof raw.conflictDetails === "object" ? raw.conflictDetails : null,
+    pendingConflictEdit:
+      raw.pendingConflictEdit && typeof raw.pendingConflictEdit === "object" ? raw.pendingConflictEdit : null,
     isLiveNow: resolvedStatus.isLiveNow,
     isAutoCompleted: resolvedStatus.isAutoCompleted,
     isAutomaticallyCompleted: resolvedStatus.isAutomaticallyCompleted,
@@ -1155,6 +1455,7 @@ export function normalizeScheduleForViewer<T extends Record<string, any>>(
       parentName: raw.parentName ? String(raw.parentName) : null,
       tutorId: raw.tutorId ? String(raw.tutorId) : null,
       tutorName: raw.tutorName ? String(raw.tutorName) : null,
+      tutorIds,
       matchedChildIds,
       matchedChildNames,
     },
@@ -1178,6 +1479,7 @@ export interface ValidatedStatusTransition {
   newDate?: string;
   newStartTime?: string;
   newEndTime?: string;
+  newTimeZone?: string;
   replacementId?: string;
 }
 
@@ -1189,7 +1491,8 @@ export interface RejectedStatusTransition {
 
 /**
  * Pure validator for schedule status transitions and rescheduling.
- * Guarantees strict allowlisting, required reasons, date/time validity, and idempotency.
+ * Guarantees strict allowlisting, required reasons, date/time validity in `scheduleTimeZone`,
+ * absolute-instant future checks, and idempotency.
  */
 export function validateStatusTransitionRequest(params: {
   existing: Record<string, any>;
@@ -1199,6 +1502,7 @@ export function validateStatusTransitionRequest(params: {
   newDate?: unknown;
   newStartTime?: unknown;
   newEndTime?: unknown;
+  newTimeZone?: unknown;
   now?: Date;
 }): ValidatedStatusTransition | RejectedStatusTransition {
   const rawStatus = String(params.status || "").trim().toUpperCase();
@@ -1226,6 +1530,9 @@ export function validateStatusTransitionRequest(params: {
     const newDate = String(params.newDate || "").trim();
     const newStartTime = String(params.newStartTime || "").trim();
     const newEndTime = String(params.newEndTime || "").trim();
+    const newTimeZone = isValidIanaTimeZone(params.newTimeZone)
+      ? String(params.newTimeZone).trim()
+      : normalizeIanaTimeZone(params.existing?.scheduleTimeZone, ORG_DEFAULT_TIME_ZONE);
 
     if (!isValidDateKey(newDate)) {
       return { ok: false, statusCode: 400, error: "A valid reschedule date (YYYY-MM-DD) is required." };
@@ -1239,7 +1546,8 @@ export function validateStatusTransitionRequest(params: {
     if (
       newDate === String(params.existing?.date || "").trim() &&
       newStartTime === String(params.existing?.startTime || "").trim() &&
-      newEndTime === String(params.existing?.endTime || "").trim()
+      newEndTime === String(params.existing?.endTime || "").trim() &&
+      newTimeZone === normalizeIanaTimeZone(params.existing?.scheduleTimeZone, ORG_DEFAULT_TIME_ZONE)
     ) {
       return {
         ok: false,
@@ -1248,15 +1556,18 @@ export function validateStatusTransitionRequest(params: {
       };
     }
 
-    const lagosNow = getLagosNowParts(params.now || new Date());
-    if (
-      newDate < lagosNow.dateKey ||
-      (newDate === lagosNow.dateKey && parseTimeToMinutes(newEndTime) <= lagosNow.minutesOfDay)
-    ) {
+    const nowDate = params.now || new Date();
+    const targetInstants = resolveScheduleInstants({
+      date: newDate,
+      startTime: newStartTime,
+      endTime: newEndTime,
+      scheduleTimeZone: newTimeZone,
+    });
+    if (!targetInstants.endAtMs || targetInstants.endAtMs <= nowDate.getTime()) {
       return {
         ok: false,
         statusCode: 400,
-        error: "Rescheduled session must be scheduled in an active or future Africa/Lagos time slot.",
+        error: `Rescheduled session must be scheduled in an active or future time slot (${newTimeZone}).`,
       };
     }
 
@@ -1275,6 +1586,7 @@ export function validateStatusTransitionRequest(params: {
       newDate,
       newStartTime,
       newEndTime,
+      newTimeZone,
       replacementId,
     };
   }
@@ -1301,8 +1613,8 @@ export function validateStatusTransitionRequest(params: {
 }
 
 /**
- * Builds a clean replacement occurrence payload without leaking stale historical fields
- * (absenceReason, cancellationReason, completedAt, previous reschedule targets, etc.).
+ * Builds a clean replacement occurrence payload without leaking stale historical or conflict fields,
+ * and populates authoritative `scheduleTimeZone`, `startAt`, `endAt`, `startAtIso`, and `endAtIso`.
  */
 export function buildRescheduleReplacementPayload(params: {
   sourceSchedule: Record<string, any>;
@@ -1311,6 +1623,7 @@ export function buildRescheduleReplacementPayload(params: {
   newDate: string;
   newStartTime: string;
   newEndTime: string;
+  newTimeZone?: string;
   reason: string;
   now?: Date;
 }): Record<string, any> {
@@ -1337,10 +1650,25 @@ export function buildRescheduleReplacementPayload(params: {
     "previousStatus",
     "subClassStatuses",
     "holidayWeek",
+    "conflictState",
+    "conflictDetails",
+    "conflictSource",
+    "pendingConflictEdit",
+    "hasPendingConflict",
   ];
   for (const field of staleFields) {
     delete cleanSource[field];
   }
+
+  const scheduleTimeZone = isValidIanaTimeZone(params.newTimeZone)
+    ? String(params.newTimeZone).trim()
+    : normalizeIanaTimeZone(params.sourceSchedule?.scheduleTimeZone, ORG_DEFAULT_TIME_ZONE);
+  const instants = resolveScheduleInstants({
+    date: params.newDate,
+    startTime: params.newStartTime,
+    endTime: params.newEndTime,
+    scheduleTimeZone,
+  });
 
   return {
     ...cleanSource,
@@ -1351,7 +1679,18 @@ export function buildRescheduleReplacementPayload(params: {
     endTime: params.newEndTime,
     daySessionStartTime: params.newStartTime,
     daySessionEndTime: params.newEndTime,
+    scheduleTimeZone,
+    startAt: instants.startAt,
+    endAt: instants.endAt,
+    startAtIso: instants.startAtIso,
+    endAtIso: instants.endAtIso,
+    durationMinutes: instants.durationMinutes,
+    dstAdjustment: instants.dstAdjustment,
     status: "SCHEDULED",
+    conflictState: null,
+    conflictDetails: null,
+    hasPendingConflict: false,
+    pendingConflictEdit: null,
     rescheduledFromId: params.sourceId,
     rescheduledFromDate: String(params.sourceSchedule.date || ""),
     rescheduledReason: params.reason,

@@ -9,7 +9,11 @@ import {
   isActiveRecord,
   calculateWithdrawalFee,
 } from "../../api/_lib/billing";
-import { createPortalNotification } from "../../api/_lib/email";
+import {
+  createPortalNotification,
+  resolveDeliverableEmail,
+  resolvePlatformAdminEmails,
+} from "../../api/_lib/email";
 
 const tokenFromEvent = (event: any) => {
   const h = event.headers?.authorization || event.headers?.Authorization || "";
@@ -98,11 +102,16 @@ async function notifyPlatformAdminsOfQueuedWithdrawal(params: {
     for (const d of adminSnap.docs) {
       const u = d.data() || {};
       if (!isActiveRecord(u)) continue;
+      const adminEmail = resolveDeliverableEmail([u.verifiedProfileEmail, u.contactEmail, u.email]).email;
       notified.add(d.id);
       tasks.push(
         safeNotify({
           recipientId: d.id,
-          email: u.email || undefined,
+          email: adminEmail || undefined,
+          recipientRole: "admin",
+          category: "operational",
+          sendEmail: Boolean(adminEmail),
+          idempotencyKey: `wallet_wd_admin_queue_${params.withdrawalId}_${d.id}`,
           title: `Staff withdrawal queued for treasury payout (₦${params.netAmount.toLocaleString()})`,
           message: `${params.staffName} requested ₦${params.grossAmount.toLocaleString()} (net ₦${params.netAmount.toLocaleString()} after ₦${params.serviceFee.toLocaleString()} fee) to ${params.accountName}${params.bankName ? ` (${params.bankName})` : ""} ending ${params.bankLast4}. Instant Paystack transfer was queued (${params.diagnostic}). Open Admin Billing to retry Paystack or mark paid after manual transfer.`,
           type: "ADMIN_WITHDRAWAL_QUEUE",
@@ -118,10 +127,16 @@ async function notifyPlatformAdminsOfQueuedWithdrawal(params: {
     }
 
     if (notified.size === 0) {
+      const platformAdminEmails = await resolvePlatformAdminEmails();
+      const primaryAdminEmail = platformAdminEmails[0] || undefined;
       tasks.push(
         safeNotify({
           recipientId: "admin_treasury",
-          email: "johnrufai242@gmail.com",
+          email: primaryAdminEmail,
+          recipientRole: "admin",
+          category: "operational",
+          sendEmail: Boolean(primaryAdminEmail),
+          idempotencyKey: `wallet_wd_admin_queue_${params.withdrawalId}_primary`,
           title: `Staff withdrawal queued for treasury payout (₦${params.netAmount.toLocaleString()})`,
           message: `${params.staffName} requested ₦${params.grossAmount.toLocaleString()} (net ₦${params.netAmount.toLocaleString()}) to ${params.accountName} ending ${params.bankLast4}. Ref: ${params.transferReference}.`,
           type: "ADMIN_WITHDRAWAL_QUEUE",
@@ -739,7 +754,11 @@ export const handler: Handler = async (event) => {
           await Promise.all([
             safeNotify({
               recipientId: decoded.uid,
-              email: decoded.email,
+              email: resolveDeliverableEmail([decoded.email]).email || undefined,
+              recipientRole: "staff",
+              category: "operational",
+              sendEmail: Boolean(resolveDeliverableEmail([decoded.email]).email),
+              idempotencyKey: `wallet_wd_${withdrawalRef.id}_PENDING_ADMIN_PAYOUT`,
               title: "Withdrawal request received (Queued for payout)",
               message: `Your ₦${reservation.grossAmount.toLocaleString()} withdrawal request (net ₦${reservation.netAmount.toLocaleString()} after ₦${reservation.serviceFee.toLocaleString()} fee) to ${reservation.accountName}${reservation.bankName ? ` (${reservation.bankName})` : ""} ending ${reservation.bankLast4} has been received and queued for treasury disbursement. Your funds are safely reserved and you will be notified as soon as payment settles.`,
               type: "WALLET_WITHDRAWAL",
@@ -812,7 +831,11 @@ export const handler: Handler = async (event) => {
 
       await safeNotify({
         recipientId: decoded.uid,
-        email: decoded.email,
+        email: resolveDeliverableEmail([decoded.email]).email || undefined,
+        recipientRole: "staff",
+        category: "operational",
+        sendEmail: Boolean(resolveDeliverableEmail([decoded.email]).email),
+        idempotencyKey: `wallet_wd_${withdrawalRef.id}_${transferResult.transferStatus === "SUCCESS" ? "PAID" : "PROCESSING"}`,
         title: "Staff withdrawal initiated",
         message: `Your ₦${reservation.grossAmount.toLocaleString()} withdrawal has a ₦${reservation.serviceFee.toLocaleString()} service fee. ₦${reservation.netAmount.toLocaleString()} is being transferred to your verified account ending ${reservation.bankLast4}.`,
         type: "WALLET_WITHDRAWAL",

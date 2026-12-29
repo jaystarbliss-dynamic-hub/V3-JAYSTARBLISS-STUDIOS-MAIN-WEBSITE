@@ -2,6 +2,7 @@ import type { Handler } from "@netlify/functions";
 import { adminAuth, adminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin.ts";
 import { FieldValue } from "firebase-admin/firestore";
 import {
+  resolveDeliverableEmail,
   sendActionableNotificationEmail,
   sendWelcomeSignupEmail,
 } from "../../api/_lib/email.ts";
@@ -35,7 +36,8 @@ export const handler: Handler = async (event) => {
       .get();
     const recipients = adminSnap.docs;
     const registrantName = String(user.name || user.fullName || user.email || "A new user");
-    const registrantEmail = String(user.email || decoded.email || "").trim().toLowerCase();
+    const registrantEmail =
+      resolveDeliverableEmail([user.verifiedProfileEmail, user.contactEmail, user.email, decoded.email]).email || "";
     const username = String(user.username || "").trim();
     const programInterest = String(
       user.programOfInterest || user.preselectedProgram || user.primarySpecialization || ""
@@ -75,7 +77,7 @@ export const handler: Handler = async (event) => {
             recipientId: admin.id,
             recipientType: "specific_user",
             type: "registration",
-            priority: "high",
+            priority: isTutor ? "high" : "normal",
             title,
             message,
             link: actionPath,
@@ -99,7 +101,7 @@ export const handler: Handler = async (event) => {
       await batch.commit();
     }
 
-    // 1. Send branded Welcome Sign-Up Email to the newly registered user (idempotent per UID)
+    // 1. Send branded Welcome Sign-Up Email to the newly registered user (only if real deliverable email; idempotent per UID)
     const welcomeResult = registrantEmail
       ? await sendWelcomeSignupEmail({
           to: registrantEmail,
@@ -115,33 +117,37 @@ export const handler: Handler = async (event) => {
         })
       : null;
 
-    // 2. Notify platform administrators
-    await sendActionableNotificationEmail({
-      title,
-      message,
-      category:
-        role === "parent"
-          ? "Parent Registration"
-          : isTutor
-          ? "Tutor Registration"
-          : "Student Registration",
-      priority: "high",
-      details: [
-        { label: "Name", value: registrantName },
-        { label: "Email", value: registrantEmail || "—" },
-        { label: "Role", value: role.toUpperCase() },
-        ...(programInterest ? [{ label: "Focus / Programme", value: programInterest }] : []),
-      ],
-      actionPath,
-      actionText,
-      notifyPlatformAdmins: true,
-      replyTo: registrantEmail || undefined,
-      idempotencyKeyPrefix: `admin_reg_${decoded.uid}`,
-    }).catch((err) => console.warn("Registration admin email alert warning:", err));
+    // 2. Email platform administrators ONLY for actionable applications requiring verification (e.g. tutor/staff).
+    // Routine parent/student sign-ups remain in-app portal notifications to protect monthly Resend quota.
+    let adminEmailSent = false;
+    if (isTutor) {
+      const adminAlertRes = await sendActionableNotificationEmail({
+        title,
+        message,
+        category: "operational",
+        priority: "high",
+        details: [
+          { label: "Name", value: registrantName },
+          { label: "Email", value: registrantEmail || "—" },
+          { label: "Role", value: role.toUpperCase() },
+          ...(programInterest ? [{ label: "Focus / Programme", value: programInterest }] : []),
+        ],
+        actionPath,
+        actionText,
+        notifyPlatformAdmins: true,
+        replyTo: registrantEmail || undefined,
+        idempotencyKeyPrefix: `admin_reg_${decoded.uid}`,
+      }).catch((err) => {
+        console.warn("Registration admin email alert warning:", err);
+        return null;
+      });
+      adminEmailSent = Boolean(adminAlertRes?.success);
+    }
 
     return json(200, {
       ok: true,
       notified: recipients.length,
+      adminEmailSent,
       welcomeEmailAccepted: Boolean(welcomeResult?.accepted),
       welcomeEmailStatus: welcomeResult?.status || null,
     });

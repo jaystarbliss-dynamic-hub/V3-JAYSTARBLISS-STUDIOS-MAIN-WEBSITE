@@ -19,6 +19,12 @@ import {
   getAutomaticPaymentReasonCode,
 } from '../../api/_lib/restriction-core';
 
+import {
+  resolveBillingEmailRecipient,
+  resolveDeliverableEmail,
+  validateDeliverableRecipientEmail,
+} from '../../api/_lib/email-recipient-resolver';
+
 const asString = (v: unknown) => String(v ?? '').trim();
 const MAX_RETRY_ATTEMPTS = 5;
 
@@ -33,11 +39,12 @@ interface ReminderCandidate {
   childName?: string;
   billingPath: string;
   hasCanonicalDoc: boolean;
+  ambiguousBilling?: boolean;
+  ambiguousReason?: string;
 }
 
 function isRealEmail(email: string): boolean {
-  const e = email.trim().toLowerCase();
-  return Boolean(e && e.includes('@') && !e.endsWith('.local') && !e.endsWith('.invalid'));
+  return validateDeliverableRecipientEmail(email).valid;
 }
 
 async function resolveMinorAwareEmail(params: {
@@ -115,35 +122,75 @@ async function collectReminderCandidates(): Promise<ReminderCandidate[]> {
       canonicalDoc: raw,
     });
 
-    if (accountType === 'SCHOOL') {
+    const explicitResp = asString(raw.billingResponsibility || sub.billingResponsibility).toUpperCase();
+    const effectiveAccountType =
+      explicitResp === 'SCHOOL' || explicitResp === 'SCHOOL_FUNDED'
+        ? 'SCHOOL'
+        : explicitResp === 'PARENT' || explicitResp === 'PARENT_FUNDED'
+        ? 'PARENT'
+        : accountType;
+
+    if (effectiveAccountType === 'SCHOOL') {
       const schoolId = asString(sub.schoolId || sub.accountId);
       const schoolSnap = schoolId ? await adminDb.collection('schools').doc(schoolId).get().catch(() => null) : null;
       const schoolData = schoolSnap?.exists ? schoolSnap.data() || {} : {};
-      const recipientUid = asString(schoolData.adminUid || schoolData.userId || schoolId);
-      const recipientEmail = asString(sub.recipientEmail || schoolData.contactEmail || schoolData.email);
+      const schoolAdminUid = asString(schoolData.adminUid || schoolData.userId || schoolId);
+      const schoolAdminSnap = schoolAdminUid
+        ? await adminDb.collection('users').doc(schoolAdminUid).get().catch(() => null)
+        : null;
+      const schoolAdminData = schoolAdminSnap?.exists ? schoolAdminSnap.data() || {} : null;
+
+      const routed = resolveBillingEmailRecipient({
+        billingResponsibility: 'SCHOOL_FUNDED',
+        accountType: 'SCHOOL',
+        billingSource: (sub as any).billingSource,
+        subscriptionRecipientEmail: sub.recipientEmail,
+        schoolContact: {
+          uid: schoolAdminUid,
+          name: asString(schoolData.coordinator || schoolData.schoolName || schoolData.name || 'Partner School'),
+          billingEmail: schoolData.billingEmail,
+          contactEmail: schoolData.contactEmail || schoolAdminData?.contactEmail,
+          email: schoolData.email || schoolAdminData?.email || sub.recipientEmail,
+        },
+      });
       const schoolName = asString(sub.accountName || schoolData.schoolName || schoolData.name || 'Partner School');
       candidatesById.set(sub.id, {
         subscription: sub,
-        recipientUid,
-        recipientEmail,
-        recipientName: asString(schoolData.coordinator || schoolName),
+        recipientUid: schoolAdminUid,
+        recipientEmail: routed.recipientEmail || '',
+        recipientName: routed.recipientName || asString(schoolData.coordinator || schoolName),
         emailAccountType: 'SCHOOL',
         accountLabel: schoolName,
         planOrProgrammeName: asString(sub.planName || sub.programmeName || 'Institutional Subscription'),
         billingPath: '/portal/school/payments',
         hasCanonicalDoc: true,
+        ambiguousBilling: routed.requiresAdminReview,
+        ambiguousReason: routed.reason,
       });
-    } else if (accountType === 'PARENT' || accountType === 'PARENT_CHILD') {
+    } else if (effectiveAccountType === 'PARENT' || effectiveAccountType === 'PARENT_CHILD') {
+      // PARENT_FUNDED always routes to linked parent's verified email ONLY — even if student is school-affiliated
       const parentUid = asString(sub.parentId || sub.accountId);
       const parentSnap = parentUid ? await adminDb.collection('users').doc(parentUid).get().catch(() => null) : null;
       const parentData = parentSnap?.exists ? parentSnap.data() || {} : {};
-      const recipientEmail = asString(sub.recipientEmail || parentData.email);
       const parentName = asString(parentData.fullName || parentData.name || sub.accountName || 'Parent / Guardian');
+      const routed = resolveBillingEmailRecipient({
+        billingResponsibility: 'PARENT_FUNDED',
+        accountType: 'PARENT',
+        billingSource: (sub as any).billingSource,
+        subscriptionRecipientEmail: sub.recipientEmail,
+        parentContact: {
+          uid: parentUid,
+          name: parentName,
+          verifiedProfileEmail: parentData.verifiedProfileEmail,
+          contactEmail: parentData.contactEmail,
+          email: parentData.email || sub.recipientEmail,
+        },
+      });
       candidatesById.set(sub.id, {
         subscription: sub,
         recipientUid: parentUid,
-        recipientEmail,
-        recipientName: parentName,
+        recipientEmail: routed.recipientEmail || '',
+        recipientName: routed.recipientName || parentName,
         emailAccountType: 'PARENT',
         accountLabel: parentName,
         planOrProgrammeName: asString(sub.programmeName || sub.planName || 'Enrolled Programme'),
@@ -152,15 +199,57 @@ async function collectReminderCandidates(): Promise<ReminderCandidate[]> {
           ? `/portal/parent/payments?childId=${encodeURIComponent(sub.studentId)}`
           : '/portal/parent/payments',
         hasCanonicalDoc: true,
+        ambiguousBilling: routed.requiresAdminReview,
+        ambiguousReason: routed.reason,
       });
     } else {
-      // INDIVIDUAL_STUDENT or STUDENT_SELF_FUNDED_PROGRAMME
-      const contact = await resolveMinorAwareEmail({
-        studentId: sub.studentId,
-        accountId: sub.accountId,
-        fallbackEmail: sub.recipientEmail,
-        fallbackName: sub.studentName || sub.accountName,
+      // INDIVIDUAL_STUDENT or STUDENT_SELF_FUNDED_PROGRAMME — detect ambiguous responsibility before emailing
+      const studentLookupId = asString(sub.studentId || sub.accountId);
+      const [userSnap, indSnap, stuSnap] = await Promise.all([
+        sub.accountId ? adminDb.collection('users').doc(sub.accountId).get().catch(() => null) : null,
+        studentLookupId ? adminDb.collection('individualStudents').doc(studentLookupId).get().catch(() => null) : null,
+        studentLookupId ? adminDb.collection('students').doc(studentLookupId).get().catch(() => null) : null,
+      ]);
+      const studentDoc = {
+        ...(stuSnap?.exists ? stuSnap.data() || {} : {}),
+        ...(indSnap?.exists ? indSnap.data() || {} : {}),
+        ...(userSnap?.exists ? userSnap.data() || {} : {}),
+      };
+      const hasAmbiguousLinkage =
+        !explicitResp &&
+        Boolean(studentDoc.schoolId || sub.schoolId) &&
+        Boolean(studentDoc.parentId || sub.parentId);
+
+      const routed = resolveBillingEmailRecipient({
+        billingResponsibility: hasAmbiguousLinkage
+          ? 'AMBIGUOUS'
+          : explicitResp || 'STUDENT_SELF_FUNDED',
+        accountType: hasAmbiguousLinkage ? 'AMBIGUOUS' : sub.accountType,
+        billingSource: hasAmbiguousLinkage ? undefined : (sub as any).billingSource,
+        subscriptionRecipientEmail: sub.recipientEmail,
+        studentContact: {
+          uid: sub.accountId || studentLookupId,
+          name: asString(sub.studentName || sub.accountName || studentDoc.fullName || studentDoc.name || 'Learner'),
+          verifiedProfileEmail: studentDoc.verifiedProfileEmail,
+          verifiedContactEmail: studentDoc.verifiedContactEmail,
+          contactEmail: studentDoc.contactEmail,
+          googleEmail: studentDoc.googleEmail,
+          email: studentDoc.email || sub.recipientEmail,
+        },
       });
+
+      const contact =
+        routed.deliverable && routed.recipientEmail
+          ? { email: routed.recipientEmail, name: routed.recipientName }
+          : routed.requiresAdminReview
+          ? { email: '', name: asString(sub.studentName || sub.accountName || 'Learner') }
+          : await resolveMinorAwareEmail({
+              studentId: sub.studentId,
+              accountId: sub.accountId,
+              fallbackEmail: resolveDeliverableEmail([sub.recipientEmail]).email || '',
+              fallbackName: sub.studentName || sub.accountName,
+            });
+
       candidatesById.set(sub.id, {
         subscription: sub,
         recipientUid: sub.accountId,
@@ -173,6 +262,8 @@ async function collectReminderCandidates(): Promise<ReminderCandidate[]> {
           ? `/portal/student/payments?enrollmentId=${encodeURIComponent(sub.programmeEnrollmentId)}`
           : '/portal/student/payments',
         hasCanonicalDoc: true,
+        ambiguousBilling: routed.requiresAdminReview,
+        ambiguousReason: routed.reason,
       });
     }
   }
@@ -404,32 +495,10 @@ async function dispatchDependentStudentLockdownNotices(params: {
           notifId = portalRes.notificationId || undefined;
         }
 
-        if (isRealEmail(target.email)) {
-          const emailRes = await sendSubscriptionReminderEmail({
-            to: target.email,
-            recipientName: target.name,
-            recipientUid: target.uid || undefined,
-            accountType: 'SCHOOL_STUDENT_LOCKDOWN',
-            stage: 'LOCKDOWN_ACTIVATED',
-            accountLabel: candidate.accountLabel,
-            planOrProgrammeName: candidate.planOrProgrammeName,
-            amountDue: 0,
-            currency: sub.currency || 'NGN',
-            dueDateFormatted,
-            graceEndsAtFormatted,
-            billingPath: '',
-            relatedSubscriptionId: sub.id,
-            notificationId: notifId,
-            idempotencyKey: remId,
-          });
-          emailDeliveryId = emailRes.deliveryId || null;
-          emailStatus = emailRes.status || null;
-          if (!emailRes.accepted) {
-            emailError = asString(emailRes.error || 'Student lockdown email delivery failed.');
-          } else {
-            emailMessageId = asString(emailRes.resendMessageId || emailRes.id) || null;
-          }
-        }
+        // Dependent school-funded students receive in-app portal restriction notices only.
+        // The authoritative billing email is already dispatched to the school administrator,
+        // preventing large school lockdowns from exhausting Resend quota or messaging non-payers.
+        emailStatus = 'PORTAL_ONLY_DEPENDENT_STUDENT';
       } catch (err: any) {
         emailError = err?.message || 'Unexpected school-student lockdown notice error.';
       }
@@ -443,13 +512,13 @@ async function dispatchDependentStudentLockdownNotices(params: {
           accountName: target.name,
           schoolId,
           recipientUid: target.uid || null,
-          recipientEmail: isRealEmail(target.email) ? target.email : null,
+          recipientEmail: null,
           reminderType: 'LOCKDOWN_ACTIVATED',
           dueDateIso,
           dueDateFormatted,
           graceEndsAtIso,
           graceEndsAtFormatted,
-          status: emailError && isRealEmail(target.email) ? 'FAILED' : 'SENT',
+          status: emailError ? 'FAILED' : 'SENT',
           emailStatus,
           emailDeliveryId,
           lastError: emailError,
@@ -661,7 +730,28 @@ export default async () => {
         portalNotificationId = portalRes.notificationId || undefined;
       }
 
-      if (isRealEmail(candidate.recipientEmail)) {
+      if (candidate.ambiguousBilling) {
+        emailStatus = 'SKIPPED_AMBIGUOUS_BILLING';
+        deliveryError = null;
+        await adminDb
+          .collection('adminAuditLogs')
+          .doc(`ambiguous_billing_${reminderDocId}`)
+          .set(
+            {
+              type: 'AMBIGUOUS_BILLING_RECIPIENT_REVIEW',
+              subscriptionId: candidate.subscription.id,
+              accountId: candidate.subscription.accountId,
+              accountName: candidate.accountLabel,
+              stage,
+              reason:
+                candidate.ambiguousReason ||
+                'Billing responsibility is ambiguous between school, parent, and student. Email suppressed pending admin review.',
+              createdAt: now.toISOString(),
+            },
+            { merge: true }
+          )
+          .catch(() => undefined);
+      } else if (isRealEmail(candidate.recipientEmail)) {
         const res = await sendSubscriptionReminderEmail({
           to: candidate.recipientEmail,
           recipientName: candidate.recipientName,
@@ -689,7 +779,7 @@ export default async () => {
         }
       } else {
         emailStatus = 'SKIPPED_NO_EMAIL';
-        deliveryError = 'No valid deliverable recipient email configured.';
+        deliveryError = null;
       }
     } catch (err: any) {
       deliveryError = err?.message || 'Unexpected reminder dispatch error.';

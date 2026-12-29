@@ -32,6 +32,22 @@ import {
   type TutorAuthScope,
   type TutorMatchIdentity,
 } from '../../api/_lib/class-schedules-core';
+import {
+  ORG_DEFAULT_TIME_ZONE,
+  expandWeeklyOccurrencesInTimeZone,
+  isValidIanaTimeZone,
+  normalizeIanaTimeZone,
+  resolveEffectiveTimeZone,
+} from '../../api/_lib/timezone-core';
+import {
+  createScheduleOccurrencesWithConflictSafety,
+  releaseScheduleSlotLocks,
+  rescheduleOccurrenceWithConflictSafety,
+  resolveScheduleConflict,
+  scanAndBackfillLegacySchedules,
+  updateScheduleWithConflictSafety,
+  type ConflictResolutionAction,
+} from '../../api/_lib/schedule-conflict-service';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
   statusCode,
@@ -778,6 +794,37 @@ export const handler: Handler = async (event) => {
         viewerRole,
         uid,
         userEmail: String(user.email || decoded?.email || '').trim(),
+        viewerTimeZone: await (async () => {
+          let orgDefault = ORG_DEFAULT_TIME_ZONE;
+          try {
+            const gs = await adminDb.collection('settings').doc('global').get();
+            const rawOrgTz = gs.exists ? gs.data()?.defaultSchedulingTimeZone : null;
+            if (isValidIanaTimeZone(rawOrgTz)) orgDefault = rawOrgTz;
+          } catch {
+            // Keep default Africa/Lagos
+          }
+          let adminAssignedTz = user.adminAssignedTimeZone || null;
+          let adminEnforcedTz: string | boolean | null = user.adminEnforcedTimeZone ?? null;
+          if ((!adminAssignedTz || !adminEnforcedTz) && user.studentDocId) {
+            const sDoc = await adminDb
+              .collection('individualStudents')
+              .doc(String(user.studentDocId))
+              .get()
+              .catch(() => null);
+            if (sDoc?.exists) {
+              if (!adminAssignedTz) adminAssignedTz = sDoc.data()?.adminAssignedTimeZone || null;
+              if (!adminEnforcedTz) adminEnforcedTz = sDoc.data()?.adminEnforcedTimeZone ?? null;
+            }
+          }
+          return resolveEffectiveTimeZone({
+            userTimeZone: user.timeZone || null,
+            adminAssignedTimeZone: adminAssignedTz,
+            adminEnforcedTimeZone: adminEnforcedTz,
+            browserTimeZone: params.viewerTimeZone || params.timeZone || null,
+            orgDefaultTimeZone: orgDefault,
+          }).timeZone;
+        })(),
+        includeConflicted: isAdminUser && String(params.includeConflicted || '').toLowerCase() === 'true',
         rawRecords,
         schoolScope,
         studentIdentity,
@@ -800,7 +847,7 @@ export const handler: Handler = async (event) => {
         now: nowDate,
       });
 
-      // Idempotent automatic completion reconciliation ONLY across this viewer's authorized schedules
+      // Idempotent automatic completion reconciliation ONLY across this viewer's authorized active schedules
       const authorizedRawById = new Map(rawRecords.map((r) => [String(r.id), r]));
       const authorizedCandidates = filteredResult.schedules
         .map((s) => authorizedRawById.get(s.id))
@@ -852,6 +899,7 @@ export const handler: Handler = async (event) => {
             programName: r.programName,
             tutorId: r.associations.tutorId,
             tutorName: r.associations.tutorName,
+            scheduleTimeZone: r.scheduleTimeZone,
             startDate: (r as any).startDate || r.date,
             startTime: r.startTime,
             endTime: r.endTime,
@@ -868,6 +916,9 @@ export const handler: Handler = async (event) => {
 
       return json(200, {
         schedules: filteredResult.schedules,
+        ...(isAdminUser ? { conflictedSchedules: filteredResult.conflictedSchedules } : {}),
+        effectiveTimeZone: filteredResult.effectiveTimeZone,
+        orgDefaultTimeZone: ORG_DEFAULT_TIME_ZONE,
         groups: Array.from(groups.values()),
         classes,
         pagination: filteredResult.pagination,
@@ -881,11 +932,98 @@ export const handler: Handler = async (event) => {
         return json(403, { error: 'Only authorised administrators and faculty can create class schedules.' });
       }
       const body = JSON.parse(event.body || '{}');
+      const actorName = String(user.name || user.fullName || user.displayName || decoded.email || 'Faculty').trim();
+      const actor = { uid, name: actorName, role: viewerRole };
+      const nowDate = new Date();
+
+      let orgDefaultTimeZone = ORG_DEFAULT_TIME_ZONE;
+      try {
+        const gs = await adminDb.collection('settings').doc('global').get();
+        const rawOrgTz = gs.exists ? gs.data()?.defaultSchedulingTimeZone : null;
+        if (isValidIanaTimeZone(rawOrgTz)) orgDefaultTimeZone = rawOrgTz;
+      } catch {
+        // Keep Africa/Lagos default
+      }
+
+      const rawScheduleTz = body.scheduleTimeZone || body.timeZone;
+      if (rawScheduleTz && !isValidIanaTimeZone(rawScheduleTz)) {
+        return json(400, { error: `Invalid IANA scheduling time zone "${String(rawScheduleTz)}".` });
+      }
+      const scheduleTimeZone = normalizeIanaTimeZone(rawScheduleTz, orgDefaultTimeZone);
+
+      // Batch custom occurrences pathway (used by AdminClassSchedules multi-day/slot-group timetables)
+      if (Array.isArray(body.occurrences) && body.occurrences.length > 0) {
+        if (!isAdminUser) {
+          return json(403, { error: 'Batch custom occurrence creation requires administrator privileges.' });
+        }
+        const batchGroupId =
+          String(body.scheduleGroupId || '').trim() || adminDb.collection('classSchedules').doc().id;
+        const prepared: Array<Record<string, any>> = [];
+        for (const item of body.occurrences.slice(0, 200)) {
+          const itemDate = String(item?.date || '').trim();
+          const itemStart = String(item?.startTime || '').trim();
+          const itemEnd = String(item?.endTime || '').trim();
+          if (!isValidDateKey(itemDate) || !isValidTime24(itemStart) || !isValidTime24(itemEnd)) {
+            return json(400, { error: 'Each occurrence requires valid date (YYYY-MM-DD), startTime, and endTime.' });
+          }
+          const itemTz = isValidIanaTimeZone(item?.scheduleTimeZone)
+            ? String(item.scheduleTimeZone).trim()
+            : scheduleTimeZone;
+          const itemLinkCheck = validateMeetingLinkUrl(String(item?.meetingLink || ''));
+          if (String(item?.meetingLink || '').trim() && !itemLinkCheck.valid) {
+            return json(400, { error: itemLinkCheck.error || 'Please provide a valid HTTPS meeting link.' });
+          }
+          const itemMode = String(item?.deliveryMode || 'online').toLowerCase() === 'physical' ? 'physical' : 'online';
+          const occId = String(item?.id || '').trim() || adminDb.collection('classSchedules').doc().id;
+          prepared.push({
+            ...item,
+            id: occId,
+            scheduleGroupId: String(item?.scheduleGroupId || batchGroupId),
+            scheduleTimeZone: itemTz,
+            deliveryMode: itemMode,
+            meetingLink: itemMode === 'online' ? itemLinkCheck.normalizedUrl : '',
+            defaultMeetingLink: itemMode === 'online' ? itemLinkCheck.normalizedUrl : '',
+            linkSource: item?.linkSource || 'INHERITED',
+            platform: itemMode === 'online' ? itemLinkCheck.platform : 'In-Person',
+            createdBy: uid,
+            createdByUid: uid,
+            createdByName: actorName,
+            createdByRole: viewerRole,
+            createdAt: nowDate,
+            updatedAt: nowDate,
+          });
+        }
+
+        const result = await createScheduleOccurrencesWithConflictSafety(adminDb, {
+          occurrences: prepared,
+          actor,
+          conflictSource: 'CREATION',
+          quarantineOnConflict: body.quarantineOnConflict !== false,
+          defaultTimeZone: scheduleTimeZone,
+        });
+
+        return json(201, {
+          created: true,
+          scheduleGroupId: batchGroupId,
+          occurrences: prepared.length,
+          scheduledCount: result.scheduledCount,
+          conflictedCount: result.conflictedCount,
+          conflictedOccurrences: result.conflictedOccurrences,
+          outcomes: result.outcomes,
+          scheduleTimeZone,
+        });
+      }
+
       const targetType = String(body.targetType || 'SCHOOL').toUpperCase();
       const title = String(body.title || '').trim();
-      const actorName = String(user.name || user.fullName || user.displayName || decoded.email || 'Faculty').trim();
       const tutorId = isAdminUser ? String(body.tutorId || '').trim() : uid;
       const tutorName = isAdminUser ? String(body.tutorName || '').trim() : String(body.tutorName || actorName).trim();
+      const extraTutorIds: string[] = Array.isArray(body.tutorIds)
+        ? body.tutorIds.map((v: any) => String(v || '').trim()).filter(Boolean)
+        : [];
+      const coTutorIds: string[] = Array.isArray(body.coTutorIds)
+        ? body.coTutorIds.map((v: any) => String(v || '').trim()).filter(Boolean)
+        : [];
       const startDate = String(body.startDate || body.date || '').trim();
       const startTime = String(body.startTime || '').trim();
       const endTime = String(body.endTime || '').trim();
@@ -894,6 +1032,9 @@ export const handler: Handler = async (event) => {
       const durationMinutes = Number(body.durationMinutes || 0) || undefined;
       const recurring = body.recurring !== false;
       const weeks = Math.min(52, Math.max(1, Number(body.weeks || 12)));
+      const selectedDays: string[] | undefined = Array.isArray(body.selectedDays)
+        ? body.selectedDays.map((v: any) => String(v || '').trim()).filter(Boolean)
+        : undefined;
 
       if (!title || !startDate || !startTime || !endTime) {
         return json(400, { error: 'Title, start date, start time, and end time are required.' });
@@ -915,7 +1056,7 @@ export const handler: Handler = async (event) => {
       if (isTutorUser) {
         const identity = await resolveTutorIdentity(uid, decoded, user);
         const tutorScope = await resolveTutorScope(uid, user, identity);
-        if (targetType === 'STUDENT') {
+        if (targetType === 'STUDENT' || targetType === 'INDIVIDUAL' || targetType === 'PRIVATE') {
           const sid = String(body.studentId || '').trim();
           if (!sid || !tutorScope.studentIds.has(sid)) {
             return json(403, { error: 'You are not assigned to schedule sessions for this student.' });
@@ -928,135 +1069,168 @@ export const handler: Handler = async (event) => {
         }
       }
 
-      const groupId = adminDb.collection('classSchedules').doc().id;
+      const groupId = String(body.scheduleGroupId || '').trim() || adminDb.collection('classSchedules').doc().id;
       const count = recurring ? weeks : 1;
-      let batch = adminDb.batch();
-      let writes = 0;
-      const commitIfNeeded = async () => {
-        if (writes >= 450) {
-          await batch.commit();
-          batch = adminDb.batch();
-          writes = 0;
-        }
-      };
-      const nowDate = new Date();
+      const expanded = expandWeeklyOccurrencesInTimeZone({
+        startDate,
+        startTime,
+        endTime,
+        scheduleTimeZone,
+        selectedDays: recurring ? selectedDays : undefined,
+        weeks: count,
+      });
 
-      if (targetType === 'STUDENT') {
+      const occurrencesToCreate: Array<Record<string, any>> = [];
+      const commonBase = {
+        scheduleGroupId: groupId,
+        title,
+        programId: String(body.programId || ''),
+        programName: String(body.programName || title),
+        tutorId,
+        tutorName,
+        ...(extraTutorIds.length ? { tutorIds: Array.from(new Set([tutorId, ...extraTutorIds].filter(Boolean))) } : {}),
+        ...(coTutorIds.length ? { coTutorIds } : {}),
+        tutorEmail: String(user.email || decoded?.email || ''),
+        deliveryMode,
+        locationRoom,
+        ...(durationMinutes ? { durationMinutes } : {}),
+        meetingLink: initialLink,
+        defaultMeetingLink: initialLink,
+        linkSource: 'INHERITED',
+        platform: initialPlatform,
+        ...(initialLink
+          ? {
+              meetingLinkUpdatedByUid: uid,
+              meetingLinkUpdatedByName: actorName,
+              meetingLinkUpdatedAt: nowDate,
+            }
+          : {}),
+        startDate,
+        scheduleTimeZone,
+        recurring,
+        recurrence: recurring ? 'WEEKLY' : 'ONCE',
+        ...(selectedDays?.length ? { selectedDays } : {}),
+        occurrenceTotal: expanded.length,
+        createdBy: uid,
+        createdByUid: uid,
+        createdByName: actorName,
+        createdByRole: viewerRole,
+        createdAt: nowDate,
+        updatedAt: nowDate,
+      };
+
+      if (targetType === 'STUDENT' || targetType === 'INDIVIDUAL' || targetType === 'PRIVATE' || targetType === 'PARENT') {
         const studentId = String(body.studentId || '').trim();
         if (!studentId && !body.studentName) {
           return json(400, { error: 'Private student name or student ID is required.' });
         }
-        for (let i = 0; i < count; i++) {
-          const occDate = generateWeeklyDateKey(startDate, i);
+        expanded.forEach((slot, idx) => {
           const ref = adminDb.collection('classSchedules').doc();
-          batch.set(ref, {
-            scheduleGroupId: groupId,
-            targetType: 'STUDENT',
+          occurrencesToCreate.push({
+            ...commonBase,
+            id: ref.id,
+            targetType: targetType === 'PARENT' ? 'PARENT' : 'STUDENT',
             studentId,
             studentName: String(body.studentName || ''),
             parentId: String(body.parentId || ''),
+            parentName: String(body.parentName || ''),
+            parentEmail: String(body.parentEmail || ''),
             studentEmail: String(body.studentEmail || ''),
-            title,
-            programId: String(body.programId || ''),
-            programName: String(body.programName || title),
-            tutorId,
-            tutorName,
-            tutorEmail: String(user.email || decoded?.email || ''),
-            deliveryMode,
-            locationRoom,
-            ...(durationMinutes ? { durationMinutes } : {}),
-            meetingLink: initialLink,
-            defaultMeetingLink: initialLink,
-            linkSource: 'INHERITED',
-            platform: initialPlatform,
-            ...(initialLink
-              ? {
-                  meetingLinkUpdatedByUid: uid,
-                  meetingLinkUpdatedByName: actorName,
-                  meetingLinkUpdatedAt: nowDate,
-                }
-              : {}),
-            date: occDate,
-            dayOfWeek: getLagosDayOfWeek(occDate),
-            startDate,
-            startTime,
-            endTime,
-            status: 'SCHEDULED',
-            recurring,
-            recurrence: recurring ? 'WEEKLY' : 'ONCE',
-            occurrenceNumber: i + 1,
-            occurrenceTotal: count,
-            createdBy: uid,
-            createdByUid: uid,
-            createdAt: nowDate,
-            updatedAt: nowDate,
+            date: slot.date,
+            dayOfWeek: slot.dayOfWeek,
+            startTime: slot.startTime,
+            endTime: slot.endTime,
+            startAt: slot.startAt,
+            endAt: slot.endAt,
+            startAtIso: slot.startAtIso,
+            endAtIso: slot.endAtIso,
+            dstAdjustment: slot.dstAdjustment,
+            occurrenceNumber: idx + 1,
           });
-          writes++;
-          await commitIfNeeded();
-        }
+        });
       } else {
         const schoolId = String(body.schoolId || '').trim();
         const schoolName = String(body.schoolName || '').trim();
-        const classLevels = normalizeClasses(body);
+        const rawClassLevels = Array.isArray(body.classLevels)
+          ? body.classLevels.map((v: any) => String(v || '').trim()).filter(Boolean)
+          : body.classLevel
+            ? [String(body.classLevel).trim()]
+            : [];
+        const classLevels = rawClassLevels.length > 0 ? rawClassLevels : normalizeClasses(body);
         if (!schoolId || !classLevels.length) {
           return json(400, { error: 'School and at least one class level are required for school schedules.' });
         }
         const schoolSnap = await adminDb.collection('schools').doc(schoolId).get();
         const resolvedSchoolName = schoolName || String(schoolSnap.data()?.name || 'School');
-        for (let i = 0; i < count; i++) {
-          const occDate = generateWeeklyDateKey(startDate, i);
-          const occDay = getLagosDayOfWeek(occDate);
-          for (const classLevel of classLevels) {
+        const combinedSingleDoc = body.combineClasses !== false;
+
+        expanded.forEach((slot, idx) => {
+          if (combinedSingleDoc) {
             const ref = adminDb.collection('classSchedules').doc();
-            batch.set(ref, {
-              scheduleGroupId: groupId,
+            occurrencesToCreate.push({
+              ...commonBase,
+              id: ref.id,
               targetType: 'SCHOOL',
               schoolId,
               schoolName: resolvedSchoolName,
-              classLevel,
+              classLevel: classLevels.join(', '),
               classLevels,
-              title,
-              programId: String(body.programId || ''),
-              programName: String(body.programName || title),
-              tutorId,
-              tutorName,
-              tutorEmail: String(user.email || decoded?.email || ''),
-              deliveryMode,
-              locationRoom,
-              ...(durationMinutes ? { durationMinutes } : {}),
-              meetingLink: initialLink,
-              defaultMeetingLink: initialLink,
-              linkSource: 'INHERITED',
-              platform: initialPlatform,
-              ...(initialLink
-                ? {
-                    meetingLinkUpdatedByUid: uid,
-                    meetingLinkUpdatedByName: actorName,
-                    meetingLinkUpdatedAt: nowDate,
-                  }
-                : {}),
-              date: occDate,
-              dayOfWeek: occDay,
-              startDate,
-              startTime,
-              endTime,
-              status: 'SCHEDULED',
-              recurring,
-              recurrence: recurring ? 'WEEKLY' : 'ONCE',
-              occurrenceNumber: i + 1,
-              occurrenceTotal: count,
-              createdBy: uid,
-              createdByUid: uid,
-              createdAt: nowDate,
-              updatedAt: nowDate,
+              date: slot.date,
+              dayOfWeek: slot.dayOfWeek,
+              startTime: slot.startTime,
+              endTime: slot.endTime,
+              startAt: slot.startAt,
+              endAt: slot.endAt,
+              startAtIso: slot.startAtIso,
+              endAtIso: slot.endAtIso,
+              dstAdjustment: slot.dstAdjustment,
+              occurrenceNumber: idx + 1,
             });
-            writes++;
-            await commitIfNeeded();
+          } else {
+            for (const classLevel of classLevels) {
+              const ref = adminDb.collection('classSchedules').doc();
+              occurrencesToCreate.push({
+                ...commonBase,
+                id: ref.id,
+                targetType: 'SCHOOL',
+                schoolId,
+                schoolName: resolvedSchoolName,
+                classLevel,
+                classLevels,
+                date: slot.date,
+                dayOfWeek: slot.dayOfWeek,
+                startTime: slot.startTime,
+                endTime: slot.endTime,
+                startAt: slot.startAt,
+                endAt: slot.endAt,
+                startAtIso: slot.startAtIso,
+                endAtIso: slot.endAtIso,
+                dstAdjustment: slot.dstAdjustment,
+                occurrenceNumber: idx + 1,
+              });
+            }
           }
-        }
+        });
       }
-      if (writes) await batch.commit();
-      return json(201, { created: true, scheduleGroupId: groupId, occurrences: count });
+
+      const result = await createScheduleOccurrencesWithConflictSafety(adminDb, {
+        occurrences: occurrencesToCreate,
+        actor,
+        conflictSource: 'CREATION',
+        quarantineOnConflict: body.quarantineOnConflict !== false,
+        defaultTimeZone: scheduleTimeZone,
+      });
+
+      return json(201, {
+        created: true,
+        scheduleGroupId: groupId,
+        occurrences: occurrencesToCreate.length,
+        scheduledCount: result.scheduledCount,
+        conflictedCount: result.conflictedCount,
+        conflictedOccurrences: result.conflictedOccurrences,
+        outcomes: result.outcomes,
+        scheduleTimeZone,
+      });
     }
 
     if (method === 'PATCH') {
@@ -1069,6 +1243,54 @@ export const handler: Handler = async (event) => {
       const scheduleGroupId = String(body.scheduleGroupId || '').trim();
       const status = String(body.status || '').toUpperCase();
       const actorName = String(user.name || user.fullName || user.displayName || decoded.email || 'Faculty').trim();
+      const actor = { uid, name: actorName, role: viewerRole };
+
+      if (action === 'resolve_conflict') {
+        if (!isAdminUser) {
+          return json(403, { error: 'Only administrators may resolve class scheduling conflicts.' });
+        }
+        if (!scheduleId) {
+          return json(400, { error: 'scheduleId is required to resolve a scheduling conflict.' });
+        }
+        const resolutionAction = String(body.resolutionAction || '').trim().toUpperCase() as ConflictResolutionAction;
+        if (
+          ![
+            'CHANGE_TUTOR',
+            'CHANGE_TIME',
+            'DISCARD_PROPOSED_EDIT',
+            'CANCEL_CLASS',
+            'REVALIDATE_AND_ACTIVATE',
+          ].includes(resolutionAction)
+        ) {
+          return json(400, { error: `Invalid conflict resolution action "${resolutionAction}".` });
+        }
+        const res = await resolveScheduleConflict(adminDb, {
+          scheduleId,
+          action: resolutionAction,
+          actor,
+          tutorId: body.tutorId ? String(body.tutorId).trim() : undefined,
+          tutorName: body.tutorName ? String(body.tutorName).trim() : undefined,
+          tutorIds: Array.isArray(body.tutorIds) ? body.tutorIds.map(String) : undefined,
+          date: body.date ? String(body.date).trim() : undefined,
+          startTime: body.startTime ? String(body.startTime).trim() : undefined,
+          endTime: body.endTime ? String(body.endTime).trim() : undefined,
+          scheduleTimeZone: body.scheduleTimeZone ? String(body.scheduleTimeZone).trim() : undefined,
+          cancellationReason: body.cancellationReason ? String(body.cancellationReason).trim() : undefined,
+        });
+        return json(res.resolved ? 200 : 409, res as unknown as Record<string, unknown>);
+      }
+
+      if (action === 'migrate_legacy_schedules') {
+        if (!isAdminUser) {
+          return json(403, { error: 'Only administrators may run legacy schedule migration and conflict scanning.' });
+        }
+        const result = await scanAndBackfillLegacySchedules(adminDb, {
+          actor,
+          dryRun: Boolean(body.dryRun),
+          limit: body.limit ? Number(body.limit) : 500,
+        });
+        return json(200, { ok: true, ...result });
+      }
 
       if (action === 'update_meeting_link') {
         const scope = String(body.scope || 'SINGLE').toUpperCase() as MeetingLinkUpdateScope;
@@ -1213,6 +1435,7 @@ export const handler: Handler = async (event) => {
             newDate: body.newDate ?? body.rescheduledDate,
             newStartTime: body.newStartTime ?? body.rescheduledStartTime,
             newEndTime: body.newEndTime ?? body.rescheduledEndTime,
+            newTimeZone: body.newTimeZone ?? body.scheduleTimeZone,
           });
           if (validation.ok === false) {
             return json(validation.statusCode, { error: validation.error });
@@ -1233,13 +1456,6 @@ export const handler: Handler = async (event) => {
           };
 
           if (validation.status === 'RESCHEDULED' && validation.replacementId) {
-            const replacementRef = adminDb.collection('classSchedules').doc(validation.replacementId);
-            const replacementSnap = await replacementRef.get();
-            if (replacementSnap.exists) {
-              return json(409, {
-                error: 'A rescheduled session already exists for that exact target date and time.',
-              });
-            }
             const replacementPayload = buildRescheduleReplacementPayload({
               sourceSchedule: record,
               sourceId: scheduleId,
@@ -1247,22 +1463,26 @@ export const handler: Handler = async (event) => {
               newDate: validation.newDate!,
               newStartTime: validation.newStartTime!,
               newEndTime: validation.newEndTime!,
+              newTimeZone: validation.newTimeZone,
               reason: validation.reason,
               now: nowDate,
             });
-            await ref.set(
-              {
-                status: 'RESCHEDULED',
-                rescheduleReason: validation.reason,
-                rescheduledToDate: validation.newDate,
-                rescheduledToStartTime: validation.newStartTime,
-                rescheduledToEndTime: validation.newEndTime,
-                replacementId: validation.replacementId,
-                ...auditFields,
-              },
-              { merge: true }
-            );
-            await replacementRef.set(replacementPayload, { merge: false });
+            const reschedResult = await rescheduleOccurrenceWithConflictSafety(adminDb, {
+              sourceScheduleId: scheduleId,
+              sourceRecord: record,
+              replacementPayload,
+              sourceAuditFields: auditFields,
+              reason: validation.reason,
+              actor,
+            });
+            if (!reschedResult.ok) {
+              return json(409, {
+                error: reschedResult.summary || 'Target reschedule slot conflicts with an existing class.',
+                conflictDetected: true,
+                conflicts: reschedResult.conflicts,
+                preservedActiveBooking: true,
+              });
+            }
             return json(200, {
               updated: true,
               scheduleId,
@@ -1282,6 +1502,9 @@ export const handler: Handler = async (event) => {
             updateData.completionSource = 'MANUAL';
             updateData.completedAt = nowDate;
           }
+          if (['CANCELLED', 'ABSENT', 'NOT_COMPLETED'].includes(validation.status)) {
+            await releaseScheduleSlotLocks(adminDb, { id: scheduleId, ...record });
+          }
           await ref.set(updateData, { merge: true });
           return json(200, { updated: true, scheduleId, status: validation.status });
         }
@@ -1292,6 +1515,13 @@ export const handler: Handler = async (event) => {
             if (body[key] !== undefined) editable[key] = String(body[key]).trim();
           }
         );
+        if (body.scheduleTimeZone !== undefined) {
+          const nextTz = String(body.scheduleTimeZone || '').trim();
+          if (!isValidIanaTimeZone(nextTz)) {
+            return json(400, { error: `Invalid IANA scheduling time zone "${nextTz}".` });
+          }
+          editable.scheduleTimeZone = nextTz;
+        }
         if (editable.date !== undefined) {
           if (!isValidDateKey(editable.date)) {
             return json(400, { error: 'Date must be a valid YYYY-MM-DD value.' });
@@ -1327,14 +1557,30 @@ export const handler: Handler = async (event) => {
         }
         if (isAdminUser && body.tutorId !== undefined) editable.tutorId = String(body.tutorId || '').trim();
         if (isAdminUser && body.tutorName !== undefined) editable.tutorName = String(body.tutorName || '').trim();
+        if (isAdminUser && Array.isArray(body.tutorIds)) {
+          editable.tutorIds = body.tutorIds.map((v: any) => String(v || '').trim()).filter(Boolean);
+        }
         if (!Object.keys(editable).length) return json(400, { error: 'No editable schedule fields were supplied.' });
-        editable.updatedAt = new Date();
-        editable.updatedBy = uid;
-        editable.updatedByUid = uid;
-        editable.updatedByName = actorName;
-        editable.updatedByRole = viewerRole;
-        await ref.set(editable, { merge: true });
-        return json(200, { updated: true, scheduleId, changed: 1 });
+
+        const safeEdit = await updateScheduleWithConflictSafety(adminDb, {
+          scheduleId,
+          patch: editable,
+          actor,
+        });
+
+        if (safeEdit.conflictDetected) {
+          return json(409, {
+            updated: false,
+            error: safeEdit.summary || 'This schedule change conflicts with another active booking.',
+            conflictDetected: true,
+            preservedActiveBooking: safeEdit.preservedActiveBooking,
+            conflicts: safeEdit.conflicts,
+            pendingConflictEdit: safeEdit.pendingConflictEdit || null,
+            scheduleId,
+            status: safeEdit.status,
+          });
+        }
+        return json(200, { updated: true, scheduleId, changed: 1, status: safeEdit.status });
       }
 
       let resolvedGroupId = scheduleGroupId;
@@ -1389,6 +1635,13 @@ export const handler: Handler = async (event) => {
       if (body.weeks !== undefined) {
         updateData.occurrenceTotal = Math.min(52, Math.max(1, Number(body.weeks || first.occurrenceTotal || 1)));
       }
+      if (body.scheduleTimeZone !== undefined) {
+        const nextTz = String(body.scheduleTimeZone || '').trim();
+        if (!isValidIanaTimeZone(nextTz)) {
+          return json(400, { error: `Invalid IANA scheduling time zone "${nextTz}".` });
+        }
+        updateData.scheduleTimeZone = nextTz;
+      }
       if (isAdminUser) {
         if (body.tutorId !== undefined) updateData.tutorId = String(body.tutorId || '').trim();
         if (body.tutorName !== undefined) updateData.tutorName = String(body.tutorName || '').trim();
@@ -1404,10 +1657,56 @@ export const handler: Handler = async (event) => {
       );
       if (scheduleId) selectedIdSet.add(scheduleId);
       const lagosNow = getLagosNowParts(new Date());
+      const affectsAvailability = Boolean(
+        updateData.startTime !== undefined ||
+          updateData.endTime !== undefined ||
+          updateData.scheduleTimeZone !== undefined ||
+          updateData.tutorId !== undefined ||
+          updateData.deliveryMode !== undefined ||
+          updateData.locationRoom !== undefined
+      );
+
+      let changed = 0;
+      let conflictedCount = 0;
+      const conflictedIds: string[] = [];
+
+      if (affectsAvailability) {
+        for (const d of groupSnap.docs) {
+          const rec = d.data() || {};
+          const resolved = resolveAuthoritativeScheduleStatus(rec, lagosNow);
+          const recDate = String(rec.date || '').slice(0, 10);
+          const isPastOrCompleted =
+            ['COMPLETED', 'ATTENDED', 'NOT_COMPLETED'].includes(resolved.status) ||
+            (recDate && recDate < lagosNow.dateKey);
+          if (isPastOrCompleted && d.id !== scheduleId) continue;
+
+          if (editScope === 'SELECTED_FUTURE' && !selectedIdSet.has(d.id)) continue;
+          if (editScope === 'FUTURE_FROM_DATE' && anchorDate && recDate < anchorDate) continue;
+
+          const safeRes = await updateScheduleWithConflictSafety(adminDb, {
+            scheduleId: d.id,
+            patch: updateData,
+            actor,
+          });
+          if (safeRes.conflictDetected) {
+            conflictedCount += 1;
+            conflictedIds.push(d.id);
+          } else if (safeRes.updated) {
+            changed += 1;
+          }
+        }
+        return json(200, {
+          updated: changed > 0,
+          changed,
+          conflictedCount,
+          conflictedIds,
+          scheduleGroupId: resolvedGroupId,
+          editScope,
+        });
+      }
 
       let batch = adminDb.batch();
       let writes = 0;
-      let changed = 0;
       for (const d of groupSnap.docs) {
         const rec = d.data() || {};
         const resolved = resolveAuthoritativeScheduleStatus(rec, lagosNow);
@@ -1430,7 +1729,7 @@ export const handler: Handler = async (event) => {
         }
       }
       if (writes) await batch.commit();
-      return json(200, { updated: true, changed, scheduleGroupId: resolvedGroupId, editScope });
+      return json(200, { updated: true, changed, conflictedCount: 0, scheduleGroupId: resolvedGroupId, editScope });
     }
 
     if (method === 'DELETE') {
@@ -1518,6 +1817,7 @@ export const handler: Handler = async (event) => {
       for (const idToDelete of plan.hardDeleteIds) {
         const entry = candidateDocs.get(idToDelete);
         if (!entry) continue;
+        await releaseScheduleSlotLocks(adminDb, { id: idToDelete, ...entry.data });
         batch.delete(entry.ref);
         writes++;
         if (writes >= 450) {

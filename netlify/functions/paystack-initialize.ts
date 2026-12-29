@@ -879,8 +879,8 @@ export const handler: Handler = async (event) => {
                   matchedEnrData.amount ??
                   0
               ),
-              tutorId: String(matchedEnrData.tutorId || matchedEnrData.assignedTutorId || studentDoc.tutorId || studentDoc.assignedTutorId || "").trim(),
-              tutorName: String(matchedEnrData.tutorName || matchedEnrData.assignedTutorName || studentDoc.tutorName || studentDoc.assignedTutorName || "Assigned Tutor").trim(),
+              tutorId: String(matchedEnrData.tutorId || matchedEnrData.assignedTutorId || "").trim(),
+              tutorName: String(matchedEnrData.tutorName || matchedEnrData.assignedTutorName || "").trim(),
               programId: String(matchedEnrData.programId || rawItem?.programId || matchedEnrData.id).trim(),
               programName: String(matchedEnrData.programTitle || matchedEnrData.programName || rawItem?.programName || "Enrolled Programme").trim(),
             }

@@ -67,10 +67,12 @@ import {
   doesScheduleMatchStudent,
   formatDateKeyFriendly,
   getLagosNowParts,
+  isScheduleVisibleToNonAdmin,
   normalizeScheduleWithAuthoritativeStatus,
   resolveAuthoritativeScheduleStatus,
   resolveFullStudentEnrollmentContext,
 } from '../../lib/scheduleEngine';
+import { useTimeZone } from '../../contexts/TimeZoneContext';
 import {
   type LinkedLearnerProfile,
   fetchAssignmentsForLearner,
@@ -261,6 +263,7 @@ const formatDate = (value?: string) => {
 
 export const StudentDashboard: React.FC = () => {
   const toast = useToast();
+  const { effectiveTimeZone } = useTimeZone();
   const { entitlement, loading: entitlementLoading } = useSubscriptionEntitlement();
 
   const [student, setStudent] = useState<StudentInfo | null>(null);
@@ -1367,9 +1370,12 @@ export const StudentDashboard: React.FC = () => {
           try {
             const token = await authUser.getIdToken();
             if (token) {
-              const res = await fetch('/.netlify/functions/class-schedules', {
-                headers: { Authorization: `Bearer ${token}` },
-              });
+              const res = await fetch(
+                `/.netlify/functions/class-schedules?viewerTimeZone=${encodeURIComponent(effectiveTimeZone)}`,
+                {
+                  headers: { Authorization: `Bearer ${token}` },
+                }
+              );
               if (res.ok) {
                 const payload = await res.json();
                 if (Array.isArray(payload?.schedules)) {
@@ -1436,14 +1442,16 @@ export const StudentDashboard: React.FC = () => {
         if (pId) enrollmentCtx.parentIds.add(String(pId));
         if (pEmail) enrollmentCtx.parentEmails.add(pEmail);
 
+        const lagosNow = getLagosNowParts();
         const seenScheduleIds = new Set<string>();
         const filtered = combinedRaw
           .filter((r: any) => {
             if (!r || !r.id || seenScheduleIds.has(r.id)) return false;
             seenScheduleIds.add(r.id);
+            if (!isScheduleVisibleToNonAdmin(r)) return false;
             return doesScheduleMatchStudent(r, enrollmentCtx);
           })
-          .map((r: any) => normalizeScheduleWithAuthoritativeStatus(r));
+          .map((r: any) => normalizeScheduleWithAuthoritativeStatus(r, lagosNow, effectiveTimeZone));
 
         resolvedSchedulesList = filtered;
         setStudentSchedules(filtered);

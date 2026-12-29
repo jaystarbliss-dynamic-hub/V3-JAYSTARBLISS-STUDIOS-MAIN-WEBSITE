@@ -207,7 +207,7 @@ async function sendAssessmentDeadlineSummary(examId: string, exam: any) {
   await sendActionableNotificationEmail({
     title: `${title} — ${examTitle}`,
     message,
-    category: isSchoolAssessment ? "School Assessment Submission Summary" : "Assessment Submission Summary",
+    category: "operational",
     priority: "high",
     details: [
       { label: "Assessment", value: examTitle },
@@ -217,9 +217,10 @@ async function sendAssessmentDeadlineSummary(examId: string, exam: any) {
     ],
     actionPath: creatorUid ? staffLink : adminLink,
     actionText: "View Submission Report",
-    notifyPlatformAdmins: true,
+    notifyPlatformAdmins: false,
     schoolId: schoolId || null,
     recipientUids: creatorUid ? [creatorUid] : [],
+    idempotencyKeyPrefix: `exam_deadline_summary_${examId}`,
   }).catch(err => console.warn("Deadline summary email warning:", err));
 }
 

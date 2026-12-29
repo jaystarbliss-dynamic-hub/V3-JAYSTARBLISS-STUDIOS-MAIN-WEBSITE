@@ -13,9 +13,9 @@ import {
   normaliseRole,
   isPartiallyPaidStatus,
   resolveTrustedStudentFeeAndTutor,
-  PaymentPlan
+  type PaymentPlan
 } from "./billing";
-import { createPortalNotification, sendPaymentConfirmationEmail } from "./email";
+import { createPortalNotification, resolveDeliverableEmail, sendPaymentConfirmationEmail } from "./email";
 import {
   detectPaystackKeyEnvironment,
   extractPolicyAuditFromMetadata,
@@ -43,9 +43,7 @@ import {
 } from "./school-programme-entitlement";
 import {
   allocateProgrammeTutorEarningsForPayment,
-  programHasConfiguredTutorAssignments,
   reverseProgrammeTutorEarningsForPayment,
-  type ResolvedProgrammeTutorConfig,
 } from "./programme-tutor-earnings-service";
 
 const asString = (value: unknown) => String(value ?? "").trim();
@@ -562,27 +560,33 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
         )
         .catch(() => undefined);
 
-      const selfFundedEmail = asString(paymentData.email || userRecord.email || txData.customer?.email);
+      const selfFundedEmail = resolveDeliverableEmail([
+        userRecord.verifiedProfileEmail,
+        userRecord.contactEmail,
+        paymentData.email,
+        userRecord.email,
+      ]).email;
+      const paidAtIsoStr = asString(paymentData.paidAt || new Date().toISOString());
       if (selfFundedEmail) {
         await sendPaymentConfirmationEmail({
           to: selfFundedEmail,
           recipientName: asString(paymentData.studentName || userRecord.fullName || userRecord.name || "Student"),
           recipientUid: userId,
           recipientRole: "student",
-          planOrProgrammeName: asString(paymentData.programTitle || paymentData.plan || "Programme"),
-          amountPaid: Number(paymentData.baseAmount || 0),
+          studentOrAccountName: asString(paymentData.studentName || userRecord.fullName || userRecord.name || "Student"),
+          programOrPlanName: asString(paymentData.programTitle || paymentData.plan || "Programme"),
+          amountPaid: Number(paymentData.customerTotal || paymentData.baseAmount || 0),
+          baseAmount: Number(paymentData.baseAmount || 0),
           transactionFee: Number(paymentData.transactionFee || 0),
-          customerTotal: Number(paymentData.customerTotal || paymentData.baseAmount || 0),
           remainingBalance: Number(paymentData.remainingBalance || 0),
           currency: "NGN",
           reference,
-          paidThroughFormatted: paymentData.paidThrough
+          paidAtIso: paidAtIsoStr,
+          paidThroughLabel: paymentData.paidThrough
             ? formatLagosDate(paymentData.paidThrough) || new Date(paymentData.paidThrough).toLocaleDateString("en-NG")
             : undefined,
-          paymentMethodLabel: "Paystack Online Payment",
-          portalPath: "/portal/student/courses",
-          relatedPaymentId: reference,
-          notificationId: `prog_active_${reference}`,
+          paymentMethod: "Paystack Online Payment",
+          billingPath: "/portal/student/courses",
           idempotencyKey: `payment_receipt_${reference}`,
         }).catch((err) => {
           console.error("[payment-reconciliation] Self-funded payment receipt email error:", err);
@@ -599,9 +603,12 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
         payerId: userId,
         payerRole: "student",
         paidAmount: Number(paymentData.baseAmount || 0),
+        contractAmount: Number(paymentData.fullContractAmount || paymentData.baseAmount || 0),
         currency: "NGN",
         paymentSource: "PAYSTACK_ONLINE",
-        paidAt: paidAt.toISOString(),
+        paidAt: paidAtIsoStr,
+        explicitDeliveryMode: asString(paymentData.teachingMode) || null,
+        isRenewal: Boolean(payable.isRenewal || metadata.isRenewal),
       }).catch((err) => {
         console.error("[payment-reconciliation] Programme tutor earnings allocation failed:", err);
       });
@@ -670,18 +677,34 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
                 matchedEnrData.amount ??
                 0
             ),
-            tutorId: asString(matchedEnrData.tutorId || matchedEnrData.assignedTutorId || studentDoc.tutorId || studentDoc.assignedTutorId),
-            tutorName: asString(matchedEnrData.tutorName || matchedEnrData.assignedTutorName || studentDoc.tutorName || studentDoc.assignedTutorName || "Assigned Tutor"),
+            contractAmount: Number(
+              matchedEnrData.agreedFee ??
+                matchedEnrData.approvedFee ??
+                matchedEnrData.tuitionFee ??
+                matchedEnrData.fee ??
+                matchedEnrData.amount ??
+                0
+            ),
+            deliveryType: asString(
+              matchedEnrData.deliveryType || matchedEnrData.deliveryOption || matchedEnrData.teachingMode
+            ),
+            // Strictly scope tutor to this matched enrolment — never leak generic studentDoc.tutorId across programmes
+            tutorId: asString(matchedEnrData.tutorId || matchedEnrData.assignedTutorId),
+            tutorName: asString(matchedEnrData.tutorName || matchedEnrData.assignedTutorName),
             programId: asString(matchedEnrData.programId || rawItem?.programId || matchedEnrData.id),
             programName: asString(matchedEnrData.programTitle || matchedEnrData.programName || rawItem?.programName || "Enrolled Programme"),
           }
-        : await resolveTrustedStudentFeeAndTutor({
-            student: studentDoc,
-            programId: asString(rawItem?.programId),
-            programName: asString(rawItem?.programName),
-            config,
-            parentBilling: assignedBilling
-          });
+        : {
+            ...(await resolveTrustedStudentFeeAndTutor({
+              student: studentDoc,
+              programId: asString(rawItem?.programId),
+              programName: asString(rawItem?.programName),
+              config,
+              parentBilling: assignedBilling
+            })),
+            contractAmount: 0,
+            deliveryType: "",
+          };
       if (resolved.amount <= 0) throw new Error("PAYMENT_PLAN_INVALID");
       verifiedSelectedItems.push({
         id: asString(rawItem?.id || `${cId}_${resolved.programId}`),
@@ -690,13 +713,15 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
         programId: resolved.programId,
         programName: resolved.programName,
         ...(matchedEnrData ? { programmeEnrollmentId: matchedEnrData.id } : {}),
+        ...(resolved.contractAmount > 0 ? { contractAmount: resolved.contractAmount } : {}),
+        ...(resolved.deliveryType ? { deliveryType: resolved.deliveryType } : {}),
         tutorId: resolved.tutorId,
-        tutorName: resolved.tutorName || "Assigned Tutor",
+        tutorName: resolved.tutorName || "",
         amount: resolved.amount
       } as any);
     }
     const totalVerifiedBase = Number(verifiedSelectedItems.reduce((acc, it) => acc + it.amount, 0).toFixed(2));
-    verifiedPrimaryTutorId = verifiedSelectedItems[0]?.tutorId || "";
+    verifiedPrimaryTutorId = verifiedSelectedItems.length === 1 ? (verifiedSelectedItems[0]?.tutorId || "") : "";
     const uniqueNames = Array.from(new Set(verifiedSelectedItems.map(i => i.childName).filter(Boolean)));
     plan = {
       id: "parent_multi_tuition",
@@ -951,29 +976,8 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
   let created = false;
   let paymentData: Record<string, any> = {};
 
-  // Pre-resolve programme-based tutor percentage splits for non-school payments
-  const itemProgrammeSplitMap = new Map<string, ResolvedProgrammeTutorConfig>();
-  let singleProgrammeSplitConfig: ResolvedProgrammeTutorConfig | null = null;
-  if (role !== "school") {
-    if (verifiedSelectedItems.length > 0) {
-      await Promise.all(
-        verifiedSelectedItems.map(async (item) => {
-          const cfg = await programHasConfiguredTutorAssignments(adminDb, {
-            programId: item.programId || null,
-            programTitle: item.programName || null,
-          });
-          if (cfg) {
-            itemProgrammeSplitMap.set(item.id, cfg);
-          }
-        })
-      );
-    } else if (plan) {
-      singleProgrammeSplitConfig = await programHasConfiguredTutorAssignments(adminDb, {
-        programId: plan.id || planId || null,
-        programTitle: plan.name || null,
-      });
-    }
-  }
+  // All non-school tutor allocations run right after transaction commit through the single
+  // authoritative server-side resolver (Public Group % splits vs Private Mentorship fixed-cycle payouts).
 
   await adminDb.runTransaction(async transaction => {
     const paymentSnap = await transaction.get(canonicalPaymentRef);
@@ -1172,7 +1176,8 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
       createdAt: new Date(),
       verifiedAt: new Date(),
       verifiedBy: verifiedUserId ? "portal_return" : "paystack_webhook",
-      walletCredited: hasVerifiedTutorAllocation,
+      walletCredited: false,
+      walletCreditedAmount: 0,
       ...policyAudit
     };
 
@@ -1620,81 +1625,81 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
       updatedAt: new Date()
     }, { merge: true });
 
-    if (verifiedSelectedItems.length > 0) {
-      const tutorAmounts = new Map<string, number>();
-      for (const item of verifiedSelectedItems) {
-        // Items with programme-level tutor splits are allocated right after commit
-        if (itemProgrammeSplitMap.has(item.id)) continue;
-        const itemTid = asString(item.tutorId);
-        const itemAmt = Number(item.amount || 0);
-        if (itemTid && itemTid !== "lead_tutor" && itemAmt > 0) {
-          tutorAmounts.set(itemTid, (tutorAmounts.get(itemTid) || 0) + itemAmt);
-        }
-      }
-      for (const [tid, totalForTutor] of tutorAmounts.entries()) {
-        transaction.set(adminDb.collection("staffWallets").doc(tid), {
-          availableBalance: FieldValue.increment(totalForTutor),
-          lifetimeEarned: FieldValue.increment(totalForTutor),
-          updatedAt: new Date()
-        }, { merge: true });
-      }
-    } else if (tutorId && !singleProgrammeSplitConfig) {
-      transaction.set(adminDb.collection("staffWallets").doc(tutorId), {
-        availableBalance: FieldValue.increment(plan.baseAmount),
-        lifetimeEarned: FieldValue.increment(plan.baseAmount),
-        updatedAt: new Date()
-      }, { merge: true });
-    }
+    // Non-school tutor wallet credits are handled exclusively by the authoritative post-commit
+    // allocation resolver (`allocateProgrammeTutorEarningsForPayment`) so no payment can ever
+    // double-credit or bypass delivery-mode / private payout-rate rules.
   });
 
   if (!created) return { created: false, payment: null };
 
-  // Automatically allocate programme-based tutor earnings for non-school payments
+  // Authoritative tutor revenue allocation for all non-school payments (Public Group % OR Private Fixed-Cycle)
+  const allocatedTutorRecords: Array<{
+    tutorId: string;
+    tutorName: string;
+    tutorEmail: string;
+    earningAmount: number;
+    programTitle: string;
+    studentName: string;
+    allocationModel?: string;
+  }> = [];
+
   if (role !== "school") {
     const paidAtIso =
       paymentData.paidAt instanceof Date
         ? paymentData.paidAt.toISOString()
         : new Date().toISOString();
 
-    if (verifiedSelectedItems.length > 0 && itemProgrammeSplitMap.size > 0) {
+    if (verifiedSelectedItems.length > 0) {
       for (const item of verifiedSelectedItems) {
-        const cfg = itemProgrammeSplitMap.get(item.id);
-        if (!cfg || item.amount <= 0) continue;
-        await allocateProgrammeTutorEarningsForPayment(adminDb, {
+        if (item.amount <= 0) continue;
+        const itemAny = item as Record<string, any>;
+        const alloc = await allocateProgrammeTutorEarningsForPayment(adminDb, {
           paymentReference: reference,
           itemKey: item.id,
-          programId: cfg.programId,
-          programTitle: cfg.programTitle,
+          programmeEnrollmentId: asString(itemAny.programmeEnrollmentId) || null,
+          programId: item.programId || null,
+          programTitle: item.programName || null,
           studentId: item.childId,
           studentName: item.childName,
           payerId: userId,
           payerRole: role,
           paidAmount: item.amount,
+          contractAmount: Number(itemAny.contractAmount || item.amount),
           currency: "NGN",
           paymentSource: "PAYSTACK_ONLINE",
           paidAt: paidAtIso,
-          preResolvedConfig: cfg,
+          explicitDeliveryMode: asString(itemAny.deliveryType) || null,
         }).catch((err) => {
-          console.error("[payment-reconciliation] Programme tutor split failed for item:", item.id, err);
+          console.error("[payment-reconciliation] Authoritative tutor allocation failed for item:", item.id, err);
+          return null;
         });
+        if (alloc?.records?.length) {
+          allocatedTutorRecords.push(...alloc.records);
+        }
       }
-    } else if (singleProgrammeSplitConfig && plan.baseAmount > 0) {
-      await allocateProgrammeTutorEarningsForPayment(adminDb, {
+    } else if (plan && plan.baseAmount > 0) {
+      const alloc = await allocateProgrammeTutorEarningsForPayment(adminDb, {
         paymentReference: reference,
-        programId: singleProgrammeSplitConfig.programId,
-        programTitle: singleProgrammeSplitConfig.programTitle,
+        programmeEnrollmentId: asString(metadata.programmeEnrollmentId) || null,
+        programId: asString(metadata.programId || plan.id || planId) || null,
+        programTitle: asString(metadata.programTitle || plan.name) || null,
         studentId: asString(paymentData.studentId || userId) || null,
         studentName: asString(paymentData.studentName) || "Student",
         payerId: userId,
         payerRole: role,
         paidAmount: plan.baseAmount,
+        contractAmount: Number(paymentData.fullContractAmount || plan.baseAmount),
         currency: "NGN",
         paymentSource: "PAYSTACK_ONLINE",
         paidAt: paidAtIso,
-        preResolvedConfig: singleProgrammeSplitConfig,
+        explicitDeliveryMode: asString(metadata.deliveryType || paymentData.teachingMode) || null,
       }).catch((err) => {
-        console.error("[payment-reconciliation] Programme tutor split failed:", err);
+        console.error("[payment-reconciliation] Authoritative tutor allocation failed:", err);
+        return null;
       });
+      if (alloc?.records?.length) {
+        allocatedTutorRecords.push(...alloc.records);
+      }
     }
   }
 
@@ -1728,6 +1733,7 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
   await Promise.all(adminUsers.docs
     .map(d => createPortalNotification({
       recipientId: d.id,
+      sendEmail: false,
       title: "Payment received",
       message: paymentSummary,
       type: "PAYMENT_RECEIVED_ADMIN",
@@ -1743,9 +1749,17 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
     actionText: "Open Billing Center",
     data: { paymentId: reference, planId, studentId: paymentData.studentId, tutorId: paymentData.tutorId, baseAmount: paymentData.baseAmount, transactionFee: paymentData.transactionFee, customerTotal: paymentData.customerTotal },
   });
-  if (paymentData.email) {
+  const resolvedPayerEmail = resolveDeliverableEmail([
+    userRecord?.verifiedProfileEmail,
+    userRecord?.contactEmail,
+    paymentData.email,
+    userRecord?.email,
+    schoolDocData?.billingEmail,
+    schoolDocData?.contactEmail,
+  ]).email;
+  if (resolvedPayerEmail) {
     await sendPaymentConfirmationEmail({
-      to: String(paymentData.email),
+      to: resolvedPayerEmail,
       recipientName: asString(
         role === "school"
           ? schoolDocData?.contactName || schoolDocData?.name || userRecord.name
@@ -1753,38 +1767,48 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
       ),
       recipientUid: userId,
       recipientRole: role,
-      planOrProgrammeName: asString(paymentData.plan || "Jaystarbliss Programme"),
-      studentOrAccountLabel: asString(paymentData.studentName || schoolDocData?.name || userRecord.name || ""),
-      amountPaid: Number(paymentData.baseAmount || 0),
+      studentOrAccountName: asString(
+        paymentData.studentName || schoolDocData?.name || userRecord.fullName || userRecord.name || "Your Account"
+      ),
+      programOrPlanName: asString(paymentData.plan || "Jaystarbliss Programme"),
+      amountPaid: Number(paymentData.customerTotal || paymentData.baseAmount || 0),
+      baseAmount: Number(paymentData.baseAmount || 0),
       transactionFee: Number(paymentData.transactionFee || 0),
-      customerTotal: Number(paymentData.customerTotal || paymentData.baseAmount || 0),
       remainingBalance:
         typeof paymentData.remainingBalance === "number" ? Number(paymentData.remainingBalance) : undefined,
       currency: "NGN",
       reference,
-      paidThroughFormatted: paymentData.paidThrough
+      paidAtIso: asString(paymentData.paidAt || new Date().toISOString()),
+      paidThroughLabel: paymentData.paidThrough
         ? formatLagosDate(paymentData.paidThrough) || new Date(paymentData.paidThrough).toLocaleDateString("en-NG")
         : undefined,
-      paymentMethodLabel: "Paystack Verified Payment",
-      portalPath: role === "school" ? "/portal/school/payments" : role === "parent" ? "/portal/parent/payments" : "/portal/student/payments",
-      relatedPaymentId: reference,
-      notificationId: payerPortalNotif.notificationId || undefined,
+      paymentMethod: "Paystack Verified Payment",
+      billingPath: role === "school" ? "/portal/school/payments" : role === "parent" ? "/portal/parent/payments" : "/portal/student/payments",
+      relatedSubscriptionId: settledSubIds[0] || null,
       idempotencyKey: `payment_receipt_${reference}`,
     }).catch((err) => {
       console.error("[payment-reconciliation] Payment confirmation email error:", err);
     });
   }
-  if (paymentData.tutorId && paymentData.tutorEmail && !singleProgrammeSplitConfig && itemProgrammeSplitMap.size === 0) {
+  for (const rec of allocatedTutorRecords) {
+    if (!rec.tutorId || rec.earningAmount <= 0) continue;
+    const deliverableTutorEmail = resolveDeliverableEmail([rec.tutorEmail]).email;
+    const modelLabel =
+      rec.allocationModel === "PRIVATE_FIXED_CYCLE"
+        ? "private mentorship payout"
+        : "public group programme share";
     await createPortalNotification({
-      recipientId: paymentData.tutorId,
-      email: paymentData.tutorEmail,
+      recipientId: rec.tutorId,
+      email: deliverableTutorEmail || undefined,
       recipientRole: "staff",
-      category: "billing",
-      title: "Student payment received",
-      message: `${paymentData.studentName || "An assigned student"} has paid ${paymentData.plan}. ₦${paymentData.baseAmount.toLocaleString()} has been credited to your staff wallet.`,
+      category: "payment_confirmation",
+      sendEmail: Boolean(deliverableTutorEmail),
+      idempotencyKey: `tutor_student_pay_${reference}_${rec.tutorId}_${rec.programTitle}`,
+      title: "Student payment earnings credited",
+      message: `${rec.studentName || "A student"} completed payment for ${rec.programTitle}. Your ${modelLabel} of ₦${rec.earningAmount.toLocaleString()} has been credited to your staff wallet.`,
       type: "STUDENT_PAYMENT",
-      data: { paymentId: reference, studentId: paymentData.studentId, amount: paymentData.baseAmount },
-    });
+      data: { paymentId: reference, amount: rec.earningAmount, allocationModel: rec.allocationModel || null },
+    }).catch(() => undefined);
   }
   return { created: true, payment: paymentData };
 }

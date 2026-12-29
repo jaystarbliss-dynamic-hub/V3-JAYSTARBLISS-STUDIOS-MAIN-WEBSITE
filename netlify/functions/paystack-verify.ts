@@ -12,7 +12,7 @@ import {
   mapPaystackTransactionStatus,
   validatePaystackEnvironmentMatch,
 } from "../../api/_lib/paystack-policy";
-import { sendPaymentFailedEmail } from "../../api/_lib/email";
+import { resolveDeliverableEmail, sendPaymentFailedEmail } from "../../api/_lib/email";
 
 const getToken = (event: any) => {
   const header = event.headers?.authorization || event.headers?.Authorization || "";
@@ -251,7 +251,13 @@ export const handler: Handler = async (event) => {
 
       const userSnap = await adminDb.collection("users").doc(decoded.uid).get().catch(() => null);
       const userData = userSnap?.exists ? userSnap.data() || {} : {};
-      const payerEmail = String(userData.email || decoded.email || txData.customer?.email || "").trim();
+      const payerEmail = resolveDeliverableEmail([
+        userData.verifiedProfileEmail,
+        userData.contactEmail,
+        userData.email,
+        decoded.email,
+        txData.customer?.email,
+      ]).email;
       const payerRole = String(userData.role || txData.metadata?.role || "parent").toLowerCase();
       const billingPath =
         payerRole === "school"
@@ -266,14 +272,13 @@ export const handler: Handler = async (event) => {
           recipientName: String(userData.fullName || userData.name || "Valued Member"),
           recipientUid: decoded.uid,
           recipientRole: payerRole,
-          planOrProgrammeName: String(txData.metadata?.planName || txData.metadata?.planId || "Jaystarbliss Tuition"),
-          amountAttempted: Number(txData.amount || 0) > 0 ? Math.round(Number(txData.amount) / 100) : undefined,
+          programOrPlanName: String(txData.metadata?.planName || txData.metadata?.planId || "Jaystarbliss Tuition"),
+          amount: Number(txData.amount || 0) > 0 ? Math.round(Number(txData.amount) / 100) : undefined,
           currency: String(txData.currency || "NGN").toUpperCase(),
           reference,
-          failureReason: String(txData.gateway_response || mappedStatus.userMessage),
+          reason: String(txData.gateway_response || mappedStatus.userMessage),
           isRecurringRenewal: false,
-          portalPath: billingPath,
-          relatedPaymentId: reference,
+          billingPath,
           idempotencyKey: `payment_failed_${reference}`,
         }).catch(() => undefined);
       }

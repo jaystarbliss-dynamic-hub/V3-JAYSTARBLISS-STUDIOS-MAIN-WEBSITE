@@ -382,7 +382,7 @@ export const ProgrammeFeeAgreementEditor: React.FC<ProgrammeFeeAgreementEditorPr
             type="button"
             disabled={saving}
             onClick={handleSave}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#14284B] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0f1f3b] disabled:opacity-50 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#B91C1C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#991B1B] disabled:opacity-50 cursor-pointer"
           >
             {saving && <Loader2 size={14} className="animate-spin" />}
             Save Agreed Fee

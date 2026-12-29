@@ -1,7 +1,7 @@
 import type { Handler } from '@netlify/functions';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminAuth, adminDb, hasAdminAuth, hasAdminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
-import { sendDirectClientEmail } from '../../api/_lib/email';
+import { sendActionableNotificationEmail } from '../../api/_lib/email';
 import { CANONICAL_CLASSES, normalizeClassName } from '../../api/_lib/school-programme-entitlement';
 
 const cleanText = (value: unknown, maxLength = 500): string =>
@@ -307,12 +307,8 @@ export const handler: Handler = async (event) => {
       const notifMsg = `${schoolName} (${name} — ${role}) has registered a school administrator account and submitted a partnership application requesting ${(programsOfInterest.length ? programsOfInterest : programIds).join(', ')}.`;
 
       const notifyBatch = adminDb.batch();
-      const adminEmails = new Set<string>(['johnrufai242@gmail.com']);
 
       for (const adminDoc of adminUsersSnap.docs || []) {
-        const aData = adminDoc.data() || {};
-        if (aData.email) adminEmails.add(String(aData.email).trim().toLowerCase());
-
         const nRef = adminDb.collection('notifications').doc();
         notifyBatch.set(nRef, {
           userId: adminDoc.id,
@@ -330,16 +326,23 @@ export const handler: Handler = async (event) => {
       }
       await notifyBatch.commit().catch(() => undefined);
 
-      for (const adminEmail of adminEmails) {
-        await sendDirectClientEmail({
-          to: adminEmail,
-          recipientName: 'Administrator',
-          subject: `[Action Required] ${notifTitle} — ${schoolName}`,
-          message: `${notifMsg}\n\nTarget Classes: ${targetClasses.join(', ') || 'Not specified'}\nEstimated Learners: ${estimatedStudents || 'Not specified'}\nLocation: ${locationSummary}`,
-          actionText: 'Review & Configure Programmes',
-          actionUrl: 'https://jaystarblissstudios.com/admin/inquiries',
-        }).catch((e) => console.warn('Email notify failed:', e));
-      }
+      await sendActionableNotificationEmail({
+        notifyPlatformAdmins: true,
+        title: `${notifTitle} — ${schoolName}`,
+        message: `${notifMsg}\n\nTarget Classes: ${targetClasses.join(', ') || 'Not specified'}\nEstimated Learners: ${estimatedStudents || 'Not specified'}\nLocation: ${locationSummary}`,
+        category: 'admission',
+        priority: 'high',
+        details: [
+          { label: 'School', value: schoolName },
+          { label: 'Contact', value: `${name} (${role})` },
+          { label: 'Email', value: email },
+          { label: 'Estimated Learners', value: String(estimatedStudents || 'Not specified') },
+        ],
+        actionPath: '/admin/inquiries',
+        actionText: 'Review & Configure Programmes',
+        replyTo: email,
+        idempotencyKeyPrefix: `school_partnership_submit_${inquiryRef.id}`,
+      }).catch((e) => console.warn('Email notify failed:', e));
     }
 
     return {

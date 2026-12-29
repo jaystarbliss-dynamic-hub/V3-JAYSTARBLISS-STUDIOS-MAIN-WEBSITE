@@ -109,7 +109,7 @@ test("1. School subscription lifecycle: active -> 7d pre-due -> due -> 7d grace 
 
   // School lockdown copy & direct URL route gating
   const schoolCopy = buildRoleLockdownCopy({ role: "school" });
-  assert.equal(schoolCopy.headline, "PORTAL CURRENTLY ON LOCKDOWN — PAYMENT OVERDUE.");
+  assert.equal(schoolCopy.headline, "PORTAL ACCESS RESTRICTED");
   assert.equal(schoolCopy.canPay, true);
   assert.equal(schoolCopy.payNowPath, "/portal/school/payments");
 
@@ -162,7 +162,7 @@ test("1. School subscription lifecycle: active -> 7d pre-due -> due -> 7d grace 
 // ============================================================================
 test("2. School Student lifecycle: inherits school lock, NO Pay Now CTA, exact headline & restricted routes", () => {
   const copy = buildRoleLockdownCopy({ role: "student", studentFundingCategory: "SCHOOL_FUNDED" });
-  assert.equal(copy.headline, "YOUR SCHOOL PORTAL IS CURRENTLY ON LOCKDOWN");
+  assert.equal(copy.headline, "YOUR SCHOOL PORTAL IS CURRENTLY UNAVAILABLE");
   assert.match(copy.message, /contact your school administrator/i);
   assert.equal(copy.canPay, false);
   assert.equal(copy.payNowPath, null);
@@ -186,8 +186,8 @@ test("2. School Student lifecycle: inherits school lock, NO Pay Now CTA, exact h
 // ============================================================================
 test("3. Individual Student lifecycle: grace -> locked with Pay Now enabled and Billing route accessible", () => {
   const copy = buildRoleLockdownCopy({ role: "student", studentFundingCategory: "INDIVIDUAL_SELF_FUNDED" });
-  assert.equal(copy.headline, "YOUR LEARNING PORTAL IS CURRENTLY ON LOCKDOWN");
-  assert.match(copy.message, /complete your payment to continue learning/i);
+  assert.equal(copy.headline, "YOUR LEARNING PORTAL IS CURRENTLY RESTRICTED");
+  assert.match(copy.message, /complete your renewal/i);
   assert.equal(copy.canPay, true);
   assert.equal(copy.payNowPath, "/portal/student/payments");
 
@@ -207,12 +207,12 @@ test("3. Individual Student lifecycle: grace -> locked with Pay Now enabled and 
 // ============================================================================
 test("4. Parent & Parent-Enrolled Child lifecycle: per-child isolation, child sees parent-contact lock with NO Pay Now", () => {
   const parentCopy = buildRoleLockdownCopy({ role: "parent" });
-  assert.equal(parentCopy.headline, "YOUR CHILD'S LEARNING ACCESS IS CURRENTLY ON LOCKDOWN");
+  assert.equal(parentCopy.headline, "YOUR PARENT PORTAL HAS RESTRICTED ACCESS");
   assert.equal(parentCopy.canPay, true);
   assert.equal(parentCopy.payNowPath, "/portal/parent/payments");
 
   const childCopy = buildRoleLockdownCopy({ role: "student", studentFundingCategory: "PARENT_FUNDED" });
-  assert.equal(childCopy.headline, "YOUR LEARNING PORTAL IS CURRENTLY ON LOCKDOWN");
+  assert.equal(childCopy.headline, "YOUR LEARNING ACCESS IS TEMPORARILY RESTRICTED");
   assert.match(childCopy.message, /contact your parent or guardian/i);
   assert.equal(childCopy.canPay, false);
   assert.equal(childCopy.payNowPath, null);
@@ -511,10 +511,9 @@ test("7. Tutor per-session meeting links: single override, selected future, futu
   assert.equal(futureDefaultPlan.skippedCustomOverrideCount, 1);
   assert.equal(futureDefaultPlan.patches.some((p) => p.id === "occ_past_1"), false);
 
-  const wk2Patch = futureDefaultPlan.patches.find((p) => p.id === "occ_wk2");
-  assert.equal(wk2Patch.meetingLink, week2CustomUrl); // custom link preserved!
-  assert.equal(wk2Patch.linkSource, "CUSTOM");
-  assert.equal(wk2Patch.defaultMeetingLink, newDefaultUrl);
+  assert.equal(futureDefaultPlan.patches.some((p) => p.id === "occ_wk2"), false);
+  assert.equal(resolveOccurrenceMeetingLink(seriesAfterWk2[1]).effectiveLink, week2CustomUrl);
+  assert.equal(resolveOccurrenceMeetingLink(seriesAfterWk2[1]).linkSource, "CUSTOM");
 
   const wk3Patch = futureDefaultPlan.patches.find((p) => p.id === "occ_wk3");
   const wk4Patch = futureDefaultPlan.patches.find((p) => p.id === "occ_wk4");

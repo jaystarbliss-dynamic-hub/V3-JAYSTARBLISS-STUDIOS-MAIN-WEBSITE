@@ -1,7 +1,7 @@
 import type { Handler } from '@netlify/functions';
 import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
 import crypto from 'node:crypto';
-import { createPortalNotification, RESEND_CONFIG, sendSchoolOnboardingEmail } from '../../api/_lib/email';
+import { buildBrandedPasswordResetUrl, createPortalNotification, RESEND_CONFIG, sendSchoolOnboardingEmail } from '../../api/_lib/email';
 import { notifyBuildBudsSchoolLifecycle } from '../../api/_lib/ecosystem/firestore-adapters';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({ statusCode, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, body: JSON.stringify(body) });
@@ -54,10 +54,11 @@ export const handler: Handler = async (event) => {
     // Generate expiring Firebase password setup link so plaintext passwords are NEVER stored in notifications or emailDeliveries
     let passwordSetupLink: string | null = null;
     try {
-      passwordSetupLink = await adminAuth.generatePasswordResetLink(email, {
-        url: `${RESEND_CONFIG.portalUrl}`,
+      const rawSetupLink = await adminAuth.generatePasswordResetLink(email, {
+        url: `${RESEND_CONFIG.publicAppUrl}/reset-password`,
         handleCodeInApp: false,
       });
+      passwordSetupLink = buildBrandedPasswordResetUrl(rawSetupLink, RESEND_CONFIG.publicAppUrl);
     } catch {
       passwordSetupLink = null;
     }

@@ -59,6 +59,7 @@ import { MARQUEE_BANNER_CACHE_KEY } from '../../components/ui/MarqueeBanner';
 import AdminAtmosphereSettingsPanel from '../../components/admin/AdminAtmosphereSettingsPanel';
 import AdminSecurityMigrationPanel from '../../components/admin/AdminSecurityMigrationPanel';
 import AccountSignInMethods from '../../components/portal/AccountSignInMethods';
+import TimeZoneSettingsCard from '../../components/settings/TimeZoneSettingsCard';
 import { SystemSecurityWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 import {
   pickPublicBannerSettings,
@@ -2212,6 +2213,13 @@ const AdminSettings: React.FC = () => {
           </div>
         )}
       </form>
+
+      {/* Admin Time Zone & Organisation Default Scheduling Time Zone */}
+      {activeTab === 'general' && (
+        <div className="mt-6">
+          <TimeZoneSettingsCard adminOrgMode />
+        </div>
+      )}
 
       {/* Admin Personal Account & Sign-in Methods (Google Account Linking) */}
       {activeTab === 'general' && <AccountSignInMethods roleLabel="admin" />}

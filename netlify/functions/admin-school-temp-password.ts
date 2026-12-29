@@ -2,6 +2,7 @@ import type { Handler } from '@netlify/functions';
 import crypto from 'node:crypto';
 import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
 import {
+  buildBrandedPasswordResetUrl,
   createPortalNotification,
   RESEND_CONFIG,
   sendPasswordResetEmailResend,
@@ -215,10 +216,11 @@ export const handler: Handler = async (event) => {
 
     let emailRes: any = null;
     try {
-      const resetLink = await adminAuth.generatePasswordResetLink(targetEmail, {
-        url: `${RESEND_CONFIG.portalUrl}`,
+      const rawResetLink = await adminAuth.generatePasswordResetLink(targetEmail, {
+        url: `${RESEND_CONFIG.publicAppUrl}/reset-password`,
         handleCodeInApp: false,
       });
+      const resetLink = buildBrandedPasswordResetUrl(rawResetLink, RESEND_CONFIG.publicAppUrl);
       emailRes = await sendPasswordResetEmailResend({
         to: targetEmail,
         resetLink,

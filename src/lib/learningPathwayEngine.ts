@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   query,
   where,
@@ -1618,9 +1619,10 @@ export async function saveStudentPathwayConfiguration(input: {
     optionalProgramIds: input.optionalProgramIds || [],
     excludedProgramIds: input.excludedProgramIds || [],
     currentFocusProgramIds: input.currentFocusProgramIds || [],
-    enrolledPrograms: selectedTitles,
+    enrolledProgramTitles: selectedTitles,
     enrolledProgramsMetadata,
     programId: scope.selectedNodes[0]?.id || null,
+    programTitle: selectedTitles[0] || null,
     programName: selectedTitles[0] || null,
     track: primaryTrackLabel,
     subjects: assignedUnitTitles.slice(0, 8).join(', '),
@@ -1646,22 +1648,107 @@ export async function saveStudentPathwayConfiguration(input: {
     updatePayload.tutorName = input.assignedTutorName;
   }
 
+  const mergeEnrolledProgramsPreservingBilling = (existingRaw: any): any[] => {
+    const existingArr = Array.isArray(existingRaw) ? existingRaw : [];
+    const hasStructured = existingArr.some((item) => item && typeof item === 'object');
+    if (!hasStructured) {
+      return selectedTitles;
+    }
+    const existingObjects = existingArr.filter((item) => item && typeof item === 'object');
+    return scope.selectedNodes.map((node) => {
+      const existingMatch = existingObjects.find(
+        (ep) =>
+          String(ep.programId || ep.id || '').trim() === node.id ||
+          String(ep.title || ep.programName || ep.name || '').trim().toLowerCase() ===
+            node.title.trim().toLowerCase()
+      );
+      return {
+        ...(existingMatch || {}),
+        programId: node.id,
+        id: existingMatch?.id || node.id,
+        title: node.title,
+        programName: node.title,
+        deliveryType: input.deliveryType,
+      };
+    });
+  };
+
   const dbs = getAllClientDatabases();
   const targetDocIds = Array.from(
     new Set([input.studentId, input.studentUid].filter((x): x is string => Boolean(x)))
   );
 
-  for (const docId of targetDocIds) {
-    await Promise.all(
-      dbs.flatMap((database: Firestore) => [
-        setDoc(doc(database, 'students', docId), updatePayload, { merge: true }).catch(() => null),
-        setDoc(doc(database, 'individualStudents', docId), updatePayload, { merge: true }).catch(
-          () => null
-        ),
-        updateDoc(doc(database, 'users', docId), updatePayload).catch(() => null),
-      ])
-    );
-  }
+  await Promise.all(
+    dbs.map(async (database: Firestore) => {
+      const targetSnapshots = await Promise.all(
+        targetDocIds.map(async (docId) => {
+          const stdRef = doc(database, 'students', docId);
+          const indRef = doc(database, 'individualStudents', docId);
+          const [stdSnap, indSnap] = await Promise.all([
+            getDoc(stdRef).catch(() => null),
+            getDoc(indRef).catch(() => null),
+          ]);
+          return { docId, stdRef, indRef, stdSnap, indSnap };
+        })
+      );
+
+      const writes: Promise<any>[] = [];
+      let matchedAnyStudentDoc = false;
+
+      for (const { docId, stdRef, indRef, stdSnap, indSnap } of targetSnapshots) {
+        if (stdSnap?.exists()) {
+          matchedAnyStudentDoc = true;
+          writes.push(
+            setDoc(
+              stdRef,
+              {
+                ...updatePayload,
+                enrolledPrograms: mergeEnrolledProgramsPreservingBilling(stdSnap.data()?.enrolledPrograms),
+              },
+              { merge: true }
+            ).catch(() => null)
+          );
+        }
+        if (indSnap?.exists()) {
+          matchedAnyStudentDoc = true;
+          writes.push(
+            setDoc(
+              indRef,
+              {
+                ...updatePayload,
+                enrolledPrograms: mergeEnrolledProgramsPreservingBilling(indSnap.data()?.enrolledPrograms),
+              },
+              { merge: true }
+            ).catch(() => null)
+          );
+        }
+        writes.push(
+          updateDoc(doc(database, 'users', docId), {
+            ...updatePayload,
+            enrolledPrograms: selectedTitles,
+          }).catch(() => null)
+        );
+      }
+
+      // Only create a doc on the primary studentId if no existing doc was found anywhere AND we have a real studentName
+      if (!matchedAnyStudentDoc && input.studentId && String(input.studentName || '').trim()) {
+        writes.push(
+          setDoc(
+            doc(database, 'individualStudents', input.studentId),
+            {
+              ...updatePayload,
+              fullName: String(input.studentName).trim(),
+              studentName: String(input.studentName).trim(),
+              enrolledPrograms: selectedTitles,
+            },
+            { merge: true }
+          ).catch(() => null)
+        );
+      }
+
+      await Promise.all(writes);
+    })
+  );
 
   return scope;
 }

@@ -221,7 +221,7 @@ export const ProgrammeTutorEarningsEditor: React.FC<
             }`}
           >
             <Users size={16} className="text-[#B91C1C]" />
-            <span>Tutor Assignment &amp; Earnings Configuration</span>
+            <span>Public Group Tutor Revenue Split Configuration</span>
           </h3>
           <p
             className={`text-xs mt-1 leading-relaxed ${
@@ -234,7 +234,11 @@ export const ProgrammeTutorEarningsEditor: React.FC<
             <strong className={darkSurface ? 'text-slate-800 dark:text-slate-200' : 'text-slate-800'}>
               {programmeTitle || 'this programme'}
             </strong>{' '}
-            and set the percentage of the programme fee each tutor earns per confirmed student enrolment.
+            and set the percentage share each tutor earns from confirmed{' '}
+            <strong className={darkSurface ? 'text-slate-800 dark:text-slate-200' : 'text-slate-800'}>
+              Public Group
+            </strong>{' '}
+            enrolments. Private 1-on-1 mentorship payments are routed exclusively to the student&apos;s individually assigned tutor at their configured Naira payout rate.
           </p>
         </div>
 
@@ -515,7 +519,7 @@ export const ProgrammeTutorEarningsEditor: React.FC<
       )}
 
       <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-        Earnings are calculated from the confirmed programme payment amount and locked as immutable records at confirmation time. Future edits to these percentages apply only to new enrolments and do not affect school-based tutor compensation.
+        Stored privately in <code className="font-mono text-[10px]">programInternalStaff</code>. These percentage shares apply strictly to Public Group enrolments and lock immutably at payment confirmation time. Private 1-on-1 mentorship and school-based tutor compensation are calculated separately.
       </p>
     </div>
   );

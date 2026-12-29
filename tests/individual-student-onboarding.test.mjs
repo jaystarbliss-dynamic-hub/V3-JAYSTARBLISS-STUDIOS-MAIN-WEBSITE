@@ -104,10 +104,13 @@ test('Scenario A: Individual student self-registration initializes restricted on
   assert.ok(registerSource.includes("navigate('/portal/student'"));
 
   const loginSource = readSource('src/pages/SecurePortalLogin.tsx');
+  const unifiedAuthServiceSource = readSource('src/lib/unifiedAuthService.ts');
+  const onboardingSource = readSource('src/lib/individualOnboarding.ts');
   assert.ok(loginSource.includes('Password or Access Code'));
-  assert.ok(loginSource.includes('signInWithEmailAndPassword'));
-  assert.ok(loginSource.includes('portalAccessStatus'));
-  assert.ok(loginSource.includes('onboardingManaged'));
+  assert.ok(loginSource.includes('authenticateUnifiedCredentials'));
+  assert.ok(unifiedAuthServiceSource.includes('signInWithEmailAndPassword'));
+  assert.ok(onboardingSource.includes('portalAccessStatus'));
+  assert.ok(onboardingSource.includes('onboardingManaged'));
 
   const accessLoginFn = readSource('netlify/functions/portal-access-login.ts');
   assert.ok(accessLoginFn.includes('email_password'));
@@ -118,8 +121,10 @@ test('Scenario A: Individual student self-registration initializes restricted on
   assert.ok(layoutSource.includes('isRouteAllowedForRestrictedIndividualStudent'));
 
   const appSource = readSource('src/App.tsx');
+  const studentBillingWorkspaceSource = readSource('src/pages/portal/StudentAgreementsBillingWorkspace.tsx');
   assert.ok(appSource.includes('path="agreements"'));
-  assert.ok(appSource.includes('<AgreementsCenter role="student" />'));
+  assert.ok(appSource.includes('<StudentAgreementsBillingWorkspace activeTab="agreements"'));
+  assert.ok(studentBillingWorkspaceSource.includes('<AgreementsCenter role="student" />'));
   assert.ok(appSource.includes('path="billing"'));
   assert.ok(appSource.includes('RestrictedStudentRouteGuard'));
 });

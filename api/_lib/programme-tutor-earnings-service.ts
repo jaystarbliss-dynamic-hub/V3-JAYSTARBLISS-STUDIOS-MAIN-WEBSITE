@@ -1,67 +1,108 @@
-/**
- * Programme-Based Tutor Assignment & Earnings Distribution — Server Service
- *
- * Orchestrates idempotent, atomic Firestore transactions for:
- *  - Resolving a programme's configured tutor assignments & percentages
- *  - Automatically allocating earnings to `programmeTutorEarnings` and crediting `staffWallets`
- *    when a student/parent programme payment is confirmed (online Paystack or manual admin)
- *  - Safely reversing linked programme earnings and adjusting `staffWallets` on refunds/reversals
- *
- * Guarantees:
- *  - School-based payments (`payerRole === "school"`) are never processed through student-enrolment splits
- *  - Deterministic doc IDs prevent duplicate payouts across webhook retries & portal verification
- *  - Immutable snapshots preserve the percentage & amount at confirmation time
- */
-
 import { FieldValue } from "firebase-admin/firestore";
 import {
-  buildProgrammeTutorEarningRecords,
-  computeProgrammeTutorReversalDelta,
+  buildBillingCycleKey,
+  buildLedgerRecordsFromAllocationDecision,
+  computeWalletReversalAdjustment,
+  isPrivateMentorshipEarningRecord,
   normalizeProgrammeTutorAssignments,
+  resolveAuthoritativeDeliveryMode,
+  resolveAuthoritativeTutorAllocation,
   validateProgrammeTutorAssignments,
+  type AuthoritativeTutorAllocationDecision,
   type ProgrammeTutorAssignment,
   type ProgrammeTutorEarningRecord,
 } from "./programme-tutor-earnings-core";
 
-export interface ResolvedProgrammeTutorConfig {
+/**
+ * Authoritative Firestore service for Programme-Specific Tutor Assignment & Revenue Allocation:
+ *  - Resolves every non-school payment through the single authoritative resolver:
+ *      • PUBLIC_GROUP → programme-level percentage splits from private `programInternalStaff/{programId}`
+ *      • PRIVATE_MENTORSHIP → programme-specific assigned tutor fixed-cycle payout (`tutorPayoutRate`)
+ *        with proportional partial-payment capping per billing cycle
+ *      • Missing/invalid private tutor or ambiguous delivery mode → zero tutor payout, funds held in
+ *        platform balance, payment + enrolment flagged for admin review
+ *      • School-funded payments → excluded (preserves institutional school billing isolation)
+ *  - Idempotent deterministic `programmeTutorEarnings` ledger writes + atomic `staffWallets` updates
+ *  - Clean reversals for both public group and private mentorship earnings (with clawback deficit safety)
+ *  - Controlled audited reassignment (reverses old rows + creates new immutable rows; never overwrites history)
+ *  - Programme-isolated student tutor assignment updates (never overwrites other enrolled programmes)
+ */
+
+function asString(value: unknown): string {
+  return typeof value === "string"
+    ? value.trim()
+    : value == null
+    ? ""
+    : String(value).trim();
+}
+
+function roundTwo(value: number): number {
+  return Math.round((Number(value) || 0) * 100) / 100;
+}
+
+function normalizeTitle(value: unknown): string {
+  return asString(value).toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+export interface ResolvedProgrammeSplitConfig {
   programId: string;
   programTitle: string;
-  assignments: ProgrammeTutorAssignment[];
+  programDoc: Record<string, any> | null;
+  tutorAssignments: ProgrammeTutorAssignment[];
 }
 
 export interface AllocateProgrammeTutorEarningsInput {
   paymentReference: string;
   itemKey?: string | null;
-  programmeEnrollmentId?: string | null;
   programId?: string | null;
   programTitle?: string | null;
+  programmeEnrollmentId?: string | null;
   studentId?: string | null;
   studentName?: string | null;
   payerId?: string | null;
   payerRole?: string | null;
   paidAmount: number;
+  contractAmount?: number | null;
   currency?: string;
   paymentSource: string;
-  paidAt?: string;
-  preResolvedConfig?: ResolvedProgrammeTutorConfig | null;
+  paidAt?: string | null;
+  explicitDeliveryMode?: string | null;
+  billingSource?: string | null;
+  isSchoolPayment?: boolean;
+  isRenewal?: boolean;
+  billingCycleKey?: string | null;
+  /** Optional pre-loaded docs to save Firestore reads when caller already fetched them */
+  preResolvedConfig?: ResolvedProgrammeSplitConfig | null;
+  preloadedEnrollment?: Record<string, any> | null;
+  preloadedStudentDoc?: Record<string, any> | null;
+  /** Internal tags used during controlled audited reallocation */
+  reallocationGroupId?: string | null;
+  reallocationTag?: string | null;
 }
 
 export interface AllocateProgrammeTutorEarningsResult {
   allocated: boolean;
-  skippedReason?: string;
-  programId?: string;
-  programTitle?: string;
+  alreadyAllocated: boolean;
+  decision: AuthoritativeTutorAllocationDecision["decision"];
+  deliveryMode: AuthoritativeTutorAllocationDecision["deliveryMode"];
+  allocationModel: AuthoritativeTutorAllocationDecision["allocationModel"];
+  payoutMethod: AuthoritativeTutorAllocationDecision["payoutMethod"];
+  requiresAdminReview: boolean;
+  reviewReason: string | null;
+  programId: string | null;
+  programTitle: string | null;
   createdCount: number;
-  alreadyExistedCount: number;
   totalAllocatedAmount: number;
+  platformRetainedAmount: number;
   records: ProgrammeTutorEarningRecord[];
 }
 
 export interface ReverseProgrammeTutorEarningsInput {
   paymentReference: string;
-  reason?: string;
-  actorUid?: string | null;
-  actorName?: string | null;
+  itemKey?: string | null;
+  reason: string;
+  actorUid: string;
+  actorName?: string;
   source?: string;
 }
 
@@ -69,60 +110,74 @@ export interface ReverseProgrammeTutorEarningsResult {
   reversedCount: number;
   alreadyReversedCount: number;
   totalReversedAmount: number;
-  totalWalletDeducted: number;
   totalClawbackDeficit: number;
-  requiresFinancialReview: boolean;
-}
-
-function normalizeLookupTitle(value: string): string {
-  return String(value || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
+  flaggedTutors: Array<{
+    tutorId: string;
+    tutorName: string;
+    clawbackDeficit: number;
+  }>;
 }
 
 /**
- * Looks up a programme document by ID (or fallback normalized title/slug match) and returns
- * its validated tutorAssignments if any are configured.
+ * Loads the Firestore `programs` document and its private `programInternalStaff`
+ * public-group percentage split configuration.
  */
-export async function resolveProgramWithTutorAssignments(
+export async function resolveProgrammeSplitConfig(
   db: FirebaseFirestore.Firestore,
   params: {
     programId?: string | null;
     programTitle?: string | null;
+    programmeEnrollmentId?: string | null;
   }
-): Promise<ResolvedProgrammeTutorConfig | null> {
-  const cleanId = String(params.programId || "").trim();
-  const cleanTitle = String(params.programTitle || "").trim();
+): Promise<ResolvedProgrammeSplitConfig | null> {
+  let targetProgramId = asString(params.programId);
+  let targetProgramTitle = asString(params.programTitle);
+
+  if (!targetProgramId && params.programmeEnrollmentId) {
+    const enrSnap = await db
+      .collection("programme_enrollments")
+      .doc(asString(params.programmeEnrollmentId))
+      .get()
+      .catch(() => null);
+    if (enrSnap?.exists) {
+      const enr = enrSnap.data() || {};
+      targetProgramId = asString(enr.programId || enr.programmeId);
+      targetProgramTitle =
+        targetProgramTitle || asString(enr.programTitle || enr.programName);
+    }
+  }
 
   let matchedDoc: { id: string; data: Record<string, any> } | null = null;
 
-  if (cleanId) {
-    const directSnap = await db.collection("programs").doc(cleanId).get();
-    if (directSnap.exists) {
+  if (
+    targetProgramId &&
+    targetProgramId !== "assigned_student_plan" &&
+    targetProgramId !== "custom_billing" &&
+    targetProgramId !== "parent_multi_tuition" &&
+    targetProgramId !== "core_program"
+  ) {
+    const directSnap = await db
+      .collection("programs")
+      .doc(targetProgramId)
+      .get()
+      .catch(() => null);
+    if (directSnap?.exists) {
       matchedDoc = { id: directSnap.id, data: directSnap.data() || {} };
     }
   }
 
-  if (!matchedDoc && (cleanId || cleanTitle)) {
-    const targetNorm = normalizeLookupTitle(cleanTitle || cleanId);
-    const idNorm = normalizeLookupTitle(cleanId);
-    if (targetNorm || idNorm) {
-      const snap = await db.collection("programs").limit(400).get();
-      for (const docSnap of snap.docs) {
+  if (!matchedDoc && targetProgramTitle) {
+    const normalizedTarget = normalizeTitle(targetProgramTitle);
+    const progsSnap = await db
+      .collection("programs")
+      .limit(250)
+      .get()
+      .catch(() => null);
+    if (progsSnap) {
+      for (const docSnap of progsSnap.docs) {
         const d = docSnap.data() || {};
-        const docTitleNorm = normalizeLookupTitle(String(d.title || d.name || ""));
-        const docSlugNorm = normalizeLookupTitle(String(d.slug || ""));
-        const docIdNorm = normalizeLookupTitle(docSnap.id);
-
-        if (
-          (targetNorm &&
-            (docTitleNorm === targetNorm ||
-              docSlugNorm === targetNorm ||
-              docIdNorm === targetNorm)) ||
-          (idNorm && (docSlugNorm === idNorm || docIdNorm === idNorm))
-        ) {
+        const t = normalizeTitle(d.title || d.name);
+        if (t && t === normalizedTarget) {
           matchedDoc = { id: docSnap.id, data: d };
           break;
         }
@@ -132,227 +187,718 @@ export async function resolveProgramWithTutorAssignments(
 
   if (!matchedDoc) return null;
 
-  // Prefer the dedicated private staff collection; fall back to legacy field during transition
+  // Private storage first: programInternalStaff/{programId} (never exposed publicly)
   const privateStaffSnap = await db
     .collection("programInternalStaff")
     .doc(matchedDoc.id)
     .get()
     .catch(() => null);
-  const privateStaffData = privateStaffSnap?.exists ? privateStaffSnap.data() || {} : null;
+  const privateStaffData = privateStaffSnap?.exists
+    ? privateStaffSnap.data() || {}
+    : null;
 
-  const rawAssignments = normalizeProgrammeTutorAssignments(
-    privateStaffData?.tutorAssignments ?? matchedDoc.data.tutorAssignments
-  );
-  if (rawAssignments.length === 0) return null;
+  const rawAssignments =
+    privateStaffData?.tutorAssignments ?? matchedDoc.data.tutorAssignments;
+  const normalized = normalizeProgrammeTutorAssignments(rawAssignments);
+  if (normalized.length === 0) {
+    return {
+      programId: matchedDoc.id,
+      programTitle:
+        asString(matchedDoc.data.title || matchedDoc.data.name) ||
+        targetProgramTitle ||
+        "Programme",
+      programDoc: matchedDoc.data,
+      tutorAssignments: [],
+    };
+  }
 
-  const validation = validateProgrammeTutorAssignments(rawAssignments);
-  if (!validation.valid || validation.normalized.length === 0) {
+  const validation = validateProgrammeTutorAssignments(normalized);
+  if (!validation.valid) {
     console.warn(
-      `[programme-tutor-earnings] Ignoring invalid tutorAssignments on program ${matchedDoc.id}:`,
-      validation.errors.join(" ")
+      `[programme-tutor-earnings] Ignoring invalid public-group tutorAssignments on program ${matchedDoc.id}:`,
+      validation.errors
     );
-    return null;
+    return {
+      programId: matchedDoc.id,
+      programTitle:
+        asString(matchedDoc.data.title || matchedDoc.data.name) ||
+        targetProgramTitle ||
+        "Programme",
+      programDoc: matchedDoc.data,
+      tutorAssignments: [],
+    };
   }
 
   return {
     programId: matchedDoc.id,
-    programTitle: String(
-      matchedDoc.data.title || matchedDoc.data.name || cleanTitle || "Programme"
-    ).trim(),
-    assignments: validation.normalized,
+    programTitle:
+      asString(matchedDoc.data.title || matchedDoc.data.name) ||
+      targetProgramTitle ||
+      "Programme",
+    programDoc: matchedDoc.data,
+    tutorAssignments: validation.normalized,
   };
 }
 
 /**
- * Convenience helper to check whether a programme has configured percentage-split tutors.
+ * Legacy helper retained for backward compatibility with callers checking public-group splits.
  */
 export async function programHasConfiguredTutorAssignments(
   db: FirebaseFirestore.Firestore,
-  params: { programId?: string | null; programTitle?: string | null }
-): Promise<ResolvedProgrammeTutorConfig | null> {
-  return resolveProgramWithTutorAssignments(db, params);
+  params: {
+    programId?: string | null;
+    programTitle?: string | null;
+    programmeEnrollmentId?: string | null;
+  }
+): Promise<ResolvedProgrammeSplitConfig | null> {
+  const cfg = await resolveProgrammeSplitConfig(db, params);
+  if (!cfg || cfg.tutorAssignments.length === 0) return null;
+  return cfg;
+}
+
+async function loadAuthoritativeEnrollmentAndStudent(
+  db: FirebaseFirestore.Firestore,
+  params: {
+    programmeEnrollmentId?: string | null;
+    studentId?: string | null;
+    programId?: string | null;
+    programTitle?: string | null;
+    preloadedEnrollment?: Record<string, any> | null;
+    preloadedStudentDoc?: Record<string, any> | null;
+  }
+): Promise<{
+  enrollmentDoc: Record<string, any> | null;
+  enrollmentId: string | null;
+  studentDoc: Record<string, any> | null;
+  knownEnrolmentCount: number;
+}> {
+  const studentId = asString(params.studentId);
+  const targetPid = asString(params.programId);
+  const targetTitle = normalizeTitle(params.programTitle);
+  let enrollmentId = asString(params.programmeEnrollmentId) || null;
+  let enrollmentDoc: Record<string, any> | null = params.preloadedEnrollment || null;
+  let studentDoc: Record<string, any> | null = params.preloadedStudentDoc || null;
+
+  const fetches: Promise<void>[] = [];
+
+  if (!enrollmentDoc && enrollmentId) {
+    fetches.push(
+      db
+        .collection("programme_enrollments")
+        .doc(enrollmentId)
+        .get()
+        .then((snap) => {
+          if (snap.exists) {
+            enrollmentDoc = { id: snap.id, ...(snap.data() || {}) };
+          }
+        })
+        .catch(() => undefined)
+    );
+  }
+
+  if (!studentDoc && studentId) {
+    fetches.push(
+      Promise.all([
+        db.collection("individualStudents").doc(studentId).get().catch(() => null),
+        db.collection("students").doc(studentId).get().catch(() => null),
+      ]).then(([indSnap, stdSnap]) => {
+        if (indSnap?.exists) {
+          studentDoc = { id: indSnap.id, ...(indSnap.data() || {}) };
+        } else if (stdSnap?.exists) {
+          studentDoc = { id: stdSnap.id, ...(stdSnap.data() || {}) };
+        }
+      })
+    );
+  }
+
+  await Promise.all(fetches);
+
+  // Query student's programme_enrollments to both find matching enrolment (if ID not provided)
+  // AND accurately know whether the student has multiple programmes (for strict legacy fallback isolation).
+  let knownEnrolmentCount = 0;
+  const studentQueryIds = Array.from(
+    new Set(
+      [
+        studentId,
+        asString(studentDoc?.id),
+        asString(studentDoc?.firebaseUid),
+        asString(enrollmentDoc?.studentUid),
+        asString(enrollmentDoc?.studentDocId),
+      ].filter(Boolean)
+    )
+  );
+
+  if (studentQueryIds.length > 0) {
+    const querySnaps = await Promise.all([
+      db
+        .collection("programme_enrollments")
+        .where("studentDocId", "in", studentQueryIds.slice(0, 10))
+        .limit(40)
+        .get()
+        .catch(() => ({ docs: [] as FirebaseFirestore.QueryDocumentSnapshot[] })),
+      db
+        .collection("programme_enrollments")
+        .where("studentUid", "in", studentQueryIds.slice(0, 10))
+        .limit(40)
+        .get()
+        .catch(() => ({ docs: [] as FirebaseFirestore.QueryDocumentSnapshot[] })),
+      db
+        .collection("programme_enrollments")
+        .where("studentId", "in", studentQueryIds.slice(0, 10))
+        .limit(40)
+        .get()
+        .catch(() => ({ docs: [] as FirebaseFirestore.QueryDocumentSnapshot[] })),
+    ]);
+
+    const seenEnr = new Map<string, Record<string, any>>();
+    for (const snap of querySnaps) {
+      for (const d of snap.docs || []) {
+        if (!seenEnr.has(d.id)) {
+          seenEnr.set(d.id, { id: d.id, ...(d.data() || {}) });
+        }
+      }
+    }
+    if (enrollmentId && enrollmentDoc && !seenEnr.has(enrollmentId)) {
+      seenEnr.set(enrollmentId, { id: enrollmentId, ...enrollmentDoc });
+    }
+
+    const activeEnrolments = Array.from(seenEnr.values()).filter((e) => {
+      const st = asString(e.enrollmentStatus || e.status).toUpperCase();
+      return st !== "CANCELLED" && st !== "REJECTED" && st !== "ARCHIVED" && st !== "COMPLETED";
+    });
+    knownEnrolmentCount = activeEnrolments.length;
+
+    if (!enrollmentDoc && activeEnrolments.length > 0) {
+      const matched = activeEnrolments.find((e) => {
+        const ePid = asString(e.programId || e.programmeId);
+        const eTitle = normalizeTitle(e.programTitle || e.programName);
+        if (targetPid && ePid && ePid === targetPid) return true;
+        if (!targetPid && targetTitle && eTitle && eTitle === targetTitle) return true;
+        return false;
+      });
+      if (matched) {
+        enrollmentDoc = matched;
+        enrollmentId = asString(matched.id) || null;
+      }
+    }
+  }
+
+  return {
+    enrollmentDoc,
+    enrollmentId,
+    studentDoc,
+    knownEnrolmentCount,
+  };
 }
 
 /**
- * Automatically allocates programme-based tutor earnings for a confirmed student/parent payment.
- * Fully idempotent and atomic: each tutor earning uses a deterministic document ID and is checked
- * inside the Firestore transaction before crediting `staffWallets/{tutorId}`.
+ * Computes prior active (non-reversed) private tutor earnings credited for the SAME
+ * enrolment/programme + billing cycle so multiple partial payments strictly obey the cycle cap.
+ */
+async function loadPriorCyclePrivateEarnings(
+  db: FirebaseFirestore.Firestore,
+  params: {
+    programmeEnrollmentId?: string | null;
+    studentId?: string | null;
+    programId?: string | null;
+    billingCycleKey: string;
+    excludePaymentReference?: string | null;
+  }
+): Promise<{ priorCycleCreditedAmount: number; priorCyclePaidAmount: number }> {
+  const cycleKey = asString(params.billingCycleKey);
+  if (!cycleKey) return { priorCycleCreditedAmount: 0, priorCyclePaidAmount: 0 };
+
+  let snap: FirebaseFirestore.QuerySnapshot | null = null;
+  if (params.programmeEnrollmentId) {
+    snap = await db
+      .collection("programmeTutorEarnings")
+      .where("programmeEnrollmentId", "==", asString(params.programmeEnrollmentId))
+      .limit(100)
+      .get()
+      .catch(() => null);
+  } else if (params.studentId) {
+    snap = await db
+      .collection("programmeTutorEarnings")
+      .where("studentId", "==", asString(params.studentId))
+      .limit(100)
+      .get()
+      .catch(() => null);
+  }
+
+  if (!snap || snap.empty) {
+    return { priorCycleCreditedAmount: 0, priorCyclePaidAmount: 0 };
+  }
+
+  const targetPid = asString(params.programId);
+  const excludeRef = asString(params.excludePaymentReference);
+  let priorCreditedMinor = 0;
+  let priorPaidMinor = 0;
+  const seenPaymentRefs = new Set<string>();
+
+  for (const docSnap of snap.docs) {
+    const d = docSnap.data() || {};
+    if (asString(d.status || "APPROVED").toUpperCase() === "REVERSED") continue;
+    if (!isPrivateMentorshipEarningRecord(d)) continue;
+    if (asString(d.billingCycleKey) !== cycleKey) continue;
+    if (targetPid && asString(d.programId) && asString(d.programId) !== targetPid) continue;
+    if (excludeRef && asString(d.paymentReference) === excludeRef) continue;
+
+    priorCreditedMinor += Math.round(Math.max(0, Number(d.earningAmount || 0)) * 100);
+    const refKey = `${asString(d.paymentReference)}::${asString(d.itemKey)}`;
+    if (!seenPaymentRefs.has(refKey)) {
+      seenPaymentRefs.add(refKey);
+      priorPaidMinor += Math.round(Math.max(0, Number(d.grossPaymentAmount || 0)) * 100);
+    }
+  }
+
+  return {
+    priorCycleCreditedAmount: roundTwo(priorCreditedMinor / 100),
+    priorCyclePaidAmount: roundTwo(priorPaidMinor / 100),
+  };
+}
+
+/**
+ * Authoritatively allocates tutor earnings for a confirmed payment item using the single
+ * unified allocation decision resolver:
+ *  - PUBLIC_GROUP → programme-level percentage splits (`programInternalStaff`)
+ *  - PRIVATE_MENTORSHIP → programme-specific assigned tutor fixed-cycle payout (`tutorPayoutRate`)
+ *  - Missing private tutor / unconfigured rate / ambiguous mode → zero wallet credit + admin review flag
+ *  - School-funded → excluded
  */
 export async function allocateProgrammeTutorEarningsForPayment(
   db: FirebaseFirestore.Firestore,
   input: AllocateProgrammeTutorEarningsInput
 ): Promise<AllocateProgrammeTutorEarningsResult> {
-  const payerRoleLower = String(input.payerRole || "student").trim().toLowerCase();
+  const paymentReference = asString(input.paymentReference);
+  const paidAmount = roundTwo(Math.max(0, Number(input.paidAmount || 0)));
 
-  // Safeguard: School-based institutional payments use separate school compensation logic
-  if (payerRoleLower === "school") {
+  if (!paymentReference || paidAmount <= 0) {
     return {
       allocated: false,
-      skippedReason: "SCHOOL_PAYMENT_EXCLUDED",
+      alreadyAllocated: false,
+      decision: "NO_PUBLIC_GROUP_SPLITS",
+      deliveryMode: "AMBIGUOUS",
+      allocationModel: null,
+      payoutMethod: null,
+      requiresAdminReview: false,
+      reviewReason: null,
+      programId: asString(input.programId) || null,
+      programTitle: asString(input.programTitle) || null,
       createdCount: 0,
-      alreadyExistedCount: 0,
       totalAllocatedAmount: 0,
+      platformRetainedAmount: paidAmount,
       records: [],
     };
   }
 
-  const paidAmount = Number(input.paidAmount || 0);
-  const paymentReference = String(input.paymentReference || "").trim();
-  if (!paymentReference || !Number.isFinite(paidAmount) || paidAmount <= 0) {
-    return {
-      allocated: false,
-      skippedReason: "INVALID_PAYMENT_AMOUNT_OR_REFERENCE",
-      createdCount: 0,
-      alreadyExistedCount: 0,
-      totalAllocatedAmount: 0,
-      records: [],
-    };
+  // 1. Load authoritative enrolment + student docs + programme split config
+  const { enrollmentDoc, enrollmentId, studentDoc, knownEnrolmentCount } =
+    await loadAuthoritativeEnrollmentAndStudent(db, {
+      programmeEnrollmentId: input.programmeEnrollmentId,
+      studentId: input.studentId,
+      programId: input.programId,
+      programTitle: input.programTitle,
+      preloadedEnrollment: input.preloadedEnrollment,
+      preloadedStudentDoc: input.preloadedStudentDoc,
+    });
+
+  const resolvedProgramId =
+    asString(input.programId) ||
+    asString(enrollmentDoc?.programId || enrollmentDoc?.programmeId) ||
+    asString(input.preResolvedConfig?.programId) ||
+    "";
+  const resolvedProgramTitle =
+    asString(input.programTitle) ||
+    asString(enrollmentDoc?.programTitle || enrollmentDoc?.programName) ||
+    asString(input.preResolvedConfig?.programTitle) ||
+    "Programme";
+
+  const splitConfig =
+    input.preResolvedConfig ??
+    (await resolveProgrammeSplitConfig(db, {
+      programId: resolvedProgramId || null,
+      programTitle: resolvedProgramTitle || null,
+      programmeEnrollmentId: enrollmentId,
+    }));
+
+  const finalProgramId = splitConfig?.programId || resolvedProgramId || "programme_unmapped";
+  const finalProgramTitle = splitConfig?.programTitle || resolvedProgramTitle || "Programme";
+
+  // 2. Peek at delivery mode so if PRIVATE_MENTORSHIP, we load prior cycle payouts for cycle-cap enforcement
+  const previewDeliveryMode = resolveAuthoritativeDeliveryMode({
+    programmeEnrollment: enrollmentDoc,
+    studentDoc,
+    programDoc: splitConfig?.programDoc || null,
+    programId: finalProgramId,
+    programTitle: finalProgramTitle,
+    explicitDeliveryMode: input.explicitDeliveryMode,
+    knownEnrolmentCount,
+  });
+
+  let priorCycleCreditedAmount = 0;
+  let priorCyclePaidAmount = 0;
+  let computedCycleKey: string | null = input.billingCycleKey || null;
+
+  if (previewDeliveryMode === "PRIVATE_MENTORSHIP") {
+    const cycleLabel = asString(
+      enrollmentDoc?.billingCycle ||
+        enrollmentDoc?.cycle ||
+        studentDoc?.billingCycle ||
+        studentDoc?.cycle ||
+        "monthly"
+    );
+    computedCycleKey = buildBillingCycleKey({
+      explicitBillingCycleKey: input.billingCycleKey,
+      billingCycle: cycleLabel,
+      paidAt: input.paidAt,
+      periodStartAt: asString(enrollmentDoc?.currentPeriodStartAt) || null,
+      paidThrough: asString(enrollmentDoc?.paidThrough || enrollmentDoc?.nextDueDate) || null,
+      invoiceId: asString(enrollmentDoc?.invoiceId) || null,
+      isRenewal: input.isRenewal,
+    });
+
+    const prior = await loadPriorCyclePrivateEarnings(db, {
+      programmeEnrollmentId: enrollmentId,
+      studentId: input.studentId || asString(studentDoc?.id),
+      programId: finalProgramId,
+      billingCycleKey: computedCycleKey,
+      excludePaymentReference: paymentReference,
+    });
+    priorCycleCreditedAmount = prior.priorCycleCreditedAmount;
+    priorCyclePaidAmount = prior.priorCyclePaidAmount;
   }
 
-  const resolvedConfig =
-    input.preResolvedConfig !== undefined
-      ? input.preResolvedConfig
-      : await resolveProgramWithTutorAssignments(db, {
-          programId: input.programId,
-          programTitle: input.programTitle,
-        });
-
-  if (!resolvedConfig || resolvedConfig.assignments.length === 0) {
-    return {
-      allocated: false,
-      skippedReason: "NO_PROGRAMME_TUTOR_ASSIGNMENTS",
-      createdCount: 0,
-      alreadyExistedCount: 0,
-      totalAllocatedAmount: 0,
-      records: [],
-    };
-  }
+  // 3. Run the single authoritative pure decision resolver
+  const decision = resolveAuthoritativeTutorAllocation({
+    isSchoolPayment: input.isSchoolPayment || asString(input.payerRole).toLowerCase() === "school",
+    billingSource: input.billingSource || asString(enrollmentDoc?.billingSource || enrollmentDoc?.billingResponsibility),
+    programId: finalProgramId,
+    programTitle: finalProgramTitle,
+    paidAmount,
+    contractAmount: input.contractAmount,
+    programmeEnrollment: enrollmentDoc,
+    studentDoc,
+    programDoc: splitConfig?.programDoc || null,
+    publicGroupTutorAssignments: splitConfig?.tutorAssignments || [],
+    explicitDeliveryMode: input.explicitDeliveryMode,
+    priorCycleCreditedAmount,
+    priorCyclePaidAmount,
+    billingCycleKey: computedCycleKey,
+    paidAt: input.paidAt,
+    isRenewal: input.isRenewal,
+    knownEnrolmentCount,
+  });
 
   const nowIso = new Date().toISOString();
-  const { records } = buildProgrammeTutorEarningRecords({
+  const paymentRef = db.collection("payments").doc(paymentReference);
+
+  // 4A. Unallocated / Requires Admin Review path (NO tutor wallet credits!)
+  if (decision.requiresAdminReview) {
+    await db.runTransaction(async (tx) => {
+      const paySnap = await tx.get(paymentRef);
+      if (paySnap.exists) {
+        tx.set(
+          paymentRef,
+          {
+            tutorAllocationStatus: "REQUIRES_ADMIN_REVIEW",
+            tutorAllocationDecision: decision.decision,
+            tutorAllocationDeliveryMode: decision.deliveryMode,
+            tutorAllocationReviewReason: decision.reviewReason,
+            unallocatedTutorFundsHeld: true,
+            platformHeldUnallocatedAmount: paidAmount,
+            requiresFinancialReview: true,
+            walletCredited: false,
+            walletCreditedAmount: 0,
+            tutorAllocationUpdatedAt: nowIso,
+          },
+          { merge: true }
+        );
+      }
+
+      if (decision.flagEnrollmentRequiresTutorAssignment && enrollmentId) {
+        const enrRef = db.collection("programme_enrollments").doc(enrollmentId);
+        const enrSnap = await tx.get(enrRef);
+        if (enrSnap.exists) {
+          tx.set(
+            enrRef,
+            {
+              requiresTutorAssignment: true,
+              tutorAssignmentStatus: "NEEDS_ADMIN_ASSIGNMENT",
+              tutorAssignmentFlagReason: decision.reviewReason,
+              tutorAssignmentFlaggedAt: nowIso,
+              tutorAssignmentFlaggedPaymentRef: paymentReference,
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          );
+        }
+      }
+    });
+
+    await db
+      .collection("treasuryLogs")
+      .add({
+        type: "TUTOR_ALLOCATION_ADMIN_REVIEW_REQUIRED",
+        paymentReference,
+        itemKey: asString(input.itemKey) || null,
+        programmeEnrollmentId: enrollmentId,
+        programId: finalProgramId,
+        programTitle: finalProgramTitle,
+        studentId: asString(input.studentId) || null,
+        studentName: asString(input.studentName) || "Student",
+        decision: decision.decision,
+        deliveryMode: decision.deliveryMode,
+        unallocatedAmountHeld: paidAmount,
+        reason: decision.reviewReason,
+        requiresFinancialReview: true,
+        createdAt: new Date(),
+      })
+      .catch(() => undefined);
+
+    return {
+      allocated: false,
+      alreadyAllocated: false,
+      decision: decision.decision,
+      deliveryMode: decision.deliveryMode,
+      allocationModel: null,
+      payoutMethod: null,
+      requiresAdminReview: true,
+      reviewReason: decision.reviewReason,
+      programId: finalProgramId,
+      programTitle: finalProgramTitle,
+      createdCount: 0,
+      totalAllocatedAmount: 0,
+      platformRetainedAmount: paidAmount,
+      records: [],
+    };
+  }
+
+  // 4B. No allocations needed (school-excluded, public group with no splits, or private cycle already capped)
+  const records = buildLedgerRecordsFromAllocationDecision({
+    decision,
     paymentReference,
     itemKey: input.itemKey || null,
-    programmeEnrollmentId: input.programmeEnrollmentId || null,
-    programId: resolvedConfig.programId,
-    programTitle: resolvedConfig.programTitle,
-    studentId: input.studentId || null,
-    studentName: String(input.studentName || "Student").trim(),
+    programmeEnrollmentId: enrollmentId,
+    programId: finalProgramId,
+    programTitle: finalProgramTitle,
+    studentId: input.studentId || asString(studentDoc?.id) || null,
+    studentName: asString(input.studentName) || asString(studentDoc?.fullName || studentDoc?.name) || "Student",
     payerId: input.payerId || null,
-    payerRole: payerRoleLower,
-    paidAmount,
+    payerRole: asString(input.payerRole) || "student",
     currency: input.currency || "NGN",
     paymentSource: input.paymentSource,
-    assignments: resolvedConfig.assignments,
     paidAt: input.paidAt || nowIso,
     nowIso,
-    initialStatus: "APPROVED",
+    reallocationGroupId: input.reallocationGroupId || null,
+    reallocationTag: input.reallocationTag || null,
   });
 
   if (records.length === 0) {
+    const paySnap = await paymentRef.get().catch(() => null);
+    if (paySnap?.exists) {
+      await paymentRef
+        .set(
+          {
+            tutorAllocationStatus:
+              decision.decision === "PRIVATE_MENTORSHIP" &&
+              decision.privatePayoutDetails?.isCappedByCycleLimit
+                ? "CYCLE_CAP_REACHED"
+                : decision.decision,
+            tutorAllocationDecision: decision.decision,
+            tutorAllocationDeliveryMode: decision.deliveryMode,
+            tutorAllocationModel: decision.allocationModel,
+            unallocatedTutorFundsHeld: false,
+            tutorAllocationUpdatedAt: nowIso,
+          },
+          { merge: true }
+        )
+        .catch(() => undefined);
+    }
+
     return {
       allocated: false,
-      skippedReason: "ZERO_COMPUTED_EARNINGS",
-      programId: resolvedConfig.programId,
-      programTitle: resolvedConfig.programTitle,
+      alreadyAllocated: false,
+      decision: decision.decision,
+      deliveryMode: decision.deliveryMode,
+      allocationModel: decision.allocationModel,
+      payoutMethod: decision.payoutMethod,
+      requiresAdminReview: false,
+      reviewReason: null,
+      programId: finalProgramId,
+      programTitle: finalProgramTitle,
       createdCount: 0,
-      alreadyExistedCount: 0,
       totalAllocatedAmount: 0,
+      platformRetainedAmount: paidAmount,
       records: [],
     };
   }
 
+  // 4C. Atomic Firestore transaction: idempotent ledger writes + wallet credits + payment audit metadata
   let createdCount = 0;
-  let alreadyExistedCount = 0;
-  let totalAllocatedAmount = 0;
-  const newlyCreatedRecords: ProgrammeTutorEarningRecord[] = [];
+  let totalAllocatedMinor = 0;
+  const createdRecords: ProgrammeTutorEarningRecord[] = [];
 
-  await db.runTransaction(async (tx) => {
-    // 1. ALL READS FIRST: check earning docs, tutor wallets, and payment doc
+  await db.runTransaction(async (transaction) => {
     const earningRefs = records.map((rec) =>
       db.collection("programmeTutorEarnings").doc(rec.id)
     );
     const walletRefs = records.map((rec) =>
       db.collection("staffWallets").doc(rec.tutorId)
     );
-    const paymentRef = db.collection("payments").doc(paymentReference);
 
-    const [earningSnaps, walletSnaps, paymentSnap] = await Promise.all([
-      Promise.all(earningRefs.map((ref) => tx.get(ref))),
-      Promise.all(walletRefs.map((ref) => tx.get(ref))),
-      tx.get(paymentRef),
+    const [earningSnaps, walletSnaps, paymentSnap, enrSnap] = await Promise.all([
+      Promise.all(earningRefs.map((r) => transaction.get(r))),
+      Promise.all(walletRefs.map((r) => transaction.get(r))),
+      transaction.get(paymentRef),
+      enrollmentId
+        ? transaction.get(db.collection("programme_enrollments").doc(enrollmentId))
+        : Promise.resolve(null),
     ]);
 
-    // 2. WRITES: only create records & credit wallets that do not already exist
-    const createdIds: string[] = [];
+    const walletUpdates = new Map<
+      string,
+      {
+        ref: FirebaseFirestore.DocumentReference;
+        tutorName: string;
+        tutorEmail: string;
+        amountMinor: number;
+        publicMinor: number;
+        privateMinor: number;
+      }
+    >();
 
     for (let i = 0; i < records.length; i++) {
-      const rec = records[i];
-      const earningSnap = earningSnaps[i];
-      if (earningSnap.exists) {
-        alreadyExistedCount += 1;
-        continue;
+      if (earningSnaps[i].exists) {
+        continue; // Idempotent: never double-credit on duplicate verify/webhook
       }
+      const rec = records[i];
+      transaction.create(earningRefs[i], rec);
+      createdCount += 1;
+      createdRecords.push(rec);
 
-      const walletSnap = walletSnaps[i];
-      const existingWallet = walletSnap.exists ? walletSnap.data() || {} : {};
-      const nextAvailable =
-        Math.round(
-          (Number(existingWallet.availableBalance || 0) + rec.earningAmount) * 100
-        ) / 100;
-      const nextLifetime =
-        Math.round(
-          (Number(existingWallet.lifetimeEarned || 0) + rec.earningAmount) * 100
-        ) / 100;
-      const nextProgrammeTotal =
-        Math.round(
-          (Number(existingWallet.programmeEarnedTotal || 0) + rec.earningAmount) * 100
-        ) / 100;
+      const minor = Math.round(rec.earningAmount * 100);
+      totalAllocatedMinor += minor;
+      const isPrivate = rec.allocationModel === "PRIVATE_FIXED_CYCLE";
 
-      tx.set(earningRefs[i], {
-        ...rec,
-        createdAtServer: FieldValue.serverTimestamp(),
-        updatedAtServer: FieldValue.serverTimestamp(),
-      });
+      const prev = walletUpdates.get(rec.tutorId);
+      if (prev) {
+        prev.amountMinor += minor;
+        if (isPrivate) prev.privateMinor += minor;
+        else prev.publicMinor += minor;
+      } else {
+        walletUpdates.set(rec.tutorId, {
+          ref: walletRefs[i],
+          tutorName: rec.tutorName,
+          tutorEmail: rec.tutorEmail,
+          amountMinor: minor,
+          publicMinor: isPrivate ? 0 : minor,
+          privateMinor: isPrivate ? minor : 0,
+        });
+      }
+    }
 
-      tx.set(
-        walletRefs[i],
+    if (createdCount === 0) {
+      return;
+    }
+
+    for (const [tutorId, update] of walletUpdates.entries()) {
+      const creditNaira = roundTwo(update.amountMinor / 100);
+      const publicNaira = roundTwo(update.publicMinor / 100);
+      const privateNaira = roundTwo(update.privateMinor / 100);
+      if (creditNaira <= 0) continue;
+
+      const idx = records.findIndex((r) => r.tutorId === tutorId);
+      const existingWallet = idx >= 0 && walletSnaps[idx]?.exists ? walletSnaps[idx].data() || {} : {};
+      const nextAvailable = roundTwo(Number(existingWallet.availableBalance || 0) + creditNaira);
+      const nextLifetime = roundTwo(Number(existingWallet.lifetimeEarned || 0) + creditNaira);
+      const nextProgrammeTotal = roundTwo(Number(existingWallet.programmeEarnedTotal || 0) + creditNaira);
+      const nextPublicTotal = roundTwo(Number(existingWallet.publicGroupEarnedTotal || 0) + publicNaira);
+      const nextPrivateTotal = roundTwo(Number(existingWallet.privateMentorshipEarnedTotal || 0) + privateNaira);
+
+      transaction.set(
+        update.ref,
         {
-          staffId: rec.tutorId,
-          staffName: existingWallet.staffName || rec.tutorName,
+          staffId: tutorId,
+          staffName: existingWallet.staffName || update.tutorName,
+          ...(update.tutorEmail ? { staffEmail: existingWallet.staffEmail || update.tutorEmail } : {}),
           availableBalance: nextAvailable,
           lifetimeEarned: nextLifetime,
           programmeEarnedTotal: nextProgrammeTotal,
-          reservedBalance: Number(existingWallet.reservedBalance || 0),
-          currency: rec.currency,
-          updatedAt: nowIso,
+          publicGroupEarnedTotal: nextPublicTotal,
+          privateMentorshipEarnedTotal: nextPrivateTotal,
+          updatedAt: new Date(),
         },
         { merge: true }
       );
-
-      createdCount += 1;
-      totalAllocatedAmount =
-        Math.round((totalAllocatedAmount + rec.earningAmount) * 100) / 100;
-      createdIds.push(rec.id);
-      newlyCreatedRecords.push(rec);
     }
 
-    if (createdIds.length > 0 && paymentSnap.exists) {
-      const existingPayment = paymentSnap.data() || {};
-      const priorIds = Array.isArray(existingPayment.programmeTutorEarningIds)
-        ? existingPayment.programmeTutorEarningIds.map(String)
-        : [];
-      const mergedIds = Array.from(new Set([...priorIds, ...createdIds]));
-      const priorTotal = Number(existingPayment.programmeTutorAllocatedTotal || 0);
+    const allocatedNowNaira = roundTwo(totalAllocatedMinor / 100);
 
-      tx.set(
+    if (paymentSnap.exists) {
+      const existingPay = paymentSnap.data() || {};
+      const existingAllocTotal = Number(existingPay.programmeTutorAllocatedTotal || 0);
+      const nextAllocTotal = roundTwo(existingAllocTotal + allocatedNowNaira);
+      const existingSummaries = Array.isArray(existingPay.tutorAllocationSummary)
+        ? existingPay.tutorAllocationSummary
+        : [];
+
+      const nextSummaries = [
+        ...existingSummaries,
+        ...createdRecords.map((r) => ({
+          earningId: r.id,
+          itemKey: r.itemKey,
+          programId: r.programId,
+          programTitle: r.programTitle,
+          tutorId: r.tutorId,
+          tutorName: r.tutorName,
+          allocationModel: r.allocationModel,
+          payoutMethod: r.payoutMethod,
+          deliveryMode: r.deliveryMode,
+          percentage: r.allocationModel === "PUBLIC_GROUP_PERCENTAGE" ? r.percentage : null,
+          configuredPayoutRate: r.configuredPayoutRate ?? null,
+          earningAmount: r.earningAmount,
+          billingCycle: r.billingCycle ?? null,
+          billingCycleKey: r.billingCycleKey ?? null,
+        })),
+      ];
+
+      transaction.set(
         paymentRef,
         {
-          earningSource: "PROGRAMME_ENROLMENT",
           programmeTutorEarningsAllocated: true,
-          programmeTutorEarningIds: mergedIds,
-          programmeTutorAllocatedTotal:
-            Math.round((priorTotal + totalAllocatedAmount) * 100) / 100,
-          programmeTutorAssignmentsSnapshot: resolvedConfig.assignments,
+          programmeTutorEarningsAllocatedAt: nowIso,
+          programmeTutorAllocatedTotal: nextAllocTotal,
+          platformRetainedAmount: roundTwo(Math.max(0, Number(existingPay.baseAmount ?? existingPay.amount ?? paidAmount) - nextAllocTotal)),
+          tutorAllocationStatus: "ALLOCATED",
+          tutorAllocationDecision: decision.decision,
+          tutorAllocationModel: decision.allocationModel,
+          tutorAllocationDeliveryMode: decision.deliveryMode,
+          tutorAllocationReviewReason: null,
+          unallocatedTutorFundsHeld: false,
+          walletCredited: true,
+          walletCreditedAmount: nextAllocTotal,
+          tutorAllocationSummary: nextSummaries,
+          ...(decision.allocationModel === "PRIVATE_FIXED_CYCLE" && createdRecords.length === 1
+            ? {
+                tutorId: createdRecords[0].tutorId,
+                tutorName: createdRecords[0].tutorName,
+                tutorPayoutRate: createdRecords[0].configuredPayoutRate ?? createdRecords[0].earningAmount,
+              }
+            : {}),
+          updatedAt: new Date(),
+        },
+        { merge: true }
+      );
+    }
+
+    // Clear any stale "requires tutor assignment" flag on enrolment now that allocation succeeded
+    if (enrSnap?.exists && enrSnap.data()?.requiresTutorAssignment) {
+      transaction.set(
+        enrSnap.ref,
+        {
+          requiresTutorAssignment: false,
+          tutorAssignmentStatus: "ACTIVE",
+          tutorAssignmentFlagReason: null,
           updatedAt: nowIso,
         },
         { merge: true }
@@ -360,271 +906,810 @@ export async function allocateProgrammeTutorEarningsForPayment(
     }
   });
 
-  // Best-effort portal notification for each newly credited tutor
-  if (newlyCreatedRecords.length > 0) {
-    await Promise.all(
-      newlyCreatedRecords.map((rec) =>
-        db
-          .collection("notifications")
-          .add({
-            recipientId: rec.tutorId,
-            recipientRole: "staff",
-            type: "WALLET_CREDIT",
-            title: "Programme Enrolment Earning Credited",
-            message: `You earned ₦${rec.earningAmount.toLocaleString("en-NG")} (${rec.percentage}% share) from ${rec.studentName}'s confirmed enrolment in ${rec.programTitle}.`,
-            reference: rec.paymentReference,
-            programId: rec.programId,
-            earningId: rec.id,
-            read: false,
-            createdAt: FieldValue.serverTimestamp(),
-          })
-          .catch((err) => {
-            console.warn(
-              `[programme-tutor-earnings] Non-blocking notification error for ${rec.tutorId}:`,
-              err?.message || err
-            );
-          })
-      )
-    );
+  const totalAllocatedAmount = roundTwo(totalAllocatedMinor / 100);
+  const alreadyAllocated = createdCount === 0;
+
+  if (createdCount > 0) {
+    await db
+      .collection("treasuryLogs")
+      .add({
+        type:
+          decision.allocationModel === "PRIVATE_FIXED_CYCLE"
+            ? "PRIVATE_TUTOR_EARNINGS_ALLOCATED"
+            : "PROGRAMME_TUTOR_EARNINGS_ALLOCATED",
+        paymentReference,
+        itemKey: asString(input.itemKey) || null,
+        programmeEnrollmentId: enrollmentId,
+        programId: finalProgramId,
+        programTitle: finalProgramTitle,
+        studentId: asString(input.studentId) || null,
+        studentName: asString(input.studentName) || "Student",
+        allocationModel: decision.allocationModel,
+        payoutMethod: decision.payoutMethod,
+        deliveryMode: decision.deliveryMode,
+        grossPaymentAmount: paidAmount,
+        totalTutorAllocated: totalAllocatedAmount,
+        platformRetainedAmount: decision.platformRetainedAmount,
+        tutorBreakdown: createdRecords.map((r) => ({
+          tutorId: r.tutorId,
+          tutorName: r.tutorName,
+          percentage: r.allocationModel === "PUBLIC_GROUP_PERCENTAGE" ? r.percentage : null,
+          configuredPayoutRate: r.configuredPayoutRate ?? null,
+          earningAmount: r.earningAmount,
+          billingCycle: r.billingCycle ?? null,
+          billingCycleKey: r.billingCycleKey ?? null,
+        })),
+        paymentSource: input.paymentSource,
+        reallocationGroupId: input.reallocationGroupId || null,
+        createdAt: new Date(),
+      })
+      .catch(() => undefined);
   }
 
   return {
-    allocated: createdCount > 0 || alreadyExistedCount > 0,
-    programId: resolvedConfig.programId,
-    programTitle: resolvedConfig.programTitle,
+    allocated: createdCount > 0,
+    alreadyAllocated,
+    decision: decision.decision,
+    deliveryMode: decision.deliveryMode,
+    allocationModel: decision.allocationModel,
+    payoutMethod: decision.payoutMethod,
+    requiresAdminReview: false,
+    reviewReason: null,
+    programId: finalProgramId,
+    programTitle: finalProgramTitle,
     createdCount,
-    alreadyExistedCount,
-    totalAllocatedAmount,
-    records: newlyCreatedRecords,
+    totalAllocatedAmount: alreadyAllocated
+      ? decision.totalAllocatedAmount
+      : totalAllocatedAmount,
+    platformRetainedAmount: decision.platformRetainedAmount,
+    records: createdRecords,
   };
 }
 
 /**
- * Safely reverses all non-reversed programme tutor earnings associated with a payment reference.
- * Idempotent & atomic: marks earning docs `REVERSED`, deducts un-withdrawn funds from
- * `staffWallets/{tutorId}`, flags any `clawbackDeficit` for financial review, and logs to `treasuryLogs`.
+ * Reverses all active `programmeTutorEarnings` linked to a payment reference (or a specific itemKey)
+ * across BOTH PUBLIC_GROUP_PERCENTAGE and PRIVATE_FIXED_CYCLE records.
+ * Atomically deducts from `staffWallets/{tutorId}`, tracks any `clawbackDeficit`,
+ * and logs an immutable `treasuryLogs` audit entry.
  */
 export async function reverseProgrammeTutorEarningsForPayment(
   db: FirebaseFirestore.Firestore,
   input: ReverseProgrammeTutorEarningsInput
 ): Promise<ReverseProgrammeTutorEarningsResult> {
-  const paymentReference = String(input.paymentReference || "").trim();
+  const paymentReference = asString(input.paymentReference);
+  const itemKeyFilter = asString(input.itemKey) || null;
   if (!paymentReference) {
     return {
       reversedCount: 0,
       alreadyReversedCount: 0,
       totalReversedAmount: 0,
-      totalWalletDeducted: 0,
       totalClawbackDeficit: 0,
-      requiresFinancialReview: false,
+      flaggedTutors: [],
     };
   }
 
   const earningsSnap = await db
     .collection("programmeTutorEarnings")
     .where("paymentReference", "==", paymentReference)
-    .get();
+    .limit(100)
+    .get()
+    .catch(() => null);
 
-  if (earningsSnap.empty) {
+  if (!earningsSnap || earningsSnap.empty) {
     return {
       reversedCount: 0,
       alreadyReversedCount: 0,
       totalReversedAmount: 0,
-      totalWalletDeducted: 0,
       totalClawbackDeficit: 0,
-      requiresFinancialReview: false,
+      flaggedTutors: [],
     };
   }
 
-  const docIds = earningsSnap.docs.map((d) => d.id);
+  const docIds = earningsSnap.docs
+    .filter((d) => {
+      if (!itemKeyFilter) return true;
+      return asString(d.data()?.itemKey) === itemKeyFilter;
+    })
+    .map((d) => d.id);
+
+  if (docIds.length === 0) {
+    return {
+      reversedCount: 0,
+      alreadyReversedCount: 0,
+      totalReversedAmount: 0,
+      totalClawbackDeficit: 0,
+      flaggedTutors: [],
+    };
+  }
+
   const nowIso = new Date().toISOString();
-  const reason = String(input.reason || "Payment reversed or refunded").trim();
-  const actorUid = String(input.actorUid || input.source || "system").trim();
-  const actorName = String(input.actorName || input.source || "System").trim();
+  const reason = asString(input.reason) || "Payment reversed or refunded";
+  const actorUid = asString(input.actorUid) || "system";
 
   let reversedCount = 0;
   let alreadyReversedCount = 0;
-  let totalReversedAmount = 0;
-  let totalWalletDeducted = 0;
-  let totalClawbackDeficit = 0;
-  let requiresFinancialReview = false;
+  let totalReversedMinor = 0;
+  let totalDeficitMinor = 0;
+  const flaggedTutors: Array<{
+    tutorId: string;
+    tutorName: string;
+    clawbackDeficit: number;
+  }> = [];
 
-  await db.runTransaction(async (tx) => {
+  await db.runTransaction(async (transaction) => {
     const earningRefs = docIds.map((id) =>
       db.collection("programmeTutorEarnings").doc(id)
     );
-    const freshSnaps = await Promise.all(earningRefs.map((ref) => tx.get(ref)));
+    const earningSnaps = await Promise.all(
+      earningRefs.map((r) => transaction.get(r))
+    );
 
-    const toReverse: Array<{
+    const activeItems: Array<{
       ref: FirebaseFirestore.DocumentReference;
       data: Record<string, any>;
     }> = [];
+    const tutorIds = new Set<string>();
 
-    for (let i = 0; i < freshSnaps.length; i++) {
-      const snap = freshSnaps[i];
+    for (let i = 0; i < earningSnaps.length; i++) {
+      const snap = earningSnaps[i];
       if (!snap.exists) continue;
-      const d = snap.data() || {};
-      if (String(d.status || "").toUpperCase() === "REVERSED") {
+      const data = snap.data() || {};
+      const status = asString(data.status || "APPROVED").toUpperCase();
+      if (status === "REVERSED") {
         alreadyReversedCount += 1;
         continue;
       }
-      toReverse.push({ ref: earningRefs[i], data: d });
+      const tid = asString(data.tutorId);
+      if (!tid) continue;
+      activeItems.push({ ref: earningRefs[i], data });
+      tutorIds.add(tid);
     }
 
-    if (toReverse.length === 0) return;
+    if (activeItems.length === 0) return;
 
-    // Read unique tutor wallets first
-    const uniqueTutorIds = Array.from(
-      new Set(
-        toReverse
-          .map((item) => String(item.data.tutorId || "").trim())
-          .filter(Boolean)
-      )
+    const tutorIdList = Array.from(tutorIds);
+    const walletRefs = tutorIdList.map((tid) =>
+      db.collection("staffWallets").doc(tid)
     );
-    const walletRefs = new Map<string, FirebaseFirestore.DocumentReference>();
-    const walletStates = new Map<
+    const paymentRef = db.collection("payments").doc(paymentReference);
+
+    const [walletSnaps, paymentSnap] = await Promise.all([
+      Promise.all(walletRefs.map((r) => transaction.get(r))),
+      transaction.get(paymentRef),
+    ]);
+
+    const walletStateByTutor = new Map<
       string,
       {
+        ref: FirebaseFirestore.DocumentReference;
         availableBalance: number;
         lifetimeEarned: number;
         programmeEarnedTotal: number;
-        staffName: string;
-        reservedBalance: number;
+        publicGroupEarnedTotal: number;
+        privateMentorshipEarnedTotal: number;
+        clawbackDeficit: number;
+        requiresFinancialReview: boolean;
+        touched: boolean;
       }
     >();
 
-    await Promise.all(
-      uniqueTutorIds.map(async (tid) => {
-        const wRef = db.collection("staffWallets").doc(tid);
-        walletRefs.set(tid, wRef);
-        const wSnap = await tx.get(wRef);
-        const wData = wSnap.exists ? wSnap.data() || {} : {};
-        walletStates.set(tid, {
-          availableBalance: Number(wData.availableBalance || 0),
-          lifetimeEarned: Number(wData.lifetimeEarned || 0),
-          programmeEarnedTotal: Number(
-            wData.programmeEarnedTotal ?? wData.lifetimeEarned ?? 0
-          ),
-          staffName: String(wData.staffName || "Faculty Tutor"),
-          reservedBalance: Number(wData.reservedBalance || 0),
-        });
-      })
-    );
+    tutorIdList.forEach((tid, idx) => {
+      const wData = walletSnaps[idx]?.exists ? walletSnaps[idx].data() || {} : {};
+      walletStateByTutor.set(tid, {
+        ref: walletRefs[idx],
+        availableBalance: Number(wData.availableBalance || 0),
+        lifetimeEarned: Number(wData.lifetimeEarned || 0),
+        programmeEarnedTotal: Number(wData.programmeEarnedTotal || 0),
+        publicGroupEarnedTotal: Number(wData.publicGroupEarnedTotal || 0),
+        privateMentorshipEarnedTotal: Number(wData.privateMentorshipEarnedTotal || 0),
+        clawbackDeficit: Number(wData.clawbackDeficit || 0),
+        requiresFinancialReview: Boolean(wData.requiresFinancialReview),
+        touched: false,
+      });
+    });
 
-    const paymentRef = db.collection("payments").doc(paymentReference);
-    const paymentSnap = await tx.get(paymentRef);
+    for (const item of activeItems) {
+      const tid = asString(item.data.tutorId);
+      const tName = asString(item.data.tutorName || "Tutor");
+      const amount = roundTwo(Math.max(0, Number(item.data.earningAmount || 0)));
+      const wState = walletStateByTutor.get(tid);
+      if (!wState) continue;
 
-    // Apply reversals
-    for (const item of toReverse) {
-      const d = item.data;
-      const tid = String(d.tutorId || "").trim();
-      const earningAmount = Math.max(0, Number(d.earningAmount || 0));
-      const walletState = walletStates.get(tid);
+      const isPrivate = isPrivateMentorshipEarningRecord(item.data);
+      const adj = computeWalletReversalAdjustment({
+        currentAvailableBalance: wState.availableBalance,
+        currentLifetimeEarned: wState.lifetimeEarned,
+        currentProgrammeEarnedTotal: wState.programmeEarnedTotal,
+        currentPublicGroupEarnedTotal: wState.publicGroupEarnedTotal,
+        currentPrivateMentorshipEarnedTotal: wState.privateMentorshipEarnedTotal,
+        allocationModel: isPrivate ? "PRIVATE_FIXED_CYCLE" : "PUBLIC_GROUP_PERCENTAGE",
+        reversalAmount: amount,
+      });
 
-      let delta = {
-        newAvailableBalance: 0,
-        newLifetimeEarned: 0,
-        newProgrammeEarnedTotal: 0,
-        deductedFromWallet: 0,
-        clawbackDeficit: 0,
-        requiresFinancialReview: false,
-      };
-
-      if (walletState && d.walletCredited !== false) {
-        delta = computeProgrammeTutorReversalDelta({
-          earningAmount,
-          currentAvailableBalance: walletState.availableBalance,
-          currentLifetimeEarned: walletState.lifetimeEarned,
-          currentProgrammeEarnedTotal: walletState.programmeEarnedTotal,
-        });
-        walletState.availableBalance = delta.newAvailableBalance;
-        walletState.lifetimeEarned = delta.newLifetimeEarned;
-        walletState.programmeEarnedTotal = delta.newProgrammeEarnedTotal;
+      wState.availableBalance = adj.nextAvailableBalance;
+      wState.lifetimeEarned = adj.nextLifetimeEarned;
+      wState.programmeEarnedTotal = adj.nextProgrammeEarnedTotal;
+      wState.publicGroupEarnedTotal = adj.nextPublicGroupEarnedTotal;
+      wState.privateMentorshipEarnedTotal = adj.nextPrivateMentorshipEarnedTotal;
+      wState.clawbackDeficit = roundTwo(wState.clawbackDeficit + adj.clawbackDeficit);
+      if (adj.requiresFinancialReview) {
+        wState.requiresFinancialReview = true;
       }
+      wState.touched = true;
 
-      tx.set(
+      transaction.set(
         item.ref,
         {
           status: "REVERSED",
           reversedAt: nowIso,
+          reversedBy: actorUid,
           reversalReason: reason,
-          reversedByUid: actorUid,
-          clawbackDeficit: delta.clawbackDeficit,
-          requiresFinancialReview: delta.requiresFinancialReview,
+          clawbackDeficit: adj.clawbackDeficit,
+          requiresFinancialReview: adj.requiresFinancialReview,
           updatedAt: nowIso,
-          updatedAtServer: FieldValue.serverTimestamp(),
         },
         { merge: true }
       );
 
       reversedCount += 1;
-      totalReversedAmount =
-        Math.round((totalReversedAmount + earningAmount) * 100) / 100;
-      totalWalletDeducted =
-        Math.round((totalWalletDeducted + delta.deductedFromWallet) * 100) / 100;
-      totalClawbackDeficit =
-        Math.round((totalClawbackDeficit + delta.clawbackDeficit) * 100) / 100;
-      if (delta.requiresFinancialReview) {
-        requiresFinancialReview = true;
+      totalReversedMinor += Math.round(amount * 100);
+      totalDeficitMinor += Math.round(adj.clawbackDeficit * 100);
+
+      if (adj.clawbackDeficit > 0) {
+        flaggedTutors.push({
+          tutorId: tid,
+          tutorName: tName,
+          clawbackDeficit: adj.clawbackDeficit,
+        });
       }
     }
 
-    // Write updated wallets
-    for (const [tid, wState] of walletStates.entries()) {
-      const wRef = walletRefs.get(tid);
-      if (!wRef) continue;
-      tx.set(
-        wRef,
+    for (const [tid, wState] of walletStateByTutor.entries()) {
+      if (!wState.touched) continue;
+      transaction.set(
+        wState.ref,
         {
           staffId: tid,
-          staffName: wState.staffName,
           availableBalance: wState.availableBalance,
           lifetimeEarned: wState.lifetimeEarned,
           programmeEarnedTotal: wState.programmeEarnedTotal,
-          reservedBalance: wState.reservedBalance,
-          updatedAt: nowIso,
+          publicGroupEarnedTotal: wState.publicGroupEarnedTotal,
+          privateMentorshipEarnedTotal: wState.privateMentorshipEarnedTotal,
+          clawbackDeficit: wState.clawbackDeficit,
+          requiresFinancialReview: wState.requiresFinancialReview,
+          lastReversalAt: nowIso,
+          lastReversalReference: paymentReference,
+          updatedAt: new Date(),
         },
         { merge: true }
       );
     }
 
-    if (paymentSnap.exists) {
-      tx.set(
+    if (paymentSnap.exists && !itemKeyFilter) {
+      transaction.set(
         paymentRef,
         {
           programmeTutorEarningsReversed: true,
           programmeTutorEarningsReversedAt: nowIso,
-          programmeTutorClawbackDeficit: totalClawbackDeficit,
-          updatedAt: nowIso,
+          programmeTutorReversedTotal: roundTwo(totalReversedMinor / 100),
+          programmeTutorClawbackDeficit: roundTwo(totalDeficitMinor / 100),
+          tutorAllocationStatus: "REVERSED",
+          updatedAt: new Date(),
         },
         { merge: true }
       );
     }
-
-    const logRef = db.collection("treasuryLogs").doc();
-    tx.set(logRef, {
-      action: "PROGRAMME_TUTOR_EARNINGS_REVERSED",
-      paymentReference,
-      reversedCount,
-      totalReversedAmount,
-      totalWalletDeducted,
-      totalClawbackDeficit,
-      requiresFinancialReview,
-      reason,
-      actorUid,
-      actorName,
-      source: input.source || "SYSTEM",
-      createdAt: nowIso,
-      createdAtServer: FieldValue.serverTimestamp(),
-    });
   });
+
+  const totalReversedAmount = roundTwo(totalReversedMinor / 100);
+  const totalClawbackDeficit = roundTwo(totalDeficitMinor / 100);
+
+  if (reversedCount > 0) {
+    await db
+      .collection("treasuryLogs")
+      .add({
+        type: "PROGRAMME_TUTOR_EARNINGS_REVERSED",
+        paymentReference,
+        itemKey: itemKeyFilter,
+        reversedCount,
+        totalReversedAmount,
+        totalClawbackDeficit,
+        flaggedTutors,
+        reason,
+        actorUid,
+        actorName: asString(input.actorName) || actorUid,
+        source: asString(input.source) || "REVERSAL",
+        requiresFinancialReview: totalClawbackDeficit > 0,
+        createdAt: new Date(),
+      })
+      .catch(() => undefined);
+  }
 
   return {
     reversedCount,
     alreadyReversedCount,
     totalReversedAmount,
-    totalWalletDeducted,
     totalClawbackDeficit,
-    requiresFinancialReview,
+    flaggedTutors,
+  };
+}
+
+/**
+ * Controlled audited reallocation of an already-recorded payment:
+ * Reverses existing active ledger rows (leaving them immutable as REVERSED) and
+ * allocates fresh immutable rows based on the current authoritative enrolment/programme rules.
+ */
+export async function reallocatePaymentTutorEarnings(
+  db: FirebaseFirestore.Firestore,
+  params: {
+    paymentReference: string;
+    itemKey?: string | null;
+    programmeEnrollmentId?: string | null;
+    programId?: string | null;
+    programTitle?: string | null;
+    studentId?: string | null;
+    studentName?: string | null;
+    paidAmount?: number;
+    explicitDeliveryMode?: string | null;
+    reason: string;
+    actorUid: string;
+    actorName?: string;
+  }
+): Promise<{
+  reallocationGroupId: string;
+  reversal: ReverseProgrammeTutorEarningsResult;
+  allocation: AllocateProgrammeTutorEarningsResult;
+}> {
+  const paymentReference = asString(params.paymentReference);
+  const paySnap = await db.collection("payments").doc(paymentReference).get();
+  if (!paySnap.exists) {
+    throw new Error("PAYMENT_NOT_FOUND");
+  }
+  const payData = paySnap.data() || {};
+  const reallocationGroupId = `realloc_${Date.now()}`;
+  const reallocationTag = `r${Date.now().toString(36)}`;
+
+  const reversal = await reverseProgrammeTutorEarningsForPayment(db, {
+    paymentReference,
+    itemKey: params.itemKey || null,
+    reason: `Audited reallocation (${reallocationGroupId}): ${params.reason}`,
+    actorUid: params.actorUid,
+    actorName: params.actorName,
+    source: "ADMIN_REALLOCATION",
+  });
+
+  const paidAmount = roundTwo(
+    Number(params.paidAmount ?? payData.baseAmount ?? payData.amount ?? 0)
+  );
+
+  const allocation = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference,
+    itemKey: params.itemKey || null,
+    programmeEnrollmentId:
+      asString(params.programmeEnrollmentId || payData.programmeEnrollmentId) || null,
+    programId: asString(params.programId || payData.programId) || null,
+    programTitle: asString(params.programTitle || payData.programTitle || payData.plan) || null,
+    studentId: asString(params.studentId || payData.studentId) || null,
+    studentName: asString(params.studentName || payData.studentName) || "Student",
+    payerId: asString(payData.userId || payData.parentId) || null,
+    payerRole: asString(payData.role || "parent"),
+    paidAmount,
+    contractAmount: Number(payData.fullContractAmount || payData.baseAmount || paidAmount),
+    currency: asString(payData.currency || "NGN"),
+    paymentSource: asString(payData.paymentSource || "ADMIN_REALLOCATION"),
+    paidAt:
+      payData.paidAt instanceof Date
+        ? payData.paidAt.toISOString()
+        : asString(payData.paidAt) || new Date().toISOString(),
+    explicitDeliveryMode:
+      asString(params.explicitDeliveryMode || payData.deliveryType || payData.teachingMode) || null,
+    reallocationGroupId,
+    reallocationTag,
+  });
+
+  await db
+    .collection("adminAuditLogs")
+    .add({
+      action: "REALLOCATE_PAYMENT_TUTOR_EARNINGS",
+      reallocationGroupId,
+      paymentReference,
+      itemKey: params.itemKey || null,
+      reason: params.reason,
+      actorUid: params.actorUid,
+      actorName: params.actorName || params.actorUid,
+      reversedCount: reversal.reversedCount,
+      totalReversedAmount: reversal.totalReversedAmount,
+      totalClawbackDeficit: reversal.totalClawbackDeficit,
+      newDecision: allocation.decision,
+      newAllocatedTotal: allocation.totalAllocatedAmount,
+      newRecordIds: allocation.records.map((r) => r.id),
+      createdAt: new Date().toISOString(),
+    })
+    .catch(() => undefined);
+
+  return { reallocationGroupId, reversal, allocation };
+}
+
+/**
+ * Programme-isolated student tutor assignment updater:
+ * Updates ONLY the target programme enrolment (`programme_enrollments` doc + matching entry in
+ * `studentDoc.enrolledPrograms`) without overwriting the student's tutor for any other programme.
+ */
+export async function updateProgrammeEnrollmentTutorAssignment(
+  db: FirebaseFirestore.Firestore,
+  params: {
+    studentId?: string | null;
+    programmeEnrollmentId?: string | null;
+    programId?: string | null;
+    programTitle?: string | null;
+    deliveryType?: "PUBLIC_GROUP" | "PRIVATE_MENTORSHIP" | null;
+    tutorId: string | null;
+    tutorName?: string | null;
+    tutorEmail?: string | null;
+    tutorPayoutRate?: number | null;
+    billingCycle?: string | null;
+    assignmentStatus?: "ACTIVE" | "INACTIVE" | "UNASSIGNED";
+    notes?: string | null;
+    reason?: string | null;
+    actorUid: string;
+    actorName?: string | null;
+    actorEmail?: string | null;
+  }
+): Promise<{
+  updated: boolean;
+  programmeEnrollmentId: string;
+  programId: string;
+  tutorId: string | null;
+  tutorName: string | null;
+  tutorPayoutRate: number;
+  deliveryType: "PUBLIC_GROUP" | "PRIVATE_MENTORSHIP";
+  otherProgrammesPreserved: boolean;
+}> {
+  let enrId = asString(params.programmeEnrollmentId);
+  let existingEnrData: Record<string, any> | null = null;
+
+  if (enrId) {
+    const snap = await db.collection("programme_enrollments").doc(enrId).get().catch(() => null);
+    if (snap?.exists) existingEnrData = snap.data() || {};
+  }
+
+  const studentId = asString(
+    params.studentId || existingEnrData?.studentDocId || existingEnrData?.studentId
+  );
+  const programId = asString(
+    params.programId || existingEnrData?.programId || existingEnrData?.programmeId
+  );
+  if (!studentId || !programId) {
+    throw new Error("STUDENT_AND_PROGRAMME_REQUIRED");
+  }
+
+  const nowIso = new Date().toISOString();
+  const cleanTutorId = asString(params.tutorId) || null;
+  let resolvedTutorName = asString(params.tutorName) || null;
+  let resolvedTutorEmail = asString(params.tutorEmail) || "";
+  const effectiveNotes = asString(params.notes || params.reason) || null;
+
+  if (cleanTutorId) {
+    const tutorSnap = await db.collection("users").doc(cleanTutorId).get().catch(() => null);
+    if (tutorSnap?.exists) {
+      const td = tutorSnap.data() || {};
+      resolvedTutorName =
+        resolvedTutorName ||
+        asString(td.name || td.fullName || td.displayName || td.email) ||
+        cleanTutorId;
+      resolvedTutorEmail = resolvedTutorEmail || asString(td.email);
+    }
+  }
+
+  const payoutRate = cleanTutorId
+    ? roundTwo(
+        Math.max(
+          0,
+          Number(
+            params.tutorPayoutRate !== undefined && params.tutorPayoutRate !== null
+              ? params.tutorPayoutRate
+              : existingEnrData?.tutorPayoutRate || 0
+          )
+        )
+      )
+    : 0;
+  const billingCycle = (
+    asString(params.billingCycle || existingEnrData?.billingCycle || existingEnrData?.cycle) || "monthly"
+  ).toLowerCase();
+  const assignmentStatus = cleanTutorId
+    ? params.assignmentStatus === "INACTIVE"
+      ? "INACTIVE"
+      : "ACTIVE"
+    : "UNASSIGNED";
+
+  if (!existingEnrData) {
+    const qSnap = await db
+      .collection("programme_enrollments")
+      .where("studentDocId", "==", studentId)
+      .limit(30)
+      .get()
+      .catch(() => ({ docs: [] as FirebaseFirestore.QueryDocumentSnapshot[] }));
+    const found = (qSnap.docs || []).find((d) => {
+      const data = d.data() || {};
+      return asString(data.programId || data.programmeId) === programId;
+    });
+    if (found) {
+      enrId = found.id;
+      existingEnrData = found.data() || {};
+    }
+  }
+
+  if (!enrId) {
+    const safeSid = studentId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 48);
+    const safePid = programId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 48);
+    enrId = `enr_${safeSid}_${safePid}`;
+  }
+
+  const [indSnap, stdSnap, progSnap] = await Promise.all([
+    db.collection("individualStudents").doc(studentId).get().catch(() => null),
+    db.collection("students").doc(studentId).get().catch(() => null),
+    db.collection("programs").doc(programId).get().catch(() => null),
+  ]);
+
+  const studentDoc = indSnap?.exists
+    ? indSnap.data() || {}
+    : stdSnap?.exists
+    ? stdSnap.data() || {}
+    : {};
+  const progData = progSnap?.exists ? progSnap.data() || {} : {};
+  const resolvedProgramTitle =
+    asString(params.programTitle) ||
+    asString(existingEnrData?.programTitle || existingEnrData?.programName) ||
+    asString(progData.title || progData.name) ||
+    programId;
+
+  const resolvedDelivery: "PUBLIC_GROUP" | "PRIVATE_MENTORSHIP" =
+    params.deliveryType === "PRIVATE_MENTORSHIP"
+      ? "PRIVATE_MENTORSHIP"
+      : params.deliveryType === "PUBLIC_GROUP"
+      ? "PUBLIC_GROUP"
+      : resolveAuthoritativeDeliveryMode({
+          programmeEnrollment: existingEnrData,
+          studentDoc,
+          programDoc: progData,
+          programId,
+          programTitle: resolvedProgramTitle,
+        }) === "PRIVATE_MENTORSHIP"
+      ? "PRIVATE_MENTORSHIP"
+      : "PUBLIC_GROUP";
+
+  const auditEntry = {
+    action: cleanTutorId ? "TUTOR_ASSIGNED" : "TUTOR_UNASSIGNED",
+    previousTutorId: asString(existingEnrData?.tutorId) || null,
+    previousTutorName: asString(existingEnrData?.tutorName) || null,
+    previousPayoutRate: Number(existingEnrData?.tutorPayoutRate || 0),
+    newTutorId: cleanTutorId,
+    newTutorName: resolvedTutorName,
+    newPayoutRate: payoutRate,
+    billingCycle,
+    deliveryType: resolvedDelivery,
+    assignmentStatus,
+    notes: effectiveNotes,
+    actorUid: params.actorUid,
+    actorName: asString(params.actorName) || params.actorUid,
+    changedAt: nowIso,
+  };
+
+  const enrRef = db.collection("programme_enrollments").doc(enrId);
+  const enrPayload: Record<string, any> = {
+    studentDocId: studentId,
+    studentId,
+    ...(studentDoc.firebaseUid ? { studentUid: String(studentDoc.firebaseUid) } : {}),
+    studentName: asString(existingEnrData?.studentName || studentDoc.fullName || studentDoc.name) || "Student",
+    ...(studentDoc.parentId || studentDoc.parentUid
+      ? { parentId: String(studentDoc.parentId || studentDoc.parentUid) }
+      : {}),
+    programId,
+    programTitle: resolvedProgramTitle,
+    programName: resolvedProgramTitle,
+    deliveryType: resolvedDelivery,
+    deliveryOption: resolvedDelivery,
+    tutorId: cleanTutorId,
+    assignedTutorId: cleanTutorId,
+    tutorName: resolvedTutorName,
+    assignedTutorName: resolvedTutorName,
+    tutorEmail: cleanTutorId ? resolvedTutorEmail : null,
+    tutorPayoutRate: payoutRate,
+    privateTutorPayoutRate: payoutRate,
+    billingCycle,
+    cycle: billingCycle,
+    tutorAssignmentStatus: assignmentStatus,
+    tutorExplicitlyUnassigned: !cleanTutorId,
+    requiresTutorAssignment:
+      resolvedDelivery === "PRIVATE_MENTORSHIP" && (!cleanTutorId || payoutRate <= 0),
+    tutorAssignmentFlagReason:
+      resolvedDelivery === "PRIVATE_MENTORSHIP" && (!cleanTutorId || payoutRate <= 0)
+        ? !cleanTutorId
+          ? "No private tutor assigned for this programme."
+          : "Private tutor payout rate (₦/cycle) must be greater than 0."
+        : null,
+    tutorAssignedAt: cleanTutorId ? nowIso : null,
+    tutorAssignedBy: params.actorUid,
+    tutorAssignmentNotes: effectiveNotes,
+    tutorAssignmentHistory: FieldValue.arrayUnion(auditEntry),
+    updatedAt: nowIso,
+    ...(!existingEnrData
+      ? {
+          createdAt: nowIso,
+          enrollmentStatus: "ACTIVE",
+          billingSource: studentDoc.schoolId ? "SCHOOL_FUNDED" : "PARENT_FUNDED",
+        }
+      : {}),
+  };
+
+  // Update matching entry inside studentDoc.enrolledPrograms WITHOUT altering other programmes
+  const updateStudentDoc = (rawStudent: Record<string, any>) => {
+    const existingList = Array.isArray(rawStudent.enrolledPrograms)
+      ? rawStudent.enrolledPrograms
+      : [];
+
+    let matchedIdx = -1;
+    const structuredList = existingList.map((entry: any, idx: number) => {
+      if (typeof entry === "string") {
+        if (entry === programId || normalizeTitle(entry) === normalizeTitle(resolvedProgramTitle)) {
+          matchedIdx = idx;
+          return {
+            id: programId,
+            programId,
+            programTitle: resolvedProgramTitle,
+            programName: resolvedProgramTitle,
+            programmeEnrollmentId: enrId,
+            deliveryType: resolvedDelivery,
+            tutorId: cleanTutorId,
+            assignedTutorId: cleanTutorId,
+            tutorName: resolvedTutorName,
+            assignedTutorName: resolvedTutorName,
+            tutorEmail: cleanTutorId ? resolvedTutorEmail : null,
+            tutorPayoutRate: payoutRate,
+            billingCycle,
+            tutorAssignmentStatus: assignmentStatus,
+            tutorExplicitlyUnassigned: !cleanTutorId,
+            tutorAssignedAt: cleanTutorId ? nowIso : null,
+            tutorAssignedBy: params.actorUid,
+            updatedAt: nowIso,
+          };
+        }
+        return entry;
+      }
+      if (entry && typeof entry === "object") {
+        const ePid = asString(entry.programId || entry.id);
+        const eEnrId = asString(entry.programmeEnrollmentId);
+        const eTitle = normalizeTitle(entry.programTitle || entry.programName || entry.title || entry.name);
+        if (
+          (eEnrId && eEnrId === enrId) ||
+          (ePid && ePid === programId) ||
+          (!ePid && eTitle && eTitle === normalizeTitle(resolvedProgramTitle))
+        ) {
+          matchedIdx = idx;
+          return {
+            ...entry,
+            programId,
+            programTitle: resolvedProgramTitle,
+            programName: resolvedProgramTitle,
+            programmeEnrollmentId: enrId,
+            deliveryType: resolvedDelivery,
+            tutorId: cleanTutorId,
+            assignedTutorId: cleanTutorId,
+            tutorName: resolvedTutorName,
+            assignedTutorName: resolvedTutorName,
+            tutorEmail: cleanTutorId ? resolvedTutorEmail : null,
+            tutorPayoutRate: payoutRate,
+            billingCycle,
+            tutorAssignmentStatus: assignmentStatus,
+            tutorExplicitlyUnassigned: !cleanTutorId,
+            tutorAssignedAt: cleanTutorId ? nowIso : null,
+            tutorAssignedBy: params.actorUid,
+            updatedAt: nowIso,
+          };
+        }
+      }
+      return entry;
+    });
+
+    if (matchedIdx < 0) {
+      structuredList.push({
+        id: programId,
+        programId,
+        programTitle: resolvedProgramTitle,
+        programName: resolvedProgramTitle,
+        programmeEnrollmentId: enrId,
+        deliveryType: resolvedDelivery,
+        tutorId: cleanTutorId,
+        assignedTutorId: cleanTutorId,
+        tutorName: resolvedTutorName,
+        assignedTutorName: resolvedTutorName,
+        tutorEmail: cleanTutorId ? resolvedTutorEmail : null,
+        tutorPayoutRate: payoutRate,
+        billingCycle,
+        tutorAssignmentStatus: assignmentStatus,
+        tutorExplicitlyUnassigned: !cleanTutorId,
+        tutorAssignedAt: cleanTutorId ? nowIso : null,
+        tutorAssignedBy: params.actorUid,
+        updatedAt: nowIso,
+      });
+    }
+
+    // Build set of ALL assignedTutorIds across all of this student's programmes (for Firestore rules access)
+    const allAssignedTutorIds = Array.from(
+      new Set(
+        structuredList
+          .map((e: any) => (e && typeof e === "object" ? asString(e.tutorId || e.assignedTutorId) : ""))
+          .filter(Boolean)
+      )
+    );
+
+    const hasMultipleProgrammes = structuredList.length > 1;
+    const isPrimaryOrSingle =
+      !hasMultipleProgrammes ||
+      asString(rawStudent.currentBillableProgramId || rawStudent.programId) === programId;
+
+    const patch: Record<string, any> = {
+      enrolledPrograms: structuredList,
+      assignedTutorIds: allAssignedTutorIds,
+      updatedAt: nowIso,
+    };
+
+    // Only mirror top-level student tutor fields when this is the student's single/current primary programme
+    // so multi-programme assignments NEVER overwrite another programme's tutor.
+    if (isPrimaryOrSingle) {
+      patch.tutorId = cleanTutorId || "";
+      patch.assignedTutorId = cleanTutorId || "";
+      patch.tutorName = resolvedTutorName || "";
+      patch.assignedTutorName = resolvedTutorName || "";
+      patch.tutorPayoutRate = payoutRate;
+    }
+
+    return patch;
+  };
+
+  const writes: Promise<any>[] = [enrRef.set(enrPayload, { merge: true })];
+  if (indSnap?.exists) {
+    writes.push(
+      db
+        .collection("individualStudents")
+        .doc(studentId)
+        .set(updateStudentDoc(indSnap.data() || {}), { merge: true })
+    );
+  }
+  if (stdSnap?.exists) {
+    writes.push(
+      db
+        .collection("students")
+        .doc(studentId)
+        .set(updateStudentDoc(stdSnap.data() || {}), { merge: true })
+    );
+  }
+
+  await Promise.all(writes);
+
+  await db
+    .collection("adminAuditLogs")
+    .add({
+      ...auditEntry,
+      changeType: auditEntry.action,
+      action: "UPDATE_PROGRAMME_TUTOR_ASSIGNMENT",
+      studentId,
+      programmeEnrollmentId: enrId,
+      programId,
+      programTitle: resolvedProgramTitle,
+      actorEmail: asString(params.actorEmail) || null,
+      createdAt: nowIso,
+    })
+    .catch(() => undefined);
+
+  return {
+    updated: true,
+    programmeEnrollmentId: enrId,
+    programId,
+    tutorId: cleanTutorId,
+    tutorName: resolvedTutorName,
+    tutorPayoutRate: payoutRate,
+    deliveryType: resolvedDelivery,
+    otherProgrammesPreserved: true,
   };
 }

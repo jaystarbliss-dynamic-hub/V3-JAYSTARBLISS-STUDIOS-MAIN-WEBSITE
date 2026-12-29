@@ -1,0 +1,1169 @@
+# MASTER IMPLEMENTATION PROMPT
+## Jaystarbliss Studios Dynamic Hub — Programme-Specific Tutor Allocation, Global Time-Zone Support & Conflict-Safe Scheduling
+
+**Repository:** `https://github.com/jaystarbliss-dynamic-hub/V3-JAYSTARBLISS-STUDIOS-MAIN-WEBSITE`
+
+**Branch:** `main`
+
+**Project stack:** React, TypeScript, Firebase Authentication, Firestore and Netlify Functions.
+
+---
+
+# 1. OVERALL OBJECTIVE
+
+Carry out a thorough audit and implementation of three interconnected improvements to the Jaystarbliss Studios Dynamic Hub platform:
+
+1. **Programme-specific tutor assignments and revenue allocation:** Correctly distinguish public group programmes from private mentorship arrangements and ensure the appropriate tutor receives the correct payment.
+2. **Global time-zone support:** Allow students, parents, tutors, staff and administrators in different countries to see class schedules and other time-sensitive information in their own local time.
+3. **Conflict-safe scheduling:** Detect and prevent overlapping class assignments, particularly tutor scheduling conflicts. A conflicting or unresolved booking must not continue behaving like a valid class across calendars, dashboards, reminders, attendance, live classrooms or other dependent systems.
+
+These features must be implemented as coordinated platform improvements, not isolated UI changes.
+
+The objective is to improve the existing system without unnecessarily rebuilding functional components or breaking existing workflows.
+
+**Important:** Do not begin by rewriting the architecture. First understand the existing implementation, identify authoritative services, and build on what is already present.
+
+Do not deploy, merge, or push unapproved changes. Complete implementation and testing in the existing development workflow, and report the results for review.
+
+---
+
+# 2. PHASE ONE — REPOSITORY AUDIT AND IMPLEMENTATION PLANNING
+
+Before modifying anything:
+
+1. Pull and inspect the latest state of the `main` branch. Do not rely on an old repository snapshot.
+2. Map the current scheduling, programme enrolment, tutor assignment, payment, wallet, notification and calendar systems.
+3. Identify all existing data models, Firestore collections, Netlify Functions, shared services, hooks, utilities, dashboards and tests involved.
+4. Identify which services are authoritative and which components merely display or consume their results.
+5. Check for existing implementations of any requested functionality to avoid duplicating services or introducing competing sources of truth.
+6. Identify legacy data structures and establish how backward compatibility will be maintained.
+
+Pay particular attention to the existing components and services, including:
+
+- `api/_lib/programme-tutor-earnings-service.ts`
+- `api/_lib/programme-tutor-earnings-core.ts`
+- `api/_lib/billing.ts`
+- `api/_lib/payment-reconciliation.ts`
+- `api/_lib/schedule-link-planner.ts`
+- `api/_lib/class-schedules-core.ts`
+- `src/components/admin/ProgrammeTutorEarningsEditor.tsx`
+- `src/components/portal/ParentTuitionModal.tsx`
+- `src/components/portal/StaffClassSchedulesManager.tsx`
+- `src/pages/portal/PortalCalendar.tsx`
+- `src/pages/portal/StudentDashboard.tsx`
+- `src/pages/portal/StaffDashboard.tsx`
+- `src/pages/portal/StudentLiveClassrooms.tsx`
+
+These are starting points, not a complete list. Follow the actual dependencies and inspect every relevant payment and scheduling pathway.
+
+Before coding, produce a concise technical implementation plan identifying:
+
+- Existing behaviour.
+- Problems found.
+- Proposed data-model changes.
+- Shared services that should become authoritative.
+- Affected user interfaces and server-side functions.
+- Migration and backward-compatibility requirements.
+- Testing requirements.
+
+Do not stop after writing the plan. Proceed with implementation unless a genuine architectural blocker makes safe implementation impossible.
+
+---
+
+# 3. WORKSTREAM A — PROGRAMME-SPECIFIC TUTOR ASSIGNMENTS AND REVENUE ALLOCATION
+
+## 3.1 Establish two distinct enrolment models
+
+The platform must distinguish between:
+
+**A. Public Group Programme**
+
+A learner joins a programme that is delivered as a shared group experience. The programme may have one or more tutors assigned to it.
+
+Tutor earnings must follow the percentage allocations configured for that programme.
+
+**B. Private Mentorship**
+
+A learner receives individually assigned mentorship or tutoring. The tutor and payout amount must be specific to that learner's enrolment in that particular programme.
+
+Tutor earnings must follow the fixed Naira payout configured for that private enrolment, not the public group's percentage distribution.
+
+These arrangements must never be confused.
+
+The delivery model must be resolved from the learner's actual enrolment and authoritative payment context. Do not infer it merely from the programme catalogue, a programme title, or the fact that a tutor happens to be assigned to the programme.
+
+Use explicit, validated internal values such as:
+
+- `PUBLIC_GROUP`
+- `PRIVATE_MENTORSHIP`
+
+Adapt the exact naming to the existing codebase where appropriate.
+
+## 3.2 Public group programme tutor allocation
+
+Preserve and properly integrate the existing programme-level tutor earnings configuration.
+
+Where a public group programme has multiple tutors:
+
+- Administrators must be able to assign the relevant tutors.
+- Administrators must be able to define each tutor's percentage allocation.
+- The combined allocation must be validated against the permitted total.
+- Invalid negative, malformed or excessive allocations must be rejected.
+- The system must not silently invent or redistribute percentages.
+- The platform's retained share must remain correctly calculated.
+
+Keep internal tutor assignment and earnings configuration in the appropriate private/internal data structure, such as the existing `programInternalStaff/{programId}` structure. Do not expose private compensation settings in public programme documents.
+
+On an eligible public group payment, calculate the tutor earnings using the configured programme-level allocation.
+
+Snapshot the applicable allocation at the time of payment. A later change to the programme's tutor percentages must not rewrite the historical allocation for a payment that has already been processed.
+
+Preserve deterministic ledger entries, idempotency, wallet crediting and refund reversals.
+
+## 3.3 Private mentorship tutor allocation
+
+Private mentorship must have an independent tutor assignment for each learner-programme enrolment.
+
+This is particularly important because one student may participate in several programmes and have a different tutor for each one.
+
+For example:
+
+- Student A — Web Development — Tutor 1 — ₦20,000 per cycle.
+- Student A — Python Programming — Tutor 2 — ₦15,000 per cycle.
+- Student A — Digital Literacy — Tutor 3 — ₦10,000 per cycle.
+
+These must remain three separate relationships.
+
+Do not rely on one generic `student.tutorId` or `student.tutorPayoutRate` field to represent all programme assignments.
+
+Use the existing `programme_enrollments` structure where appropriate, or create a properly related structure if the existing model cannot reliably support this.
+
+Each private enrolment should have sufficient information to establish:
+
+- Student ID.
+- Programme ID.
+- Enrolment ID.
+- Delivery model.
+- Assigned tutor ID.
+- Fixed tutor payout per billing cycle.
+- Billing-cycle identifier or equivalent.
+- Effective assignment date.
+- Assignment status.
+- Any necessary historical payout snapshots.
+
+The exact schema should be determined after examining the existing implementation. Avoid unnecessary duplicate fields.
+
+## 3.4 Admin management interface
+
+Extend the appropriate administrative interface to manage private mentorship assignments.
+
+Administrators should be able to:
+
+1. Select a student.
+2. View that student's programme enrolments.
+3. Select an individual programme enrolment.
+4. Assign or change the tutor for that enrolment.
+5. Set the fixed tutor payout in Naira per billing cycle.
+6. Review the current assignment and payout amount.
+7. See whether the assignment is active or requires attention.
+
+Changing a tutor for one programme must not accidentally change the tutor assigned to the student's other programmes.
+
+The administrative interface must clearly distinguish:
+
+- Public programme tutor percentage allocations.
+- Private mentorship tutor assignments and fixed payouts.
+- School or institutional compensation arrangements.
+
+Avoid overloading the existing student payment form with a single generic tutor assignment that becomes ambiguous when multiple programmes are involved.
+
+## 3.5 Missing private tutor assignment
+
+A private mentorship payment must never automatically use the public group's tutor allocation as a fallback.
+
+If a private enrolment has no valid assigned tutor:
+
+- Do not distribute the money among the programme's group tutors.
+- Do not select another tutor from the student's other programmes.
+- Do not guess the intended tutor.
+- Do not create a misleading tutor wallet credit.
+
+Record the payment correctly, but place the tutor allocation in a clearly identifiable pending/exception state for administrative resolution.
+
+Administrators should be able to identify affected payments, missing assignments and unresolved compensation.
+
+The system must not lose the payment record or create duplicate earnings when the assignment is eventually corrected.
+
+## 3.6 Partial payments and billing cycles
+
+A fixed private tutor payout is a per-cycle entitlement, not a payout that should be credited in full every time a learner makes another partial payment.
+
+The implementation must track cumulative eligible payments and cumulative tutor earnings against the correct billing cycle.
+
+A learner making three instalments for one cycle must not cause the tutor to receive the complete fixed payout three times.
+
+Where proportional release is appropriate, calculate the tutor's cumulative earned amount based on the proportion of the cycle fee collected, then credit only the incremental amount not previously credited.
+
+For example, where a cycle has a ₦60,000 fee and the private tutor's authorised payout is ₦18,000:
+
+- At 50% collection, the cumulative eligible tutor earning may be ₦9,000.
+- At 75% collection, the cumulative eligible tutor earning may be ₦13,500.
+- At 100% collection, the cumulative eligible tutor earning reaches ₦18,000.
+
+These are illustrative figures. Use the platform's actual fee, collection and payout rules and make the selected policy explicit.
+
+Under no circumstances may cumulative private tutor earnings exceed the authorised payout for that cycle.
+
+Handle new instalments, late payments, refunds, reversed transactions and repeated webhook deliveries correctly.
+
+Never treat separate billing cycles as one unlimited payout pool.
+
+## 3.7 Payment pathways requiring one authoritative resolver
+
+All payment entry points must resolve the correct student, programme, enrolment, delivery model, tutor and compensation rule consistently.
+
+Audit and integrate the appropriate payment pathways, including:
+
+- Paystack initialisation.
+- Paystack confirmation and reconciliation.
+- Paystack webhooks.
+- Offline and manual billing.
+- Admin-created payments and adjustments.
+- Parent tuition checkout.
+- Parent checkout containing multiple programme items.
+- Any alternative payment or reconciliation path that can create tutor earnings.
+
+For a multi-programme checkout, resolve each item separately. Never apply one tutor or one payout rule to the entire payment simply because multiple items belong to the same student.
+
+Create or consolidate a trusted server-side resolver that receives authoritative payment and enrolment information and returns the appropriate compensation instructions.
+
+Client-provided tutor IDs, payout rates or delivery-model flags must not be trusted without server-side verification.
+
+## 3.8 School and institutional payments
+
+Keep institutional and school-based payment arrangements separate from individual public group and private mentorship tutor compensation.
+
+Preserve the existing behaviour that excludes school-payer transactions from the ordinary programme tutor percentage distribution, unless a separately authorised school compensation arrangement explicitly applies.
+
+Do not accidentally credit individual programme tutors from institutional payments simply because the learner is associated with a programme.
+
+## 3.9 Financial records and reliability
+
+Preserve and strengthen:
+
+- Deterministic ledger IDs.
+- Payment idempotency.
+- Tutor wallet accuracy.
+- Allocation snapshots.
+- Refund and reversal support.
+- Payment reconciliation.
+- Audit trails.
+- Historical compensation records.
+
+A duplicate payment notification must never create a second tutor earning.
+
+A refund must reverse only the corresponding eligible earning and must not corrupt unrelated billing cycles.
+
+Tutor earnings reporting should distinguish:
+
+1. Public group percentage earnings.
+2. Private mentorship fixed-cycle earnings.
+3. School or institutional compensation.
+4. Pending or unresolved compensation.
+5. Reversed earnings.
+
+Do not mix these categories in reports as if they were calculated under the same rule.
+
+---
+
+# 4. WORKSTREAM B — GLOBAL TIME-ZONE SUPPORT
+
+## 4.1 Objective
+
+The platform is currently built around Africa/Lagos time assumptions in important scheduling and status calculations.
+
+Upgrade it to support users in different countries without changing the actual time of an already scheduled class.
+
+An administrator in Nigeria might schedule a class for 4:00 PM Africa/Lagos. A student in the United Kingdom, United States, Europe or another location should automatically see the equivalent time in their own configured time zone.
+
+The same class must represent one actual event, not separate local-time interpretations for different users.
+
+The platform must distinguish between:
+
+- The time zone in which an event was originally scheduled.
+- The time zone in which a user prefers to view it.
+- The actual underlying instant at which the event begins and ends.
+
+## 4.2 User time-zone preferences
+
+Introduce a dedicated **Time Zone & Region** area in the appropriate account or profile settings.
+
+It should be available to the relevant user roles:
+
+- Student.
+- Parent.
+- Tutor.
+- Staff.
+- Administrator.
+
+Users should be able to select their time zone using searchable IANA time-zone identifiers.
+
+Examples include:
+
+- `Africa/Lagos`
+- `Europe/London`
+- `Europe/Paris`
+- `America/New_York`
+- `America/Los_Angeles`
+- `Asia/Dubai`
+
+Do not rely on abbreviations such as GMT, EST, PST or CET as stored time-zone identifiers. These can be ambiguous or change with daylight-saving rules.
+
+Where supported, automatically detect the browser's current time zone using the browser's internationalisation capabilities and offer it as a suggested setting.
+
+Do not use GPS or request location permissions merely to determine a time zone.
+
+Allow users to confirm or change the detected value manually.
+
+Persist the selected IANA identifier in the appropriate authoritative user profile or settings record.
+
+After examining the existing authentication and student-profile relationship, determine the best canonical location for this preference. Avoid creating conflicting time-zone values in multiple unrelated collections.
+
+## 4.3 Time-zone precedence
+
+Use a predictable resolution order:
+
+1. User's explicitly saved time-zone preference.
+2. Administrator-assigned default for that user, where one exists.
+3. Detected browser time zone, where appropriate.
+4. Organisation default: `Africa/Lagos`.
+
+The student should normally be allowed to override an administrator-assigned default.
+
+If the platform supports an administrator-enforced time zone, make that an explicit, visible policy rather than silently overriding the student's preference.
+
+Administrators must be able to view and manage a student's assigned/default time zone where appropriate.
+
+The time-zone setting must not modify a student's actual enrolment, payment details or scheduled event.
+
+## 4.4 Event time storage and source of truth
+
+Do not solve this by simply changing displayed strings such as `16:00` into a different string.
+
+The scheduling model must represent actual instants consistently.
+
+For new one-off scheduled events, store or derive:
+
+- Absolute start instant.
+- Absolute end instant.
+- Original scheduling time zone.
+- Relevant local date and time information where needed by the existing scheduling workflow.
+- Schedule status and event identity.
+
+Use appropriate Firestore Timestamp values for the absolute instants.
+
+Preserve the original event time zone so administrators can see the organiser's intended scheduling context.
+
+For recurring classes, the recurrence definition must also preserve its intended local time zone, weekday and local start/end times.
+
+For example, a class scheduled to happen every Monday at 4:00 PM Europe/London should ordinarily remain at 4:00 PM London local time when the UK changes between standard and daylight-saving time.
+
+Do not implement recurring schedules as a fixed UTC hour if doing so changes their intended local time after daylight-saving transitions.
+
+Inspect the existing dependencies before selecting or introducing a time-zone conversion library. Use a reliable IANA-aware implementation for recurrence expansion and local-time-to-instant conversion.
+
+Do not hardcode UTC offsets or manually maintain country-specific conversions.
+
+## 4.5 Legacy schedule compatibility
+
+Existing records may contain fields such as:
+
+- `date`
+- `startTime`
+- `endTime`
+
+without an explicit time-zone identifier or absolute start/end timestamps.
+
+Treat existing records without an explicit time zone as Africa/Lagos schedules until they have been safely migrated.
+
+The migration must preserve the original intended class time.
+
+Do not reinterpret legacy `16:00` values as the current viewer's local time.
+
+Use a safe, repeatable migration process that can:
+
+- Identify legacy records.
+- Interpret their existing date and time values using Africa/Lagos.
+- Derive the correct absolute instants.
+- Add the appropriate source time-zone information.
+- Preserve the original information for traceability.
+- Detect malformed or ambiguous records for review.
+
+The migration must be idempotent and must not produce duplicate schedules.
+
+Maintain compatibility during the transition so existing dashboards and services do not break while the new fields are introduced.
+
+## 4.6 Time-zone-aware scheduling interface
+
+The class scheduling interface should make it clear which time zone an administrator is using when creating or editing a class.
+
+Keep Africa/Lagos as the organisation scheduling default unless an administrator explicitly selects another scheduling time zone.
+
+Never silently use the administrator's browser time zone to reinterpret an existing schedule.
+
+The interface should clearly display the selected scheduling time zone and provide a preview of how the scheduled time appears in other relevant time zones where useful.
+
+After a schedule is saved, its original time zone and actual start/end instants must remain fixed.
+
+Changing a student's personal time zone must only change the way that student sees the class. It must not reschedule the class for everyone.
+
+## 4.7 Convert every relevant display
+
+Time-zone support must be implemented across all relevant platform surfaces, not just the calendar.
+
+Audit and update:
+
+- Student dashboards.
+- Parent dashboards.
+- Tutor and staff dashboards.
+- Administrator dashboards.
+- Portal calendar.
+- Weekly and monthly calendar views.
+- Upcoming classes.
+- Class schedule management.
+- Live classrooms.
+- Class countdowns.
+- Class status labels.
+- Attendance and session records.
+- Meeting information and joining instructions.
+- Schedule notification emails.
+- In-app notifications.
+- Reminders.
+- Exam dates and times.
+- Assignment deadlines.
+- Other time-sensitive events.
+
+The same underlying event must be converted consistently everywhere.
+
+A date can change when viewed from another time zone. For example, a late-night event in one location may appear on the following calendar date elsewhere.
+
+Calendar grouping, date headings, weekday labels, filtering and sorting must use the viewer's effective time zone.
+
+Do not convert only the displayed time while leaving calendar grouping or date labels based on Africa/Lagos.
+
+Where useful, show both the viewer's local time and the original organiser's time.
+
+For genuinely date-only items, such as an all-day event or a deadline defined only by calendar date, preserve the date-only meaning. Do not automatically turn every date into a shifted UTC timestamp.
+
+## 4.8 Time-zone-aware status and automation logic
+
+This is one of the most important parts of the implementation.
+
+The existing schedule engine contains Africa/Lagos-specific calculations for determining whether a class is scheduled, ongoing or completed, and for handling historical schedules and automatic completion.
+
+Those authoritative calculations must be reviewed.
+
+A class should be considered:
+
+- `SCHEDULED` before its actual start instant.
+- `ONGOING` between its actual start and end instants.
+- `COMPLETED` after its actual end instant, subject to the platform's existing authorised completion rules.
+
+Use absolute time comparisons for these calculations, not viewer-local strings or hardcoded Lagos clock comparisons.
+
+Every server-side operation must agree with the same source of truth.
+
+Review:
+
+- `api/_lib/schedule-link-planner.ts`
+- `api/_lib/class-schedules-core.ts`
+- Schedule status functions.
+- Recurring schedule generation.
+- Historical schedule detection.
+- Automatic completion.
+- Schedule deletion protections.
+- Dashboard analytics.
+- Live-class availability.
+- Notification scheduling.
+
+Preserve the intended historical and deletion protections. Modernising the time logic must not introduce a way to delete or overwrite protected historical schedules.
+
+## 4.9 Daylight-saving time and unusual boundaries
+
+Explicitly test:
+
+- UK winter and summer time.
+- US daylight-saving transitions.
+- European daylight-saving transitions.
+- Time zones that do not observe daylight-saving time.
+- Time zones with half-hour or other non-whole-hour offsets.
+- Midnight crossings.
+- Events that appear on different calendar dates for different users.
+- Ambiguous local times when clocks move backwards.
+- Nonexistent local times when clocks move forwards.
+
+Choose and document a deterministic policy for recurring events that fall into a daylight-saving gap or overlap.
+
+Do not silently create duplicate occurrences or shift a class unpredictably.
+
+---
+
+# 5. WORKSTREAM C — CONFLICT-SAFE CLASS SCHEDULING
+
+## 5.1 Core requirement
+
+Build a reliable scheduling conflict detection and resolution system.
+
+A tutor must not accidentally be assigned to two overlapping active classes.
+
+More importantly, a class with an unresolved scheduling conflict must not continue functioning like a valid class throughout the platform.
+
+A conflicting booking must not silently affect:
+
+- Student calendars.
+- Tutor calendars.
+- Parent calendars.
+- Administrator active schedules.
+- Upcoming class counts.
+- Schedule analytics.
+- Live classroom availability.
+- Meeting access.
+- Attendance.
+- Reminders and notifications.
+- Class status calculations.
+- Automatic completion.
+- Other processes that depend on the class being active.
+
+The system must distinguish between a schedule record existing in Firestore and a schedule being valid and active.
+
+**A record existing in the database does not automatically make it an active class.**
+
+## 5.2 Detect overlapping tutor assignments
+
+Before creating, publishing, confirming, updating or assigning a class to a tutor, check whether the tutor is already committed to another active class during the same actual time interval.
+
+The comparison must use absolute event instants, not raw date and time strings.
+
+The conflict system must inspect:
+
+- Existing confirmed classes.
+- Other active tutor assignments.
+- Multiple tutors assigned to one class.
+- Recurring class occurrences.
+- Changes to the class date.
+- Changes to start or end time.
+- Tutor reassignment.
+- Substitute tutor assignment.
+- Imported or legacy schedules.
+- Any relevant availability or leave records already supported by the platform.
+
+For a class requiring multiple tutors, a conflict with any required tutor must be detected.
+
+Where the platform supports student-specific or resource-specific bookings, also determine whether overlapping bookings create conflicts for the same student, required group, physical room or other reserved resource.
+
+Do not introduce unnecessary booking restrictions for unrelated participants or resources.
+
+## 5.3 Conflict rules and preservation of existing bookings
+
+The system must not resolve collisions by randomly choosing which class to keep.
+
+Use predictable booking protection rules.
+
+### A. New class conflicts with an existing confirmed class
+
+The existing valid confirmed class should retain its booking.
+
+The newly attempted conflicting class must be rejected from activation and placed into an unresolved conflict state.
+
+It must not replace or silently modify the earlier valid class.
+
+### B. An administrator edits an existing class into a conflict
+
+Do not overwrite the last valid active booking with an invalid proposed schedule.
+
+Preserve the previous valid schedule while recording the proposed change for administrative review, or use an equally safe transactional approach that guarantees the previous booking is not lost.
+
+The administrator must be able to resolve the conflict by:
+
+- Selecting another tutor.
+- Selecting another time.
+- Selecting another date.
+- Cancelling the proposed change.
+- Explicitly cancelling the affected class where authorised.
+
+### C. An existing tutor is reassigned
+
+Recheck the new tutor's availability before confirming the reassignment.
+
+If the new tutor has an existing conflict, do not activate the reassignment.
+
+Do not accidentally leave the original class with a misleading tutor assignment or leave both tutors appearing as confirmed for the same booking.
+
+### D. Existing legacy conflicts
+
+During rollout, some old records may already overlap.
+
+Do not silently delete or rewrite historical schedules to make the database appear clean.
+
+Identify future and historical collisions, create an administrative review record, and apply a deterministic, auditable resolution policy to future bookings.
+
+Where the original booking priority cannot safely be established, require an administrator to choose the authoritative booking.
+
+Keep the conflict information available in an administrative review area rather than hiding it.
+
+## 5.4 Conflict status and lifecycle
+
+Introduce or adapt a clear internal schedule lifecycle.
+
+Possible states include:
+
+- `DRAFT`
+- `PENDING_CONFIRMATION`
+- `SCHEDULED`
+- `ONGOING`
+- `COMPLETED`
+- `CONFLICTED`
+- `CANCELLED`
+- `RESCHEDULED`
+
+Use the existing lifecycle where possible and avoid creating duplicate or competing status fields.
+
+The important distinction is between a valid active schedule and a record requiring resolution.
+
+A `CONFLICTED` or equivalent unresolved schedule must be excluded from active schedule processing.
+
+Do not make the conflict state equivalent to `CANCELLED` if the class might still be resolved and activated later.
+
+Preserve the reason for the conflict and the details of the conflicting booking.
+
+## 5.5 Centralised active-schedule eligibility
+
+Create or consolidate one authoritative server-side rule for determining whether a schedule is eligible to affect normal platform operations.
+
+For example, the system may have a shared function that determines whether a class is active and eligible for calendar, live-class, attendance and notification processing.
+
+The function must consider:
+
+- Schedule lifecycle status.
+- Conflict state.
+- Cancellation state.
+- Rescheduling state.
+- Valid time range.
+- Required tutor assignment.
+- Any other existing eligibility requirements.
+
+Every dependent feature should consume this authoritative result rather than independently deciding which records qualify.
+
+Do not introduce different conflict rules in the student dashboard, parent dashboard, staff calendar and administrator schedule manager.
+
+## 5.6 Conflict resolution centre for administrators
+
+Provide an appropriate administrative area for reviewing unresolved conflicts.
+
+It should display:
+
+- Affected class.
+- Programme.
+- Assigned tutor or tutors.
+- Scheduled start and end times.
+- Original scheduling time zone.
+- Equivalent administrator-local time.
+- Conflicting class.
+- Conflicting tutor.
+- Conflict reason.
+- When the conflict was detected.
+- Whether the conflict came from creation, an edit, reassignment or legacy data.
+- Available resolution actions.
+
+Administrators must be able to resolve a conflict without deleting valid historical information.
+
+Where appropriate, provide a way to see the last valid version of the class and the proposed conflicting version.
+
+The administrative conflict queue must not make unresolved classes appear as active classes to learners.
+
+Tutors may be informed of relevant unresolved conflicts through an appropriate administrative workflow, but this must not make the conflicting class appear as a confirmed teaching commitment.
+
+## 5.7 Recurring schedule conflicts
+
+Recurring schedules require special treatment.
+
+A recurring series may be valid for most weeks but conflict on one particular occurrence.
+
+Do not automatically invalidate every occurrence simply because one occurrence overlaps with another booking.
+
+The system should detect conflicts at the occurrence level where the existing architecture allows it.
+
+For example:
+
+- Week 1: valid.
+- Week 2: valid.
+- Week 3: tutor has another confirmed class at the same time.
+- Week 4: valid.
+
+Only the affected occurrence should be placed into the appropriate conflict-resolution state, while the other valid occurrences remain active.
+
+If the current data model represents recurring schedules only as a series, extend it carefully to support individual occurrence exceptions.
+
+Preserve recurring-series identity, original recurrence rules and any manually modified occurrences.
+
+Check every regenerated occurrence against existing tutor bookings.
+
+Do not generate duplicate occurrences when a recurrence is updated or reprocessed.
+
+## 5.8 Concurrency and race conditions
+
+Conflict checks must not exist only in the React interface.
+
+Two administrators may attempt to schedule different classes for the same tutor at nearly the same time.
+
+The system must prevent both requests from passing separate conflict checks and creating overlapping confirmed bookings.
+
+Implement conflict validation and booking activation at the authoritative server-side layer.
+
+Use appropriate Firestore transactions, atomic writes or a reliable reservation strategy based on the existing architecture.
+
+The operation must be safe under concurrent requests.
+
+A conflict check followed by an unprotected write is insufficient.
+
+Use idempotency and deterministic identifiers wherever needed.
+
+## 5.9 Downstream behaviour of conflicted schedules
+
+This requirement must be enforced across all dependent systems.
+
+A conflicted schedule must not:
+
+**Appear as an active class**
+- Exclude it from normal student, parent, tutor and staff active calendars.
+- Exclude it from upcoming-class counts.
+- Exclude it from active schedule analytics.
+- Exclude it from class status calculations.
+
+**Generate or trigger normal class activity**
+- Do not create a usable live-class session for an unresolved class.
+- Do not allow students to join a class that has not been confirmed.
+- Do not generate attendance sessions as though the class were valid.
+- Do not allow automatic completion to process it as a valid class.
+- Do not allow class reminders to continue as though nothing happened.
+
+**Generate misleading communications**
+- Do not send an initial class-confirmation message before conflict validation succeeds.
+- Suppress normal reminders while the conflict remains unresolved.
+- If an already-confirmed class subsequently becomes invalid because of an authorised change, send an appropriate cancellation or rescheduling notification to affected participants.
+- Prevent duplicate cancellation and rescheduling messages.
+
+**Corrupt historical records**
+- Do not erase completed attendance or financial records merely because a later schedule correction occurs.
+- Preserve historical audit information.
+- Do not retroactively mark a completed class as conflicted without a valid administrative reason.
+
+When a conflict is resolved, revalidate the booking, activate it only after successful confirmation and re-enable the appropriate calendar, attendance, reminder and live-class workflows.
+
+## 5.10 Tutor availability and calendar accuracy
+
+The tutor calendar must represent genuine teaching commitments.
+
+A pending, rejected, conflicted or cancelled class must not make the tutor appear to have an additional confirmed teaching commitment.
+
+However, unresolved conflicts must remain visible to authorised administrators through the separate conflict-resolution process.
+
+A tutor should not appear double-booked simply because two conflicting records exist in the database.
+
+Make the active timetable and the administrative conflict queue distinct.
+
+---
+
+# 6. INTEGRATION BETWEEN ALL THREE WORKSTREAMS
+
+The three workstreams must operate from a consistent set of authoritative records and services.
+
+## 6.1 Time zones and conflict detection
+
+All schedule conflict detection must operate using absolute event instants.
+
+Two classes must be recognised as overlapping even if their displayed local time strings differ.
+
+For example, a tutor may have one class displayed in Lagos time and another displayed in London time. The conflict engine must compare the actual instants rather than assuming the displayed hours are directly comparable.
+
+Changing a viewer's time-zone preference must not create or remove a real schedule conflict.
+
+The original event time zone must remain available for recurring schedule calculations.
+
+## 6.2 Programme enrolments and scheduling
+
+Tutor payment configuration and teaching availability are separate concepts.
+
+An individual programme enrolment may identify the tutor entitled to receive a private mentorship payout.
+
+However, having a valid tutor assignment for payment purposes does not automatically mean that a class has been scheduled or confirmed.
+
+Likewise, a class being rescheduled or marked conflicted must not accidentally change the student's private tutor payout configuration.
+
+Do not couple programme revenue allocation to the calendar's display state.
+
+A scheduling conflict must prevent the affected class from operating as a valid scheduled class, but it must not independently alter an otherwise valid billing or wallet record.
+
+Any compensation adjustment must follow the authorised financial rules, not be triggered by a calendar display change.
+
+## 6.3 One source of truth
+
+Consolidate the relevant logic into shared services:
+
+- A trusted enrolment and compensation resolver.
+- An authoritative time-zone and event-time resolver.
+- An authoritative schedule eligibility/status resolver.
+- An authoritative class-conflict validation and resolution service.
+
+Use the existing codebase where possible rather than building four overlapping systems.
+
+Client-side code may display results and provide preliminary validation, but all consequential financial and scheduling decisions must be enforced on the server.
+
+---
+
+# 7. USER EXPERIENCE AND ADMINISTRATIVE CONTROLS
+
+The new interfaces should fit naturally into the existing Jaystarbliss Studios design system.
+
+Avoid overcrowded dashboards, repeated cards, unnecessary explanatory sections and duplicate controls.
+
+Keep the interfaces clean and task-focused.
+
+Administrators should have clear controls for:
+
+- Public programme tutor percentage allocations.
+- Private programme-enrolment tutor assignments.
+- Fixed private tutor payout per billing cycle.
+- Student time-zone defaults.
+- Organisation scheduling time-zone default.
+- Class conflict review and resolution.
+- Schedule activation, cancellation and rescheduling.
+
+Users should have a clear Time Zone & Region setting.
+
+Students and parents should see the correct local class time without needing to calculate conversions themselves.
+
+Tutors should see a reliable schedule that does not count unresolved conflicting classes as confirmed teaching commitments.
+
+Provide clear status labels and explanations where necessary, but do not overload the normal dashboard with administrative conflict details.
+
+---
+
+# 8. SECURITY, DATA VALIDATION AND AUDITABILITY
+
+All financial and scheduling operations must respect the existing role and permission system.
+
+Enforce administrative permissions on the server, not merely by hiding interface controls.
+
+Validate:
+
+- Student and enrolment ownership.
+- Programme identity.
+- Tutor identity and eligibility.
+- Delivery model.
+- Payout amount.
+- Percentage allocation.
+- Billing-cycle identity.
+- Time-zone identifiers.
+- Schedule start and end instants.
+- Tutor availability.
+- Conflict status transitions.
+
+Do not trust browser-submitted payout rates, tutor IDs, status changes or schedule timestamps without server-side verification.
+
+Keep an audit trail for important changes, including:
+
+- Tutor assignment changes.
+- Payout configuration changes.
+- Compensation reversals.
+- Time-zone changes where administrative assignment is involved.
+- Schedule creation and edits.
+- Conflict detection.
+- Conflict resolution.
+- Cancellation and rescheduling.
+- Administrative overrides.
+
+An administrative override must be explicit, authorised and recorded. It must not silently bypass genuine tutor double-booking validation.
+
+---
+
+# 9. MIGRATION AND BACKWARD COMPATIBILITY
+
+Do not implement these changes in a way that breaks existing users, payments, classes or historical records.
+
+Create a migration strategy based on the actual existing Firestore structures.
+
+Consider:
+
+1. Existing programme tutor configurations.
+2. Existing student-level tutor assignments.
+3. Existing `programme_enrollments` records.
+4. Existing wallet and earnings ledgers.
+5. Legacy payment records.
+6. Legacy schedules using separate date and time strings.
+7. Existing recurring schedules.
+8. Existing completed classes and attendance.
+9. Existing notification and meeting-link records.
+
+Migration requirements:
+
+- Preserve historical data.
+- Do not duplicate wallet credits.
+- Do not rewrite completed payment allocations.
+- Do not change the actual instant of a legacy Lagos-based class.
+- Do not invalidate every legacy schedule simply because it lacks new fields.
+- Identify ambiguous records for review.
+- Make migration scripts repeatable and safe to rerun.
+- Retain enough legacy compatibility for a controlled transition.
+
+Where possible, use a staged migration:
+
+1. Add compatible fields and services.
+2. Introduce dual-read or dual-write behaviour where necessary.
+3. Backfill existing records.
+4. Verify migrated results.
+5. Switch authoritative readers.
+6. Remove obsolete logic only after confirming nothing depends on it.
+
+Do not remove old fields prematurely.
+
+---
+
+# 10. TESTING REQUIREMENTS
+
+Testing must cover unit logic, integration behaviour, payment paths, Firestore persistence and the actual user-facing flows.
+
+Do not consider a feature complete merely because the interface renders.
+
+## 10.1 Financial allocation tests
+
+Test at minimum:
+
+- Public group programme with one tutor.
+- Public group programme with multiple tutors.
+- Valid percentage allocations.
+- Invalid percentage allocations.
+- Private mentorship with one assigned tutor.
+- Different tutors assigned to different programmes for the same student.
+- Missing private tutor assignment.
+- Incorrect or stale tutor assignment.
+- Parent checkout containing multiple programme items.
+- Partial payments across one billing cycle.
+- Final payment for a cycle.
+- A new billing cycle.
+- Duplicate Paystack webhook.
+- Payment reconciliation repeated.
+- Offline/manual payment.
+- Refund and reversal.
+- Tutor reassignment after earlier payments.
+- Historical payout snapshot integrity.
+- School/institutional payment exclusion.
+- Pending compensation resolution.
+
+Verify that no tutor is overpaid and no eligible payment is silently lost.
+
+## 10.2 Time-zone tests
+
+Test at minimum:
+
+- Africa/Lagos to Europe/London.
+- Africa/Lagos to America/New_York.
+- Africa/Lagos to America/Los_Angeles.
+- Africa/Lagos to Europe/Paris.
+- Africa/Lagos to Asia/Dubai.
+- Different viewer settings for the same event.
+- Manual time-zone selection.
+- Browser time-zone detection.
+- Administrator-assigned default.
+- Student override.
+- Cross-midnight conversion.
+- Calendar date and weekday changes.
+- Daylight-saving transitions.
+- Half-hour offset zones.
+- Legacy schedules without time-zone fields.
+- Recurring classes across daylight-saving changes.
+- Status calculation using absolute instants.
+
+Verify that the same underlying class remains at the same actual instant for every viewer.
+
+For recurring events, verify that the intended local scheduling time remains consistent in the original scheduling zone.
+
+## 10.3 Scheduling conflict tests
+
+Test at minimum:
+
+- Two tutors assigned to overlapping confirmed classes.
+- A new class overlapping an existing confirmed class.
+- An administrator editing a valid class into a conflict.
+- Reassigning a tutor to a conflicting class.
+- A class with multiple tutors where only one tutor is unavailable.
+- Recurring series with one conflicting occurrence.
+- A recurring series with no conflicts.
+- Two administrators attempting to book the same tutor simultaneously.
+- A conflicted class excluded from student calendar.
+- A conflicted class excluded from tutor active calendar.
+- A conflicted class excluded from parent active calendar.
+- A conflicted class excluded from upcoming-class counts.
+- A conflicted class excluded from normal reminders.
+- A conflicted class unavailable for live-class joining.
+- A conflicted class unable to generate a normal attendance session.
+- A conflict resolved by changing the tutor.
+- A conflict resolved by changing the time.
+- A conflict resolved by cancellation.
+- A previously confirmed class protected when a new conflicting booking is attempted.
+- Historical schedule integrity.
+
+Test conflicts where the same two classes are displayed in different time zones.
+
+Verify that a change in viewer time-zone preference has no impact on the underlying conflict result.
+
+## 10.4 Regression tests
+
+Run the existing relevant tests and expand them where needed.
+
+In particular, preserve the behaviour of:
+
+- Programme tutor earnings calculations.
+- Payment reconciliation.
+- Wallet idempotency.
+- Schedule status resolution.
+- Recurring schedule generation.
+- Historical schedule protection.
+- Meeting-link management.
+- Dashboard analytics.
+- Parent and student payment flows.
+
+Do not weaken or remove existing tests merely to make the new implementation pass.
+
+---
+
+# 11. IMPLEMENTATION QUALITY EXPECTATIONS
+
+Follow these principles throughout implementation:
+
+**One authoritative service is better than several inconsistent implementations.**
+
+Do not copy time-zone conversion logic into every dashboard.
+
+Do not implement separate conflict checks in individual React components.
+
+Do not allow the client to determine tutor compensation.
+
+Do not use a display label as the source of truth for a payment or schedule.
+
+Do not make a class active merely because a Firestore document exists.
+
+Do not create duplicate collections or redundant fields unless the existing architecture requires them.
+
+Do not introduce unnecessary external dependencies.
+
+Do not hardcode country offsets.
+
+Do not silently fall back to another tutor for a private mentorship enrolment.
+
+Do not let partial payments exceed the authorised per-cycle tutor payout.
+
+Do not overwrite a valid confirmed booking with an unresolved conflicting change.
+
+Do not allow unresolved conflicts to continue triggering normal class activity.
+
+Keep components reasonably small and reuse existing design patterns.
+
+Handle loading, validation, permission errors, network failures and empty states properly.
+
+Preserve existing portal behaviour unless a change is necessary to satisfy these requirements.
+
+---
+
+# 12. ACCEPTANCE CRITERIA
+
+The implementation is complete only when all the following are true:
+
+### Programme tutor compensation
+
+- Public group programme payments use the appropriate programme-level percentage allocations.
+- Private mentorship payments use the tutor and fixed payout belonging to the exact programme enrolment.
+- One student can have different tutors and payout amounts across different programmes.
+- Missing private assignments are flagged rather than incorrectly distributed.
+- Partial payments cannot repeatedly trigger the full private tutor payout.
+- All payment entry points use consistent server-side resolution.
+- Refunds, retries and duplicate webhooks are safe.
+- Historical wallet and earnings records remain accurate.
+
+### Global time-zone support
+
+- Every relevant user can select or confirm their own time zone.
+- Administrator-assigned defaults work correctly.
+- Legacy schedules remain correctly interpreted as Africa/Lagos.
+- New schedules preserve their original scheduling time zone and actual start/end instants.
+- Users see the equivalent time in their own time zone.
+- Calendar dates and weekdays remain correct after conversion.
+- Recurring schedules behave correctly across daylight-saving changes.
+- Server-side schedule status and automation use actual instants rather than Lagos-only clock comparisons.
+
+### Conflict-safe scheduling
+
+- The system prevents overlapping active tutor bookings.
+- Conflicting changes do not overwrite valid confirmed bookings.
+- Unresolved conflicts enter an administrative resolution workflow.
+- Conflicted schedules do not appear as active classes in learner or tutor calendars.
+- Conflicted schedules do not trigger normal notifications, live-class access, attendance or automatic completion.
+- A recurring series can preserve valid occurrences while isolating a conflicting occurrence.
+- Concurrent booking attempts cannot create two overlapping confirmed commitments.
+- Resolving a conflict correctly restores the appropriate class workflows.
+- Historical records remain intact.
+
+### Platform reliability
+
+- Existing functional workflows remain operational.
+- Relevant unit, integration and regression tests pass.
+- Firestore migrations are safe and repeatable.
+- Role permissions are enforced server-side.
+- No financial or scheduling decision depends solely on client-side validation.
+
+---
+
+# 13. FINAL DELIVERY REPORT
+
+When implementation and testing are complete, provide a detailed report containing:
+
+1. Summary of the existing problems discovered.
+2. Files and services modified.
+3. New services, components and data structures introduced.
+4. Firestore schema changes.
+5. Migration strategy and migration results.
+6. Payment pathways updated.
+7. Time-zone functionality implemented.
+8. Scheduling conflict rules and workflows implemented.
+9. Dashboard and calendar changes.
+10. Tests created and executed.
+11. Test results, including any failures.
+12. Known limitations or remaining risks.
+13. Any manual configuration or administrative action still required.
+
+Clearly distinguish between:
+
+- Fully implemented and tested.
+- Implemented but not yet tested.
+- Partially implemented.
+- Not implemented, with reasons.
+
+Do not claim a feature is complete merely because the code was written.
+
+Do not deploy or push to production without explicit authorisation.
+
+---
+
+# FINAL INSTRUCTION
+
+Treat this as a platform-wide reliability improvement, not a superficial feature addition.
+
+The most important outcome is consistency.
+
+A public group payment must never be handled as a private mentorship payout. A private mentorship enrolment must never inherit an unrelated tutor's assignment. A class must never appear at the wrong time because a viewer is in another country. A tutor must never be double-booked because two administrators submitted requests simultaneously. And a conflicted class must never continue behaving like a confirmed class in the rest of the platform.
+
+Think through the effects of every change on the existing architecture before implementing it.
+
+Preserve what already works, correct what is inconsistent, centralise authoritative business logic, test the interactions between the three workstreams, and make the resulting system reliable for students, parents, tutors, staff and administrators across different countries.
+
+**Do not sacrifice data integrity, financial accuracy or scheduling correctness for implementation speed.**

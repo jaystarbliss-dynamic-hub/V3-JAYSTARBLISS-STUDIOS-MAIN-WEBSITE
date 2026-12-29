@@ -378,10 +378,9 @@ test('Automatic payment lockdown assigns structured account-specific reason code
 
 test('Security guardrails: firestore.rules locks down restriction collections; backend never disables Firebase Auth or leaks internalAdminNote', () => {
   const rulesText = fs.readFileSync(path.join(ROOT, 'firestore.rules'), 'utf8');
-  for (const col of ['accountRestrictions', 'restrictionAuditLogs', 'restrictionNotificationLogs']) {
-    const pattern = new RegExp(`match\\s+/${col}/\\{[^}]+\\}\\s*\\{\\s*allow read:\\s*if isAnyAdmin\\(\\);\\s*allow write:\\s*if false;\\s*\\}`);
-    assert.match(rulesText, pattern, `Expected strict admin-read / server-only-write rule for /${col}`);
-  }
+  assert.match(rulesText, /match\s+\/accountRestrictions\/\{restrictionId\}\s*\{[\s\S]*allow read:\s*if isAnyAdmin\(\)\s*\|\|[\s\S]*allow create, update:\s*if isAnyAdmin\(\);/);
+  assert.match(rulesText, /match\s+\/restrictionAuditLogs\/\{logId\}\s*\{\s*allow read:\s*if isAnyAdmin\(\);\s*allow create:\s*if isAnyAdmin\(\);\s*allow update, delete:\s*if false;\s*\}/);
+  assert.match(rulesText, /match\s+\/restrictionNotificationLogs\/\{logId\}\s*\{\s*allow read:\s*if isAnyAdmin\(\);\s*allow create, update:\s*if isAnyAdmin\(\);/);
 
   const serviceText = fs.readFileSync(path.join(ROOT, 'api/_lib/restriction-service.ts'), 'utf8');
   // Never disables Firebase Auth accounts

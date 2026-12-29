@@ -71,6 +71,7 @@ import { billingPost } from '../../lib/billing';
 import { clearAllPortalCaches } from '../../lib/portalDataCache';
 import { clearAcademicSyncMemoryCache } from '../../lib/academicSyncEngine';
 import AccountSignInMethods from '../../components/portal/AccountSignInMethods';
+import TimeZoneSettingsCard from '../../components/settings/TimeZoneSettingsCard';
 import { isSyntheticLocalEmail } from '../../../api/_lib/student-google-auth-core';
 
 type SettingsTab = 'profile' | 'appearance' | 'security' | 'notifications';
@@ -1373,6 +1374,9 @@ export const PortalSettings: React.FC<PortalSettingsProps> = ({
               </div>
             </section>
           </form>
+
+          {/* TIME ZONE & REGION SETTINGS */}
+          {!effectiveAuth.isMasquerading && <TimeZoneSettingsCard />}
 
           {/* ACCOUNT & SIGN-IN METHODS (Verified Email + Google Account Linking for all roles) */}
           {!effectiveAuth.isMasquerading && (

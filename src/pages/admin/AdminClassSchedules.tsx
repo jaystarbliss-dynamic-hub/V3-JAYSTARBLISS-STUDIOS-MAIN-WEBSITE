@@ -1,19 +1,20 @@
 import React, { useCallback, useEffect, useState, useMemo } from 'react';
-import { 
-  CalendarDays, CheckCircle2, Clock3, Edit3, Loader2, Plus, 
+import {
+  CalendarDays, CheckCircle2, Clock3, Edit3, Loader2, Plus,
   RefreshCw, School, Users, User, Trash2, XCircle, Search,
   Eye, Calendar, AlertTriangle, Check, Layers,
   Copy, ChevronDown, ChevronRight, Split, ChevronUp,
-  Video, ExternalLink, Link2
+  Video, ExternalLink, Link2, Globe, ShieldAlert
 } from 'lucide-react';
 import SEO from '../../components/ui/SEO';
 import { LearningOperationsWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
 import { db, auth, getDatabaseHeaders } from '../../lib/firebase';
-import { 
-  collection, getDocs, doc, updateDoc, 
-  query, where, writeBatch, serverTimestamp, orderBy, limit 
+import {
+  collection, getDocs, doc, updateDoc,
+  query, where, writeBatch, serverTimestamp, orderBy, limit
 } from 'firebase/firestore';
 import { useToast } from '../../contexts/ToastContext';
+import { useTimeZone } from '../../contexts/TimeZoneContext';
 import { resolveRealName, formatTutorDropdownLabel } from '../../utils/userNames';
 import { CANONICAL_CLASSES, normalizeClassList, normalizeClassName } from '../../lib/classes';
 import { migrateAllFirestoreClasses } from '../../lib/classMigration';
@@ -28,6 +29,14 @@ import {
   getLagosNowParts,
   normalizeScheduleWithAuthoritativeStatus,
 } from '../../lib/scheduleEngine';
+import {
+  ORG_DEFAULT_TIME_ZONE,
+  getSupportedTimeZoneOptions,
+  projectScheduleToViewerTimeZone,
+} from '../../../api/_lib/timezone-core';
+import ScheduleConflictResolutionPanel, {
+  type ConflictScheduleRecord,
+} from '../../components/admin/ScheduleConflictResolutionPanel';
 
 const CLASS_OPTIONS: string[] = [...CANONICAL_CLASSES];
 
@@ -106,6 +115,13 @@ interface ScheduleOccurrence {
   tutorName?: string;
   tutorId?: string;
   status: string;
+  scheduleTimeZone?: string;
+  startAtIso?: string;
+  endAtIso?: string;
+  hasPendingConflict?: boolean;
+  conflictState?: string;
+  conflictDetails?: Record<string, any> | null;
+  pendingConflictEdit?: Record<string, any> | null;
   targetType: TargetType;
   schoolId?: string;
   schoolName?: string;
@@ -243,6 +259,10 @@ const addDaysToDateStr = (dateStr: string, daysToAdd: number): string => {
 
 const AdminClassSchedules: React.FC = () => {
   const { toast } = useToast();
+  const { effectiveTimeZone, effectiveTimeZoneAbbr, orgDefaultTimeZone } = useTimeZone();
+  const [adminViewTab, setAdminViewTab] = useState<'timetables' | 'conflicts'>('timetables');
+  const [conflictedSchedules, setConflictedSchedules] = useState<ConflictScheduleRecord[]>([]);
+  const tzOptions = useMemo(() => getSupportedTimeZoneOptions(), []);
   const [schools, setSchools] = useState<SchoolItem[]>([]);
   const [parents, setParents] = useState<ParentItem[]>([]);
   const [individuals, setIndividuals] = useState<IndividualItem[]>([]);
@@ -315,6 +335,7 @@ const AdminClassSchedules: React.FC = () => {
     startDate: string;
     recurring: boolean;
     weeks: string;
+    scheduleTimeZone: string;
   }>({
     targetType: 'school',
     schoolId: '',
@@ -338,7 +359,8 @@ const AdminClassSchedules: React.FC = () => {
     meetingLink: '',
     startDate: getLagosNowParts().dateKey,
     recurring: true,
-    weeks: '12'
+    weeks: '12',
+    scheduleTimeZone: ORG_DEFAULT_TIME_ZONE,
   });
 
   // Load all schedules and directory data directly from Firestore
@@ -367,10 +389,15 @@ const AdminClassSchedules: React.FC = () => {
           if (token) {
             try {
               const allApiRows: any[] = [];
+              const allConflictRows: any[] = [];
               let cursor: string | null = null;
               let pageGuard = 0;
               do {
-                const qs = new URLSearchParams({ limit: '300' });
+                const qs = new URLSearchParams({
+                  limit: '300',
+                  includeConflicted: 'true',
+                  viewerTimeZone: effectiveTimeZone,
+                });
                 if (cursor) qs.set('cursor', cursor);
                 const res = await fetch(`/.netlify/functions/class-schedules?${qs.toString()}`, {
                   headers: { Authorization: `Bearer ${token}`, ...getDatabaseHeaders() },
@@ -380,14 +407,17 @@ const AdminClassSchedules: React.FC = () => {
                 if (Array.isArray(payload?.schedules)) {
                   allApiRows.push(...payload.schedules);
                 }
+                if (Array.isArray(payload?.conflictedSchedules)) {
+                  allConflictRows.push(...payload.conflictedSchedules);
+                }
                 cursor = payload?.pagination?.hasMore ? payload?.pagination?.nextCursor || null : null;
                 pageGuard += 1;
                 if (!payload?.pagination?.hasMore && pageGuard === 1) {
-                  return { fromApi: true, rows: allApiRows };
+                  return { fromApi: true, rows: allApiRows, conflicts: allConflictRows };
                 }
               } while (cursor && pageGuard < 3);
-              if (allApiRows.length > 0) {
-                return { fromApi: true, rows: allApiRows };
+              if (allApiRows.length > 0 || allConflictRows.length > 0) {
+                return { fromApi: true, rows: allApiRows, conflicts: allConflictRows };
               }
             } catch {
               // Fall back to bounded Firestore query when offline/API unavailable
@@ -396,9 +426,14 @@ const AdminClassSchedules: React.FC = () => {
           const fallbackSnap = await getDocs(
             query(collection(db, 'classSchedules'), orderBy('date', 'desc'), limit(350))
           ).catch(() => ({ docs: [] } as any));
+          const allFallback = fallbackSnap.docs.map((d: any) => ({ id: d.id, ...(d.data() || {}) }));
           return {
             fromApi: false,
-            rows: fallbackSnap.docs.map((d: any) => ({ id: d.id, ...(d.data() || {}) })),
+            rows: allFallback,
+            conflicts: allFallback.filter(
+              (r: any) =>
+                String(r.status || '').toUpperCase() === 'CONFLICTED' || Boolean(r.hasPendingConflict)
+            ),
           };
         })(),
         getDocs(query(collection(db, 'tutors'), limit(200))).catch(() => ({ docs: [] } as any)),
@@ -607,10 +642,27 @@ const AdminClassSchedules: React.FC = () => {
         }) as unknown as ScheduleOccurrence;
       });
 
+      // Deduplicate and hydrate admin conflict queue
+      const conflictById = new Map<string, ConflictScheduleRecord>();
+      for (const c of (schedResult as any)?.conflicts || []) {
+        if (c?.id) conflictById.set(c.id, c as ConflictScheduleRecord);
+      }
+      for (const occ of rawOccurrences) {
+        if (String(occ.status || '').toUpperCase() === 'CONFLICTED' || occ.hasPendingConflict) {
+          conflictById.set(occ.id, occ as unknown as ConflictScheduleRecord);
+        }
+      }
+      setConflictedSchedules(Array.from(conflictById.values()));
+
+      // Keep active timetable groups clean (quarantined CONFLICTED records live in the Conflict Queue)
+      const activeOccurrences = rawOccurrences.filter(
+        (occ) => String(occ.status || '').toUpperCase() !== 'CONFLICTED'
+      );
+
       // Deduplicate identical occurrences on same group, date, time slot, and combined classes if any legacy duplicates exist
       const groupMap = new Map<string, ScheduleGroup>();
 
-      rawOccurrences.forEach(occ => {
+      activeOccurrences.forEach(occ => {
         const groupId = occ.scheduleGroupId || occ.id;
         if (!groupMap.has(groupId)) {
           groupMap.set(groupId, {
@@ -684,7 +736,7 @@ const AdminClassSchedules: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [toast, effectiveTimeZone]);
 
   useEffect(() => {
     void load();
@@ -778,7 +830,8 @@ const AdminClassSchedules: React.FC = () => {
       meetingLink: '',
       startDate: new Date().toISOString().slice(0, 10),
       recurring: true,
-      weeks: '12'
+      weeks: '12',
+      scheduleTimeZone: orgDefaultTimeZone || ORG_DEFAULT_TIME_ZONE,
     });
     setShowForm(true);
   };
@@ -847,7 +900,8 @@ const AdminClassSchedules: React.FC = () => {
       meetingLink: firstOcc?.meetingLink || '',
       startDate: distinctDates[0] || firstOcc?.date || getLagosNowParts().dateKey,
       recurring: calculatedWeeks > 1 || distinctDates.length > 1,
-      weeks: String(calculatedWeeks || 12)
+      weeks: String(calculatedWeeks || 12),
+      scheduleTimeZone: firstOcc?.scheduleTimeZone || orgDefaultTimeZone || ORG_DEFAULT_TIME_ZONE,
     });
     setShowForm(true);
   };
@@ -977,30 +1031,27 @@ const AdminClassSchedules: React.FC = () => {
       const scheduleGroupId = editing?.scheduleGroupId || `grp-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
       const targetClasses = form.targetType === 'school' ? resolvedClasses : [];
 
-      // 1. If editing, purge old occurrences
+      // 1. If editing an existing series, delete ONLY non-historical occurrences via authoritative server API (releases slot locks cleanly and preserves completed/attended history)
       if (editing) {
-        try {
-          const oldSnap = await getDocs(query(collection(db, 'classSchedules'), where('scheduleGroupId', '==', scheduleGroupId)));
-          const idsToDelete = new Set<string>();
-          oldSnap.docs.forEach(d => idsToDelete.add(d.id));
-          editing.occurrences.forEach(occ => idsToDelete.add(occ.id));
-
-          const delArray = Array.from(idsToDelete);
-          for (let i = 0; i < delArray.length; i += 300) {
-            const chunk = delArray.slice(i, i + 300);
-            const batch = writeBatch(db);
-            chunk.forEach(id => batch.delete(doc(db, 'classSchedules', id)));
-            await batch.commit();
+        const firstOld = editing.occurrences[0];
+        if (firstOld) {
+          try {
+            await deleteScheduleWithScope({
+              scheduleId: firstOld.id,
+              scheduleGroupId,
+              scope: 'SERIES',
+            });
+          } catch (delErr) {
+            console.warn('Error clearing non-historical occurrences prior to series update:', delErr);
           }
-        } catch (delErr) {
-          console.warn('Error purging old occurrences prior to update:', delErr);
         }
       }
 
-      // 2. Generate occurrences across selected days and weeks (TIMEZONE-NEUTRAL)
+      // 2. Generate occurrences across selected days and weeks in the chosen scheduling time zone
       const [startYear, startMonth, startDay] = form.startDate.split('-').map(Number);
       const baseUtc = new Date(Date.UTC(startYear, startMonth - 1, startDay, 12, 0, 0));
-      const startDayOfWeek = baseUtc.getUTCDay(); // 0 = Sun, 1 = Mon, 2 = Tue, 3 = Wed, 4 = Thu, 5 = Fri, 6 = Sat
+      const startDayOfWeek = baseUtc.getUTCDay();
+      const chosenTimeZone = form.scheduleTimeZone || orgDefaultTimeZone || ORG_DEFAULT_TIME_ZONE;
 
       const dayNameToIndex: Record<string, number> = {
         'Sunday': 0, 'Monday': 1, 'Tuesday': 2, 'Wednesday': 3, 'Thursday': 4, 'Friday': 5, 'Saturday': 6
@@ -1011,29 +1062,25 @@ const AdminClassSchedules: React.FC = () => {
       for (let w = 0; w < numWeeks; w++) {
         for (const dayEntry of activeDays) {
           const targetDayIdx = dayNameToIndex[dayEntry.dayName] ?? 1;
-          
+
           let dayOffset = targetDayIdx - startDayOfWeek;
           if (dayOffset < 0) {
             dayOffset += 7;
           }
-          
+
           const totalDaysFromBase = (w * 7) + dayOffset;
           const dateStr = addDaysToDateStr(form.startDate, totalDaysFromBase);
 
           if (form.targetType === 'school') {
-            // For school: generate EXACTLY ONE occurrence document per slot group (combined classes)
-            const slotsToUse = form.slotGroups.length > 0 
-              ? form.slotGroups 
+            const slotsToUse = form.slotGroups.length > 0
+              ? form.slotGroups
               : [{ id: 'default', classes: targetClasses, startTime: dayEntry.startTime, endTime: dayEntry.endTime, label: targetClasses.join(' & ') }];
 
             for (let sIdx = 0; sIdx < slotsToUse.length; sIdx++) {
               const slot = slotsToUse[sIdx];
               const slotClasses = slot.classes.length > 0 ? slot.classes : targetClasses;
               const slotClassLabel = slot.label || slotClasses.join(' & ');
-              
-              // ONE single document ID per slot on that date (NO duplicate rows!)
               const occId = `${scheduleGroupId}-w${w}-${dayEntry.dayName.slice(0, 3)}-slot${sIdx}`;
-
               const linkInfo = validateMeetingLink(form.meetingLink);
               const cleanMeetingUrl = form.meetingLink.trim() ? linkInfo.normalizedUrl : '';
 
@@ -1052,13 +1099,14 @@ const AdminClassSchedules: React.FC = () => {
                   dayOfWeek: dayEntry.dayName,
                   startTime: slot.startTime,
                   endTime: slot.endTime,
+                  scheduleTimeZone: chosenTimeZone,
                   daySessionStartTime: dayEntry.startTime,
                   daySessionEndTime: dayEntry.endTime,
                   status: 'SCHEDULED',
                   targetType: 'school',
                   schoolId: form.schoolId || '',
                   schoolName: selectedSchool?.name || 'Partner School',
-                  classLevel: slotClasses.join(' & '), // Combined class label
+                  classLevel: slotClasses.join(' & '),
                   classLevels: targetClasses,
                   combinedClasses: slotClasses,
                   slotLabel: slotClassLabel,
@@ -1089,6 +1137,7 @@ const AdminClassSchedules: React.FC = () => {
                 dayOfWeek: dayEntry.dayName,
                 startTime: dayEntry.startTime,
                 endTime: dayEntry.endTime,
+                scheduleTimeZone: chosenTimeZone,
                 daySessionStartTime: dayEntry.startTime,
                 daySessionEndTime: dayEntry.endTime,
                 status: 'SCHEDULED',
@@ -1105,7 +1154,6 @@ const AdminClassSchedules: React.FC = () => {
               }
             });
           } else {
-            // Private Student (Independent or Parent-Enrolled)
             const occId = `${scheduleGroupId}-w${w}-${dayEntry.dayName.slice(0, 3)}`;
             const linkInfo = validateMeetingLink(form.meetingLink);
             const cleanMeetingUrl = form.meetingLink.trim() ? linkInfo.normalizedUrl : '';
@@ -1124,6 +1172,7 @@ const AdminClassSchedules: React.FC = () => {
                 dayOfWeek: dayEntry.dayName,
                 startTime: dayEntry.startTime,
                 endTime: dayEntry.endTime,
+                scheduleTimeZone: chosenTimeZone,
                 daySessionStartTime: dayEntry.startTime,
                 daySessionEndTime: dayEntry.endTime,
                 status: 'SCHEDULED',
@@ -1145,26 +1194,49 @@ const AdminClassSchedules: React.FC = () => {
         }
       }
 
-      // 3. Batch write all occurrences in safe chunks of 300
-      for (let i = 0; i < newOccDocs.length; i += 300) {
-        const chunk = newOccDocs.slice(i, i + 300);
-        const batch = writeBatch(db);
-        chunk.forEach(item => {
-          const cleanData = Object.fromEntries(
-            Object.entries(item.data).filter(([_, v]) => v !== undefined)
-          );
-          batch.set(doc(db, 'classSchedules', item.id), cleanData);
-        });
-        await batch.commit();
+      // 3. Submit through authoritative conflict-safe server endpoint (atomic Firestore transactions + slot locks)
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) {
+        throw new Error('Administrator authentication is required to save timetables.');
       }
 
-      const activeDaysNames = activeDays.map(d => `${d.dayName} (${format12Hour(d.startTime)})`).join(', ');
-      toast.success(
-        editing 
-          ? `Updated timetable series (${activeDaysNames} • ${numWeeks} weeks).` 
-          : `Generated timetable with ${newOccDocs.length} total sessions across ${numWeeks} weeks.`
-      );
-      
+      const apiRes = await fetch('/.netlify/functions/class-schedules', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          ...getDatabaseHeaders(),
+        },
+        body: JSON.stringify({
+          scheduleGroupId,
+          scheduleTimeZone: chosenTimeZone,
+          occurrences: newOccDocs.map((item) =>
+            Object.fromEntries(Object.entries(item.data).filter(([_, v]) => v !== undefined))
+          ),
+        }),
+      });
+      const apiPayload = await apiRes.json().catch(() => ({}));
+      if (!apiRes.ok) {
+        throw new Error(apiPayload?.error || `Unable to save schedule (HTTP ${apiRes.status}).`);
+      }
+
+      const confirmedCount = Number(apiPayload?.confirmedCount ?? newOccDocs.length);
+      const conflictedCount = Number(apiPayload?.conflictedCount ?? 0);
+
+      if (conflictedCount > 0) {
+        toast.info(
+          `${confirmedCount} session(s) confirmed; ${conflictedCount} conflicting session(s) were quarantined in the Conflict Queue without overwriting existing bookings.`
+        );
+        setAdminViewTab('conflicts');
+      } else {
+        const activeDaysNames = activeDays.map(d => `${d.dayName} (${format12Hour(d.startTime)})`).join(', ');
+        toast.success(
+          editing
+            ? `Updated timetable series (${activeDaysNames} • ${numWeeks} weeks · ${chosenTimeZone}).`
+            : `Generated timetable with ${confirmedCount} confirmed sessions across ${numWeeks} weeks (${chosenTimeZone}).`
+        );
+      }
+
       setShowForm(false);
       setEditing(null);
       await load();
@@ -1184,13 +1256,33 @@ const AdminClassSchedules: React.FC = () => {
     }));
   };
 
-  // Update status of single occurrence directly in Firestore
+  // Update status of single occurrence via authoritative server endpoint (frees slot locks on cancel/absent)
   const setStatus = async (occId: string, newStatus: string) => {
     try {
-      await updateDoc(doc(db, 'classSchedules', occId), { 
-        status: newStatus,
-        updatedAt: serverTimestamp()
-      });
+      const token = await auth.currentUser?.getIdToken();
+      if (token) {
+        const res = await fetch('/.netlify/functions/class-schedules', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+            ...getDatabaseHeaders(),
+          },
+          body: JSON.stringify({
+            scheduleId: occId,
+            status: newStatus,
+          }),
+        });
+        const payload = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(payload?.error || 'Unable to update session status.');
+        }
+      } else {
+        await updateDoc(doc(db, 'classSchedules', occId), {
+          status: newStatus,
+          updatedAt: serverTimestamp(),
+        });
+      }
       setGroups(prev => prev.map(g => ({
         ...g,
         occurrences: g.occurrences.map(s => s.id === occId ? { ...s, status: newStatus } : s)
@@ -1266,30 +1358,49 @@ const AdminClassSchedules: React.FC = () => {
 
     setSaving(true);
     try {
-      const updateData: any = {
-        date: occEditForm.date,
-        dayOfWeek: getLagosDayOfWeek(occEditForm.date),
-        startTime: occEditForm.startTime,
-        endTime: occEditForm.endTime,
-        meetingLink: cleanMeetingLink,
-        tutorName: occEditForm.tutorName,
-        status: occEditForm.status,
-        updatedAt: serverTimestamp()
-      };
-
-      await updateDoc(doc(db, 'classSchedules', editingOcc.id), updateData);
-      const normalizedOcc = normalizeScheduleWithAuthoritativeStatus({
-        ...editingOcc,
-        ...updateData,
-      }) as unknown as ScheduleOccurrence;
-
-      setGroups(prev => prev.map(g => ({
-        ...g,
-        occurrences: g.occurrences.map(s => s.id === editingOcc.id ? normalizedOcc : s)
-      })));
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) throw new Error('Administrator authentication is required.');
+      const matchedTutor = tutors.find(
+        (t) => t.name.toLowerCase() === occEditForm.tutorName.trim().toLowerCase()
+      );
+      const res = await fetch('/.netlify/functions/class-schedules', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          ...getDatabaseHeaders(),
+        },
+        body: JSON.stringify({
+          scheduleId: editingOcc.id,
+          date: occEditForm.date,
+          startTime: occEditForm.startTime,
+          endTime: occEditForm.endTime,
+          scheduleTimeZone: editingOcc.scheduleTimeZone || orgDefaultTimeZone || ORG_DEFAULT_TIME_ZONE,
+          meetingLink: cleanMeetingLink,
+          tutorId: matchedTutor?.id || editingOcc.tutorId || '',
+          tutorName: occEditForm.tutorName,
+          status: occEditForm.status,
+          editScope: 'SINGLE',
+        }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (res.status === 409 && payload?.conflict) {
+        toast.info(
+          payload?.error ||
+            'Conflicting edit detected. The existing confirmed booking was preserved and the proposed change was queued in the Conflict Resolution Centre.'
+        );
+        setEditingOcc(null);
+        setAdminViewTab('conflicts');
+        await load();
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(payload?.error || 'Failed to update session.');
+      }
 
       toast.success('Session date and time updated successfully.');
       setEditingOcc(null);
+      await load();
     } catch (err) {
       console.error('Save session error:', err);
       toast.error(err instanceof Error ? err.message : 'Failed to update session.');
@@ -1408,7 +1519,66 @@ const AdminClassSchedules: React.FC = () => {
         }
       />
 
+      {/* Active Timetables vs Conflict Resolution Centre Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1220] p-1 shadow-2xs">
+          <button
+            type="button"
+            onClick={() => setAdminViewTab('timetables')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+              adminViewTab === 'timetables'
+                ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            Active Timetables ({groups.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setAdminViewTab('conflicts')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+              adminViewTab === 'conflicts'
+                ? 'bg-[#B91C1C] text-white'
+                : conflictedSchedules.length > 0
+                  ? 'text-[#B91C1C] hover:bg-red-50 dark:hover:bg-red-950/30'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <ShieldAlert size={13} />
+            <span>Conflict Queue</span>
+            {conflictedSchedules.length > 0 && (
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] font-black ${
+                  adminViewTab === 'conflicts'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300'
+                }`}
+              >
+                {conflictedSchedules.length}
+              </span>
+            )}
+          </button>
+        </div>
+
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-800">
+          <Globe size={12} className="text-[#B91C1C]" />
+          <span>
+            Viewing in {effectiveTimeZone} ({effectiveTimeZoneAbbr})
+          </span>
+        </span>
+      </div>
+
+      {adminViewTab === 'conflicts' && (
+        <ScheduleConflictResolutionPanel
+          conflicts={conflictedSchedules}
+          tutors={tutors}
+          loading={loading}
+          onRefresh={load}
+        />
+      )}
+
       {/* Filter Controls Bar */}
+      {adminViewTab === 'timetables' && (
       <div className="bg-white dark:bg-[#0c1220] rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-wrap items-center gap-3">
         <div className="flex-1 min-w-[220px] relative">
           <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -1447,6 +1617,7 @@ const AdminClassSchedules: React.FC = () => {
           )}
         </div>
       </div>
+      )}
 
       {/* CREATE / EDIT TIMETABLE FORM MODAL */}
       {showForm && (
@@ -2007,6 +2178,76 @@ const AdminClassSchedules: React.FC = () => {
                 </div>
               </div>
             </div>
+
+            {/* Scheduling Time Zone & Multi-Zone Preview */}
+            <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950/60 p-4 space-y-3 mt-3">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                <div className="md:col-span-6">
+                  <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 mb-1">
+                    <Globe size={13} className="text-[#B91C1C]" />
+                    Scheduling Time Zone (IANA Authoritative Zone)
+                  </label>
+                  <select
+                    value={form.scheduleTimeZone}
+                    onChange={e => setForm({ ...form, scheduleTimeZone: e.target.value })}
+                    className={inputClass}
+                  >
+                    {tzOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="md:col-span-6 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Recurring classes stay anchored to this local wall-clock time across DST changes. Each student, parent, and tutor automatically sees the exact equivalent instant in their own time zone.
+                </div>
+              </div>
+
+              {form.daySchedules.find((d) => d.active) && form.startDate && (() => {
+                const sampleDay = form.daySchedules.find((d) => d.active)!;
+                const previewZones = Array.from(
+                  new Set([
+                    form.scheduleTimeZone || ORG_DEFAULT_TIME_ZONE,
+                    effectiveTimeZone,
+                    'Africa/Lagos',
+                    'Europe/London',
+                    'America/New_York',
+                  ])
+                ).slice(0, 4);
+                return (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 pt-1">
+                    {previewZones.map((tz) => {
+                      const proj = projectScheduleToViewerTimeZone(
+                        {
+                          date: form.startDate,
+                          startTime: sampleDay.startTime,
+                          endTime: sampleDay.endTime,
+                          scheduleTimeZone: form.scheduleTimeZone || ORG_DEFAULT_TIME_ZONE,
+                        },
+                        tz
+                      );
+                      return (
+                        <div
+                          key={tz}
+                          className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 px-3 py-2 text-[11px]"
+                        >
+                          <p className="font-mono font-bold text-slate-700 dark:text-slate-200 truncate">
+                            {tz} ({proj.displayTimeZoneAbbr})
+                          </p>
+                          <p className="text-slate-600 dark:text-slate-300 font-semibold mt-0.5">
+                            {proj.displayTimeRange12}
+                          </p>
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                            {proj.displayFormattedDate}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+            </div>
           </div>
 
           {/* 4. COMBINE CLASSES INTO CUSTOM TIME SLOTS (School audience) */}
@@ -2177,6 +2418,7 @@ const AdminClassSchedules: React.FC = () => {
       )}
 
       {/* SCHEDULES GROUP CARDS LIST VIEW (COLLAPSED LIST BY DEFAULT) */}
+      {adminViewTab === 'timetables' && (
       <div className="space-y-4">
         {loading ? (
           <div className="bg-white dark:bg-[#0c1220] rounded-3xl p-12 text-center text-xs text-slate-400 border border-slate-200/80 dark:border-slate-800">
@@ -2566,6 +2808,7 @@ const AdminClassSchedules: React.FC = () => {
           })
         )}
       </div>
+      )}
 
       {/* MODAL: EDIT SINGLE OCCURRENCE */}
       {editingOcc && (

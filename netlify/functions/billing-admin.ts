@@ -12,6 +12,10 @@ import {
 } from "../../api/_lib/billing";
 import { FieldValue } from "firebase-admin/firestore";
 import {
+  hasStructuredEmbeddedEnrollments,
+  shouldSynthesizeActiveConfiguredProgramme,
+} from "../../api/_lib/billing-account-hygiene";
+import {
   buildBrandedEmailHtml,
   buildPlainTextEmail,
   createPortalNotification,
@@ -58,8 +62,9 @@ import {
 } from "../../api/_lib/school-programme-entitlement";
 import {
   allocateProgrammeTutorEarningsForPayment,
-  programHasConfiguredTutorAssignments,
+  reallocatePaymentTutorEarnings,
   reverseProgrammeTutorEarningsForPayment,
+  updateProgrammeEnrollmentTutorAssignment,
 } from "../../api/_lib/programme-tutor-earnings-service";
 import {
   classifyProgrammeBillingSource,
@@ -81,11 +86,16 @@ import {
   buildProgrammeDedupKeys,
   computeFeeAgreementChange,
   isNonBillableOrHistoricalProgramme,
+  mergeNonEmptyStudentDocs,
   resolveAuthoritativeNextDueDate,
   resolveCanonicalProgrammeFee,
   resolveEarliestPayableDueDate,
   resolveParentDisplayPaymentStatus,
 } from "../../api/_lib/parent-billing-resolver";
+import {
+  evaluateAutomaticSeriesBillingRollover,
+  resolveStudentSeriesBillingState,
+} from "../../api/_lib/series-billing-progression";
 import { randomUUID } from "node:crypto";
 
 const tokenFromEvent = (event: any) => {
@@ -116,6 +126,14 @@ export const handler: Handler = async event => {
     if (!isSuperAdmin && (!isPrivilegedRole(adminRole) || !isActiveRecord(adminUser))) {
       return response(403, { error: "Administrator privileges are required." });
     }
+
+    const actorName = String(
+      (adminUser as any)?.fullName ||
+        (adminUser as any)?.name ||
+        email ||
+        decoded.email ||
+        "Administrator"
+    );
 
     const body = JSON.parse(event.body || "{}");
     const action = String(body.action || "").toLowerCase();
@@ -721,7 +739,7 @@ export const handler: Handler = async event => {
             sentAt: nowIso,
           },
         });
-        portalNotificationSent = Boolean(portalRes.notificationCreated);
+        portalNotificationSent = Boolean(portalRes.notificationId);
         portalNotificationId = portalRes.notificationId || null;
       } catch (portalErr) {
         console.error("[billing-admin] Portal payment reminder error:", portalErr);
@@ -825,6 +843,64 @@ export const handler: Handler = async event => {
 
       const paymentRef = adminDb.collection("payments").doc(resolvedPaymentId);
       const enrollmentRef = resolvedEnrollmentId ? adminDb.collection("enrollment_requests").doc(resolvedEnrollmentId) : null;
+
+      const prePaySnap = await paymentRef.get();
+      if (!prePaySnap.exists) return response(404, { error: "Payment record was not found." });
+      const prePay = prePaySnap.data() || {};
+      const isSchoolPayment =
+        String(prePay.role || "").toLowerCase() === "school" ||
+        (Boolean(prePay.schoolId) && !prePay.parentId && String(prePay.billingResponsibility || "").toUpperCase() !== "STUDENT_SELF_FUNDED");
+
+      // Non-school programme payments MUST use the authoritative programme-isolated assignment & audited reallocation flow
+      if (
+        !isSchoolPayment &&
+        (prePay.programmeTutorEarningsAllocated === true ||
+          Boolean(prePay.tutorAllocationModel) ||
+          String(prePay.tutorAllocationStatus || "").toUpperCase() === "REQUIRES_ADMIN_REVIEW" ||
+          Boolean(prePay.programmeEnrollmentId))
+      ) {
+        const targetStudentId = studentId || String(prePay.studentId || "").trim();
+        const targetProgramId = String(body.programId || prePay.programId || "").trim() || null;
+        const targetEnrollmentId = String(body.programmeEnrollmentId || prePay.programmeEnrollmentId || "").trim() || null;
+        const requestedPayoutRate =
+          body.tutorPayoutRate !== undefined && body.tutorPayoutRate !== null && String(body.tutorPayoutRate).trim() !== ""
+            ? Number(body.tutorPayoutRate)
+            : undefined;
+        if (targetStudentId && (targetProgramId || targetEnrollmentId)) {
+          await updateProgrammeEnrollmentTutorAssignment(adminDb, {
+            studentId: targetStudentId,
+            programmeEnrollmentId: targetEnrollmentId,
+            programId: targetProgramId,
+            programTitle: String(prePay.programTitle || prePay.plan || "").trim() || null,
+            tutorId,
+            tutorName: String(tutor.name || tutor.displayName || tutor.email || tutorId),
+            tutorEmail: String(tutor.email || ""),
+            tutorPayoutRate: requestedPayoutRate,
+            actorUid: decoded.uid,
+            actorName: String((adminUser as any)?.fullName || (adminUser as any)?.name || email || "Administrator"),
+            actorEmail: email,
+            notes: String(body.reason || "Updated via payment tutor assignment").trim(),
+          });
+        }
+        const reallocated = await reallocatePaymentTutorEarnings(adminDb, {
+          paymentReference: resolvedPaymentId,
+          programmeEnrollmentId: targetEnrollmentId,
+          programId: targetProgramId,
+          programTitle: String(prePay.programTitle || prePay.plan || "").trim() || null,
+          studentId: targetStudentId || null,
+          studentName: String(prePay.studentName || prePay.enrollmentStudentName || "Student"),
+          reason: String(body.reason || "Admin tutor assignment / reallocation").trim(),
+          actorUid: decoded.uid,
+          actorName: String((adminUser as any)?.fullName || (adminUser as any)?.name || email || "Administrator"),
+        });
+        return response(200, {
+          assigned: true,
+          reallocated: true,
+          tutorId,
+          studentId: targetStudentId || null,
+          allocation: reallocated.allocation,
+        });
+      }
 
       let alreadyAssigned = false;
       let reassignedFrom: string | null = null;
@@ -1115,7 +1191,6 @@ export const handler: Handler = async event => {
         const studentId = String(body.studentId || "").trim();
         if (!studentId) return response(400, { error: "Student ID is required for student offline payments." });
 
-        // Pre-check if target programme has programme-based tutor percentage splits configured
         const [preIndSnap, preStdSnap] = await Promise.all([
           adminDb.collection("individualStudents").doc(studentId).get(),
           adminDb.collection("students").doc(studentId).get(),
@@ -1126,21 +1201,20 @@ export const handler: Handler = async event => {
           ? preStdSnap.data() || {}
           : {};
         const offlineProgramId = String(
-          body.programId || body.programmeId || preStudentDoc.programId || ""
+          body.programId || body.programmeId || preStudentDoc.currentBillableProgramId || preStudentDoc.programId || ""
         ).trim();
         const offlineProgramTitle = String(
-          body.planName || preStudentDoc.programName || preStudentDoc.plan || preStudentDoc.course || ""
+          body.planName || preStudentDoc.currentBillableProgramTitle || preStudentDoc.programName || preStudentDoc.plan || preStudentDoc.course || ""
         ).trim();
-        const offlineProgrammeSplitConfig = await programHasConfiguredTutorAssignments(adminDb, {
-          programId: offlineProgramId || null,
-          programTitle: offlineProgramTitle || null,
-        });
+        const offlineProgrammeEnrollmentId = String(body.programmeEnrollmentId || "").trim() || null;
+        const offlineExplicitDeliveryMode = String(body.deliveryType || body.teachingMode || "").trim() || null;
         let offlineStudentName = String(
           preStudentDoc.fullName || preStudentDoc.studentName || preStudentDoc.name || body.studentName || "Student"
         );
         let offlineParentId = String(
           body.parentId || preStudentDoc.parentId || preStudentDoc.parentUid || ""
         ).trim();
+        let offlineContractFee = Number(body.contractAmount || 0);
 
         await adminDb.runTransaction(async transaction => {
           const indRef = adminDb.collection("individualStudents").doc(studentId);
@@ -1159,7 +1233,8 @@ export const handler: Handler = async event => {
             throw new Error("STUDENT_NOT_FOUND");
           }
 
-          const contractFee = Number(studentDoc.tuitionFee ?? studentDoc.fee ?? studentDoc.amount ?? body.contractAmount ?? payAmount);
+          const contractFee = Number(body.contractAmount ?? studentDoc.agreedFee ?? studentDoc.tuitionFee ?? studentDoc.fee ?? studentDoc.amount ?? payAmount);
+          offlineContractFee = contractFee > 0 ? contractFee : payAmount;
           const wasPartial = isPartiallyPaidStatus(studentDoc.paymentStatus ?? studentDoc.status);
           const prevPaid = wasPartial
             ? Math.max(0, Number(studentDoc.amountPaid || (contractFee - Number(studentDoc.remainingBalance || contractFee))))
@@ -1175,23 +1250,11 @@ export const handler: Handler = async event => {
           const nextDueObj = new Date(paidDateObj.getTime() + durationWeeks * 7 * 24 * 60 * 60 * 1000);
           const nextDueDateIso = body.nextDueDate ? new Date(String(body.nextDueDate)).toISOString() : nextDueObj.toISOString();
 
-          const resolvedTutorId = String(
-            body.tutorId ||
-            studentDoc.tutorId ||
-            studentDoc.staffId ||
-            studentDoc.assignedTutorId ||
-            studentDoc.assignedStaffId ||
-            studentDoc.instructorId ||
-            ""
-          ).trim();
-          const resolvedTutorName = String(body.tutorName || studentDoc.tutorName || studentDoc.assignedTutorName || "").trim();
           const resolvedParentId = String(body.parentId || studentDoc.parentId || studentDoc.parentUid || "").trim();
           const studentName = String(studentDoc.fullName || studentDoc.studentName || studentDoc.name || body.studentName || "Student");
-          const planName = String(body.planName || studentDoc.programName || studentDoc.plan || studentDoc.course || "Private Tuition");
+          const planName = String(body.planName || studentDoc.currentBillableProgramTitle || studentDoc.programName || studentDoc.plan || studentDoc.course || "Private Tuition");
           offlineStudentName = studentName;
           offlineParentId = resolvedParentId;
-
-          const useProgrammeSplit = Boolean(offlineProgrammeSplitConfig);
 
           const paymentRecord = {
             id: txRef,
@@ -1201,10 +1264,12 @@ export const handler: Handler = async event => {
             parentId: resolvedParentId || null,
             parentName: body.parentName || studentDoc.parentName || "",
             email: studentDoc.parentEmail || studentDoc.email || body.email || "",
-            role: "parent",
-            programId: offlineProgrammeSplitConfig?.programId || offlineProgramId || null,
-            programTitle: offlineProgrammeSplitConfig?.programTitle || planName,
-            planId: studentDoc.programId || "private_tuition",
+            role: resolvedParentId ? "parent" : "student",
+            programmeEnrollmentId: offlineProgrammeEnrollmentId,
+            programId: offlineProgramId || null,
+            programTitle: offlineProgramTitle || planName,
+            deliveryType: offlineExplicitDeliveryMode || studentDoc.deliveryType || null,
+            planId: offlineProgramId || studentDoc.programId || "private_tuition",
             plan: `${planName}${remaining > 0 ? " (Partial Payment)" : ""}`,
             description: notes || `Direct Bank Transfer (${cycle}) for ${studentName}`,
             baseAmount: payAmount,
@@ -1220,21 +1285,21 @@ export const handler: Handler = async event => {
             paymentMethod,
             cycle,
             durationWeeks,
-            tutorId: useProgrammeSplit ? null : (resolvedTutorId || null),
-            tutorName: useProgrammeSplit ? null : (resolvedTutorName || null),
+            tutorId: null,
+            tutorName: null,
             paidAt: paymentDateIso,
             createdAt: new Date().toISOString(),
             paidThrough: nextDueDateIso,
             nextDueDate: nextDueDateIso,
             recordedBy: decoded.uid,
             recordedOffline: true,
-            walletCredited: !useProgrammeSplit && Boolean(resolvedTutorId && payAmount > 0),
-            walletCreditedAmount: !useProgrammeSplit && resolvedTutorId ? payAmount : 0
+            walletCredited: false,
+            walletCreditedAmount: 0,
           };
 
           transaction.create(paymentRef, paymentRecord);
 
-          const studentUpdate = {
+          const studentUpdate: Record<string, any> = {
             tuitionFee: contractFee > 0 ? contractFee : payAmount,
             amount: contractFee > 0 ? contractFee : payAmount,
             amountPaid: cumulativePaid,
@@ -1246,43 +1311,51 @@ export const handler: Handler = async event => {
             nextDueDate: nextDueDateIso,
             paidThrough: nextDueDateIso,
             lastPaymentReference: txRef,
-            ...(resolvedTutorId ? { tutorId: resolvedTutorId, assignedTutorId: resolvedTutorId } : {}),
-            ...(resolvedTutorName ? { tutorName: resolvedTutorName, assignedTutorName: resolvedTutorName } : {}),
             updatedAt: new Date().toISOString()
           };
 
           if (indSnap.exists) transaction.set(indRef, studentUpdate, { merge: true });
           if (stdSnap.exists) transaction.set(stdRef, studentUpdate, { merge: true });
-
-          if (!useProgrammeSplit && resolvedTutorId && payAmount > 0) {
-            transaction.set(adminDb.collection("staffWallets").doc(resolvedTutorId), {
-              availableBalance: FieldValue.increment(payAmount),
-              lifetimeEarned: FieldValue.increment(payAmount),
-              updatedAt: new Date().toISOString()
-            }, { merge: true });
-          }
         });
 
-        if (offlineProgrammeSplitConfig && payAmount > 0) {
-          await allocateProgrammeTutorEarningsForPayment(adminDb, {
+        let allocationResult: any = null;
+        if (payAmount > 0) {
+          allocationResult = await allocateProgrammeTutorEarningsForPayment(adminDb, {
             paymentReference: txRef,
-            programId: offlineProgrammeSplitConfig.programId,
-            programTitle: offlineProgrammeSplitConfig.programTitle,
+            programmeEnrollmentId: offlineProgrammeEnrollmentId,
+            programId: offlineProgramId || null,
+            programTitle: offlineProgramTitle || null,
             studentId,
             studentName: offlineStudentName,
             payerId: offlineParentId || studentId,
-            payerRole: "parent",
+            payerRole: offlineParentId ? "parent" : "student",
             paidAmount: payAmount,
+            contractAmount: offlineContractFee > 0 ? offlineContractFee : payAmount,
+            explicitDeliveryMode: offlineExplicitDeliveryMode,
             currency: "NGN",
             paymentSource: "ADMIN_OFFLINE_PAYMENT",
             paidAt: paymentDateIso,
-            preResolvedConfig: offlineProgrammeSplitConfig,
           }).catch((err) => {
             console.error("[billing-admin] Programme tutor earnings allocation failed on offline payment:", err);
+            return null;
           });
         }
 
-        return response(200, { recorded: true, reference: txRef, status: resultingStatus, remainingBalance: resultingRemainingBalance });
+        return response(200, {
+          recorded: true,
+          reference: txRef,
+          status: resultingStatus,
+          remainingBalance: resultingRemainingBalance,
+          tutorAllocation: allocationResult
+            ? {
+                allocated: allocationResult.allocated,
+                allocationModel: allocationResult.allocationModel || null,
+                totalAllocatedAmount: allocationResult.totalAllocatedAmount,
+                requiresAdminReview: allocationResult.requiresAdminReview,
+                reviewReason: allocationResult.reviewReason || null,
+              }
+            : null,
+        });
       }
     }
 
@@ -1331,6 +1404,8 @@ export const handler: Handler = async event => {
         studentName?: string | null;
         payerId?: string | null;
         payerRole?: string;
+        contractAmount?: number;
+        explicitDeliveryMode?: string | null;
       } | null = null;
       let notifyUid = "";
       let notifyEmail = "";
@@ -1918,6 +1993,8 @@ export const handler: Handler = async event => {
             studentName: String(eData.studentName || "Student"),
             payerId: studentUid || null,
             payerRole: "student",
+            contractAmount: computed.subscriptionPatch.amount || contractAmount,
+            explicitDeliveryMode: String(body.deliveryType || body.teachingMode || eData.deliveryType || eData.teachingMode || "").trim() || null,
           };
           resultSummary = {
             reference,
@@ -2276,6 +2353,8 @@ export const handler: Handler = async event => {
             studentName: childName || String(parentData.fullName || parentData.name || "Family Learner"),
             payerId: targetId,
             payerRole: "parent",
+            contractAmount: computed.subscriptionPatch.amount || contractAmount,
+            explicitDeliveryMode: String(body.deliveryType || body.teachingMode || reqEnrData?.deliveryType || reqEnrData?.teachingMode || "").trim() || null,
           };
           resultSummary = {
             reference,
@@ -2459,6 +2538,8 @@ export const handler: Handler = async event => {
             studentName,
             payerId: targetId,
             payerRole: "student",
+            contractAmount: computed.subscriptionPatch.amount || contractAmount,
+            explicitDeliveryMode: String(body.deliveryType || body.teachingMode || sData?.deliveryType || sData?.teachingMode || "").trim() || null,
           };
           resultSummary = {
             reference,
@@ -2472,17 +2553,20 @@ export const handler: Handler = async event => {
       });
 
       // Automatically allocate programme-based tutor earnings for non-school confirmed payments
-      if (targetType !== "SCHOOL" && manualProgrammeMeta && payAmount > 0) {
+      const resolvedManualMeta = manualProgrammeMeta as any;
+      if (targetType !== "SCHOOL" && resolvedManualMeta && payAmount > 0) {
         const allocation = await allocateProgrammeTutorEarningsForPayment(adminDb, {
           paymentReference: reference,
-          programmeEnrollmentId: manualProgrammeMeta.programmeEnrollmentId || null,
-          programId: manualProgrammeMeta.programId || null,
-          programTitle: manualProgrammeMeta.programTitle || null,
-          studentId: manualProgrammeMeta.studentId || null,
-          studentName: manualProgrammeMeta.studentName || "Student",
-          payerId: manualProgrammeMeta.payerId || null,
-          payerRole: manualProgrammeMeta.payerRole || "student",
+          programmeEnrollmentId: resolvedManualMeta.programmeEnrollmentId || null,
+          programId: resolvedManualMeta.programId || null,
+          programTitle: resolvedManualMeta.programTitle || null,
+          studentId: resolvedManualMeta.studentId || null,
+          studentName: resolvedManualMeta.studentName || "Student",
+          payerId: resolvedManualMeta.payerId || null,
+          payerRole: resolvedManualMeta.payerRole || "student",
           paidAmount: payAmount,
+          contractAmount: resolvedManualMeta.contractAmount || payAmount,
+          explicitDeliveryMode: resolvedManualMeta.explicitDeliveryMode || null,
           currency: "NGN",
           paymentSource: "ADMIN_MANUAL_PAYMENT",
           paidAt: paymentDateIso,
@@ -2490,10 +2574,15 @@ export const handler: Handler = async event => {
           console.error("[billing-admin] Programme tutor earnings allocation failed:", err);
           return null;
         });
-        if (allocation?.allocated) {
-          resultSummary.programmeTutorEarningsAllocated = true;
+        if (allocation) {
+          resultSummary.programmeTutorEarningsAllocated = allocation.allocated;
+          resultSummary.programmeTutorAllocationModel = allocation.allocationModel || null;
           resultSummary.programmeTutorAllocatedTotal = allocation.totalAllocatedAmount;
           resultSummary.programmeTutorCount = allocation.createdCount;
+          resultSummary.requiresAdminReview = allocation.requiresAdminReview;
+          if (allocation.reviewReason) {
+            resultSummary.tutorReviewReason = allocation.reviewReason;
+          }
         }
       }
 
@@ -2565,24 +2654,25 @@ export const handler: Handler = async event => {
             recipientName: String(resultSummary?.accountName || resultSummary?.studentName || "Valued Member"),
             recipientUid: notifyUid,
             recipientRole: targetType === "SCHOOL" ? "school" : targetType === "PARENT" ? "parent" : "student",
-            planOrProgrammeName: String(resultSummary?.planName || resultSummary?.programTitle || notifyTitle),
-            amountPaid: Number(resultSummary?.amountPaid || resultSummary?.amount || amount || 0),
+            studentOrAccountName: String(resultSummary?.studentName || resultSummary?.accountName || "Account"),
+            programOrPlanName: String(resultSummary?.planName || resultSummary?.programTitle || notifyTitle),
+            amountPaid: Number(resultSummary?.amountPaid || resultSummary?.amount || payAmount || 0),
             remainingBalance:
               typeof resultSummary?.remainingBalance === "number" ? resultSummary.remainingBalance : undefined,
             currency: "NGN",
             reference,
-            paidThroughFormatted: resultSummary?.paidThrough
+            paidAtIso: paymentDateIso,
+            paidThroughLabel: resultSummary?.paidThrough
               ? formatLagosDate(resultSummary.paidThrough) || String(resultSummary.paidThrough)
               : undefined,
-            paymentMethodLabel: paymentMethod || "Manual Bank Transfer / Verified Receipt",
-            portalPath:
+            paymentMethod: paymentMethod || "Manual Bank Transfer / Verified Receipt",
+            billingPath:
               targetType === "SCHOOL"
                 ? "/portal/school/payments"
                 : targetType === "PARENT"
                 ? "/portal/parent/payments"
                 : "/portal/student/payments",
-            relatedPaymentId: reference,
-            notificationId: portalRes?.notificationId || undefined,
+            relatedSubscriptionId: resultSummary?.subscriptionId ? String(resultSummary.subscriptionId) : null,
             idempotencyKey: `payment_receipt_${reference}`,
           }).catch(() => undefined);
         }
@@ -2708,13 +2798,14 @@ export const handler: Handler = async event => {
             const raw = d.data() || {};
             if (!doesStudentDocBelongToParentStrict(raw, parentUid)) continue;
             const existing = childMap.get(d.id);
-            childMap.set(d.id, {
-              ...(existing || {}),
+            const merged = mergeNonEmptyStudentDocs(existing, {
               ...raw,
               id: d.id,
-              schoolId: raw.schoolId || existing?.schoolId || "",
-              schoolName: raw.schoolName || existing?.schoolName || "",
             });
+            merged.id = d.id;
+            merged.schoolId = merged.schoolId || "";
+            merged.schoolName = merged.schoolName || "";
+            childMap.set(d.id, merged);
           }
         }
         const verifiedChildren = Array.from(childMap.values());
@@ -2754,6 +2845,41 @@ export const handler: Handler = async event => {
           }
         }
         const allEnrollments = Array.from(enrMap.values());
+
+        // Batch-hydrate assigned tutor names from tutors/users collections when only tutorId was stored
+        const tutorLookupIds = Array.from(
+          new Set(
+            [
+              ...verifiedChildren.flatMap((c) => [c.tutorId, c.assignedTutorId, c.staffId, c.instructorId]),
+              ...allEnrollments.flatMap((e) => [e.tutorId, e.assignedTutorId, e.staffId, e.instructorId]),
+            ]
+              .map((v) => String(v || "").trim())
+              .filter(Boolean)
+          )
+        );
+        const tutorNameById = new Map<string, string>();
+        if (tutorLookupIds.length > 0) {
+          const [tutorDocSnaps, tutorUserSnaps] = await Promise.all([
+            Promise.all(tutorLookupIds.map((tid) => adminDb.collection("tutors").doc(tid).get().catch(() => null))),
+            Promise.all(tutorLookupIds.map((tid) => adminDb.collection("users").doc(tid).get().catch(() => null))),
+          ]);
+          for (const snap of [...tutorUserSnaps, ...tutorDocSnaps]) {
+            if (!snap?.exists) continue;
+            const tData = snap.data() || {};
+            const resolved = String(
+              tData.fullName || tData.name || tData.displayName || tData.staffName || ""
+            ).trim();
+            if (resolved && resolved.toLowerCase() !== "unassigned") {
+              tutorNameById.set(snap.id, resolved);
+            }
+          }
+        }
+        const resolveCleanTutorName = (rawName: unknown, rawId: unknown): string => {
+          const n = String(rawName || "").trim();
+          if (n && n.toLowerCase() !== "unassigned") return n;
+          const id = String(rawId || "").trim();
+          return id ? tutorNameById.get(id) || "" : "";
+        };
 
         // Load subscriptions map including carried-over student_* / prog_enr_* docs & child users/{uid}.billing
         const childSubQueries: Promise<any>[] = [];
@@ -2859,11 +2985,72 @@ export const handler: Handler = async event => {
           .map((p) => sanitizePayment(p.id, p))
           .sort((a, b) => new Date(b.paidAt || 0).getTime() - new Date(a.paidAt || 0).getTime());
 
+        // Batch-load tutor/portal courseProgress & approved priorLearningRecognitions for verified children (quota-safe)
+        const progressByChildId = new Map<string, any[]>();
+        const priorByChildId = new Map<string, any[]>();
+        const progressQueries: Promise<any>[] = [];
+        const priorQueries: Promise<any>[] = [];
+        for (let i = 0; i < verifiedChildLookupIds.length; i += 10) {
+          const chunk = verifiedChildLookupIds.slice(i, i + 10);
+          progressQueries.push(
+            adminDb.collection("courseProgress").where("studentId", "in", chunk).limit(100).get().catch(() => ({ docs: [] as any[] }))
+          );
+          priorQueries.push(
+            adminDb.collection("priorLearningRecognitions").where("studentId", "in", chunk).limit(100).get().catch(() => ({ docs: [] as any[] }))
+          );
+        }
+        const [progressSnaps, priorSnaps] = await Promise.all([
+          Promise.all(progressQueries),
+          Promise.all(priorQueries),
+        ]);
+        const seenProgressIds = new Set<string>();
+        for (const snap of progressSnaps) {
+          for (const d of snap?.docs || []) {
+            if (seenProgressIds.has(d.id)) continue;
+            seenProgressIds.add(d.id);
+            const rec = { id: d.id, ...(d.data() || {}) };
+            const sid = String(rec.studentId || "").trim();
+            if (!sid) continue;
+            const list = progressByChildId.get(sid) || [];
+            list.push(rec);
+            progressByChildId.set(sid, list);
+          }
+        }
+        const seenPriorIds = new Set<string>();
+        for (const snap of priorSnaps) {
+          for (const d of snap?.docs || []) {
+            if (seenPriorIds.has(d.id)) continue;
+            seenPriorIds.add(d.id);
+            const rec = { id: d.id, ...(d.data() || {}) };
+            const sid = String(rec.studentId || "").trim();
+            if (!sid) continue;
+            const list = priorByChildId.get(sid) || [];
+            list.push(rec);
+            priorByChildId.set(sid, list);
+          }
+        }
+
         const nowMs = now.getTime();
         const childrenDetails = verifiedChildren.map((child) => {
           const isSchoolChild = isSchoolStudentRecord(child);
           const childName = String(child.fullName || child.studentName || child.name || "Student");
           const childFbUid = String(child.firebaseUid || "").trim();
+          const childCourseProgress = [
+            ...(progressByChildId.get(child.id) || []),
+            ...(childFbUid && childFbUid !== child.id ? progressByChildId.get(childFbUid) || [] : []),
+          ];
+          const childPriorLearning = [
+            ...(priorByChildId.get(child.id) || []),
+            ...(childFbUid && childFbUid !== child.id ? priorByChildId.get(childFbUid) || [] : []),
+          ];
+          const seriesResolution = resolveStudentSeriesBillingState({
+            student: child,
+            catalogPrograms: catalogById,
+            courseProgressRecords: childCourseProgress,
+            priorLearningRecords: childPriorLearning,
+            teachingMode: String(child.deliveryType || child.teachingMode || ""),
+          });
+          const autoAdvanceEnabled = child.autoAdvanceToNextStage !== false;
           const childUserBilling = childFbUid ? childUserBillingMap.get(childFbUid) || null : null;
           const childSubCandidates = [
             subMap.get(`parent_${parentUid}_child_${child.id}`),
@@ -2924,7 +3111,8 @@ export const handler: Handler = async event => {
             const childCoversEnr = !enrSub && doesChildSubCoverProgramme(childSub, enr, now);
             const effectiveEnrSub = enrSub || (childCoversEnr ? childSub : null);
             const ovMeta = readOverrideMeta(effectiveEnrSub, nowMs);
-            const catalogFee = lookupCatalogFee(progId, progName, enr.teachingMode || child.teachingMode);
+            const enrDeliveryMode = String(enr.deliveryType || enr.teachingMode || child.deliveryType || child.teachingMode || "").trim();
+            const catalogFee = lookupCatalogFee(progId, progName, enrDeliveryMode);
             const feeResolved = resolveCanonicalProgrammeFee({
               record: enr,
               subscription: effectiveEnrSub,
@@ -2936,6 +3124,15 @@ export const handler: Handler = async event => {
             const amountPaid = rawEnrPaid > 0 ? rawEnrPaid : childCoversEnr ? childAmountPaid : 0;
             const paySt = String(enr.paymentStatus || "").toUpperCase();
             const isPaidFlag = paySt === "PAID" || paySt === "COMPLETED";
+            const resolvedNextDueDate =
+              resolveAuthoritativeNextDueDate({
+                record: enr,
+                subscription: effectiveEnrSub || childSub,
+                childFallback: child,
+              }) ||
+              extractRecordPeriodEndIso(enr) ||
+              extractRecordPeriodEndIso(effectiveEnrSub || childSub) ||
+              childValidUntilIso;
             const resolvedPaidThrough =
               resolveAuthoritativeNextDueDate({
                 record: enr,
@@ -2968,9 +3165,39 @@ export const handler: Handler = async event => {
               amountPaid,
               remainingBalance: rem,
               rawStatus: paySt,
-              nextDueDate: resolvedPaidThrough,
+              nextDueDate: resolvedNextDueDate,
               now,
             });
+            const allowLegacyChildTutorFallback =
+              enr.tutorExplicitlyUnassigned !== true &&
+              childEnrollments.length <= 1 &&
+              (!Array.isArray(child.enrolledPrograms) || child.enrolledPrograms.length <= 1);
+            const enrTutorId =
+              enr.tutorExplicitlyUnassigned === true
+                ? ""
+                : String(
+                    enr.tutorId ||
+                      enr.assignedTutorId ||
+                      (allowLegacyChildTutorFallback ? child.tutorId || child.assignedTutorId : "") ||
+                      ""
+                  ).trim();
+            const enrTutorName = enrTutorId
+              ? resolveCleanTutorName(
+                  enr.tutorName ||
+                    enr.assignedTutorName ||
+                    (allowLegacyChildTutorFallback ? child.tutorName || child.assignedTutorName : ""),
+                  enrTutorId
+                )
+              : "";
+            const enrDeliveryType = enrDeliveryMode.toUpperCase().includes("PRIVATE") || enrDeliveryMode.toLowerCase().includes("1-on-1") || enrDeliveryMode.toLowerCase().includes("mentorship")
+              ? "PRIVATE_MENTORSHIP"
+              : "PUBLIC_GROUP";
+            const enrTutorPayoutRate = Number(
+              enr.tutorPayoutRate ??
+                enr.privateTutorPayoutRate ??
+                (allowLegacyChildTutorFallback ? child.tutorPayoutRate : 0) ??
+                0
+            );
 
             programmes.push({
               id: `${child.id}::enr_${enr.id}`,
@@ -3005,19 +3232,28 @@ export const handler: Handler = async event => {
               isPaid: billingSource === "PARENT_FUNDED" ? isCurrentlyCovered : billingSource === "COMPLIMENTARY",
               isEligibleForManualPayment: billingSource === "PARENT_FUNDED" && (!isCurrentlyCovered || rem > 0),
               paidThrough: resolvedPaidThrough,
-              nextDueDate: resolvedPaidThrough,
-              durationWeeks: Number(enr.durationWeeks || effectiveEnrSub?.durationWeeks || 4),
-              cycle: String(enr.cycle || enr.billingCycle || effectiveEnrSub?.billingCycle || "monthly"),
-              tutorName: String(enr.tutorName || enr.assignedTutorName || child.tutorName || child.assignedTutorName || ""),
+              nextDueDate: resolvedNextDueDate,
+              durationWeeks: Number(enr.durationWeeks || effectiveEnrSub?.durationWeeks || child.durationWeeks || 4),
+              cycle: String(enr.cycle || enr.billingCycle || effectiveEnrSub?.billingCycle || child.cycle || "monthly"),
+              deliveryType: enrDeliveryType,
+              teachingMode: enrDeliveryMode,
+              tutorId: enrTutorId,
+              tutorName: enrTutorName,
+              tutorPayoutRate: Number.isFinite(enrTutorPayoutRate) ? enrTutorPayoutRate : 0,
+              requiresTutorAssignment:
+                Boolean(enr.requiresTutorAssignment) ||
+                (enrDeliveryType === "PRIVATE_MENTORSHIP" && (!enrTutorId || enrTutorPayoutRate <= 0)),
               ...ovMeta,
             });
           }
 
-          // 2. structured enrolledPrograms entries
-          if (Array.isArray(child.enrolledPrograms) && child.enrolledPrograms.length > 0) {
+          // 2. structured enrolledPrograms entries (plain string arrays must NOT suppress active stage fallback)
+          const structuredEnrolledPrograms = hasStructuredEmbeddedEnrollments(child.enrolledPrograms)
+            ? (child.enrolledPrograms as any[]).filter((ep: any) => ep && typeof ep === "object")
+            : [];
+          if (structuredEnrolledPrograms.length > 0) {
             hadAnyExplicitEnrolment = true;
-            child.enrolledPrograms.forEach((ep: any, idx: number) => {
-              if (!ep || typeof ep !== "object") return;
+            structuredEnrolledPrograms.forEach((ep: any, idx: number) => {
               if (isNonBillableOrHistoricalProgramme(ep, child, now)) {
                 excludedHistoricalCount += 1;
                 buildProgrammeDedupKeys(ep).forEach((k) => seenKeys.add(k));
@@ -3029,7 +3265,8 @@ export const handler: Handler = async event => {
 
               const billingSource = classifyProgrammeBillingSource(ep, child);
               const ovMeta = readOverrideMeta(childSub, nowMs);
-              const catalogFee = lookupCatalogFee(progId, progName, ep.teachingMode || child.teachingMode);
+              const epDeliveryMode = String(ep.deliveryType || ep.teachingMode || child.deliveryType || child.teachingMode || "").trim();
+              const catalogFee = lookupCatalogFee(progId, progName, epDeliveryMode);
               const feeResolved = resolveCanonicalProgrammeFee({
                 record: ep,
                 subscription: !isSchoolChild ? childSub : null,
@@ -3057,9 +3294,18 @@ export const handler: Handler = async event => {
                 isPaid,
                 billingSource,
               });
+              const epNextDueDate =
+                resolveAuthoritativeNextDueDate({
+                  record: ep,
+                  subscription: childSub,
+                  childFallback: child,
+                }) ||
+                extractRecordPeriodEndIso(ep) ||
+                childValidUntilIso;
               const epPaidThrough =
                 resolveAuthoritativeNextDueDate({
                   record: ep,
+                  subscription: epCoveredByChildSub ? childSub : null,
                   childFallback: epCoveredByChildSub || !isSchoolChild ? child : null,
                 }) ||
                 extractRecordPeriodEndIso(ep) ||
@@ -3070,13 +3316,46 @@ export const handler: Handler = async event => {
                 amountPaid,
                 remainingBalance: rem,
                 rawStatus: paySt,
-                nextDueDate: epPaidThrough,
+                nextDueDate: epNextDueDate,
                 now,
               });
+              const allowEpLegacyTutorFallback =
+                ep.tutorExplicitlyUnassigned !== true &&
+                structuredEnrolledPrograms.length <= 1 &&
+                childEnrollments.length === 0;
+              const epTutorId =
+                ep.tutorExplicitlyUnassigned === true
+                  ? ""
+                  : String(
+                      ep.tutorId ||
+                        ep.assignedTutorId ||
+                        (allowEpLegacyTutorFallback ? child.tutorId || child.assignedTutorId : "") ||
+                        ""
+                    ).trim();
+              const epTutorName = epTutorId
+                ? resolveCleanTutorName(
+                    ep.tutorName ||
+                      ep.assignedTutorName ||
+                      (allowEpLegacyTutorFallback ? child.tutorName || child.assignedTutorName : ""),
+                    epTutorId
+                  )
+                : "";
+              const epDeliveryType =
+                epDeliveryMode.toUpperCase().includes("PRIVATE") ||
+                epDeliveryMode.toLowerCase().includes("1-on-1") ||
+                epDeliveryMode.toLowerCase().includes("mentorship")
+                  ? "PRIVATE_MENTORSHIP"
+                  : "PUBLIC_GROUP";
+              const epTutorPayoutRate = Number(
+                ep.tutorPayoutRate ??
+                  ep.privateTutorPayoutRate ??
+                  (allowEpLegacyTutorFallback ? child.tutorPayoutRate : 0) ??
+                  0
+              );
 
               programmes.push({
                 id: `${child.id}::${progId}`,
-                programmeEnrollmentId: null,
+                programmeEnrollmentId: ep.programmeEnrollmentId || null,
                 programId: progId,
                 programName: progName,
                 billingSource,
@@ -3107,23 +3386,59 @@ export const handler: Handler = async event => {
                 isPaid: billingSource === "PARENT_FUNDED" ? isPaid : billingSource === "COMPLIMENTARY",
                 isEligibleForManualPayment: billingSource === "PARENT_FUNDED" && (!isPaid || rem > 0),
                 paidThrough: epPaidThrough,
-                nextDueDate: epPaidThrough,
+                nextDueDate: epNextDueDate,
                 durationWeeks: Number(ep.durationWeeks || child.durationWeeks || 4),
-                cycle: String(ep.cycle || child.cycle || "monthly"),
-                tutorName: String(ep.tutorName || ep.assignedTutorName || child.tutorName || ""),
+                cycle: String(ep.cycle || ep.billingCycle || child.cycle || "monthly"),
+                deliveryType: epDeliveryType,
+                teachingMode: epDeliveryMode,
+                tutorId: epTutorId,
+                tutorName: epTutorName,
+                tutorPayoutRate: Number.isFinite(epTutorPayoutRate) ? epTutorPayoutRate : 0,
+                requiresTutorAssignment:
+                  epDeliveryType === "PRIVATE_MENTORSHIP" && (!epTutorId || epTutorPayoutRate <= 0),
                 ...ovMeta,
               });
             });
           }
 
-          // 3. Fallback core programme ONLY when no explicit enrolment records existed at all
-          if (programmes.length === 0 && !hadAnyExplicitEnrolment && !isNonBillableOrHistoricalProgramme(child, child, now)) {
-            const coreName = String(child.programTitle || child.programName || child.plan || child.track || "Academy Track");
-            const coreProgId = String(child.currentProgramId || child.programId || "core_program");
+          // 3. Fallback core / active series stage programme when explicit records produced 0 active items
+          //    (handles string enrolledPrograms and newly configured stages after older completions without resurrecting completed programmes)
+          if (
+            programmes.length === 0 &&
+            shouldSynthesizeActiveConfiguredProgramme({
+              hadAnyStructuredExplicitEnrolment: hadAnyExplicitEnrolment,
+              childIsNonBillableOrHistorical: isNonBillableOrHistoricalProgramme(child, child, now),
+              activeStageId: seriesResolution.primaryBillableStage?.programId || null,
+              activeStageName: seriesResolution.primaryBillableStage?.title || null,
+              child,
+              completedIds: new Set(seriesResolution.allCompletedStageIds || []),
+              historicalDedupKeys: seenKeys,
+            })
+          ) {
+            const coreProgId = String(
+              seriesResolution.primaryBillableStage?.programId ||
+                child.currentBillableProgramId ||
+                child.currentProgramId ||
+                child.programId ||
+                (Array.isArray(child.selectedProgramIds) ? child.selectedProgramIds[0] : "") ||
+                "core_program"
+            );
+            const coreName = String(
+              seriesResolution.primaryBillableStage?.title ||
+                child.currentBillableProgramTitle ||
+                child.programTitle ||
+                child.programName ||
+                child.plan ||
+                child.track ||
+                "Academy Track"
+            );
             const billingSource = classifyProgrammeBillingSource(null, child);
             const isCoreSchool = billingSource === "SCHOOL_FUNDED";
             const ovMeta = readOverrideMeta(childSub, nowMs);
-            const catalogFee = lookupCatalogFee(coreProgId, coreName, child.teachingMode);
+            const coreDeliveryMode = String(child.deliveryType || child.teachingMode || "").trim();
+            const catalogFee =
+              lookupCatalogFee(coreProgId, coreName, coreDeliveryMode) ||
+              Math.max(0, Number(seriesResolution.primaryBillableStage?.fee || 0));
             const feeResolved = resolveCanonicalProgrammeFee({
               record: child,
               subscription: childSub,
@@ -3194,10 +3509,24 @@ export const handler: Handler = async event => {
               isPaid: billingSource === "PARENT_FUNDED" ? isPaid : billingSource === "COMPLIMENTARY",
               isEligibleForManualPayment: billingSource === "PARENT_FUNDED" && (!isPaid || rem > 0),
               paidThrough: childValidUntilIso,
-              nextDueDate: childValidUntilIso,
+              nextDueDate:
+                resolveAuthoritativeNextDueDate({
+                  record: child,
+                  subscription: childSub,
+                  childFallback: child,
+                }) || childValidUntilIso,
               durationWeeks: Number(childSub?.durationWeeks || child.durationWeeks || childUserBilling?.durationWeeks || 4),
               cycle: String(childSub?.billingCycle || child.cycle || childUserBilling?.cycle || "monthly"),
-              tutorName: String(child.tutorName || child.assignedTutorName || ""),
+              deliveryType:
+                coreDeliveryMode.toUpperCase().includes("PRIVATE") ||
+                coreDeliveryMode.toLowerCase().includes("1-on-1") ||
+                coreDeliveryMode.toLowerCase().includes("mentorship")
+                  ? "PRIVATE_MENTORSHIP"
+                  : "PUBLIC_GROUP",
+              teachingMode: coreDeliveryMode,
+              tutorId: String(child.tutorId || child.assignedTutorId || "").trim(),
+              tutorName: resolveCleanTutorName(child.tutorName || child.assignedTutorName, child.tutorId || child.assignedTutorId),
+              tutorPayoutRate: Number(child.tutorPayoutRate || 0),
               ...ovMeta,
             });
           } else if (
@@ -3237,18 +3566,213 @@ export const handler: Handler = async event => {
             });
           }
 
-          const childParentBalance = programmes
+          // Apply series-aware current-stage billing & automatic cycle/completion rollover
+          const resolvedProgrammes: any[] = [];
+          const claimedResolvedSeries = new Set<string>();
+          const claimedResolvedProgramIds = new Set<string>();
+          for (const rawProg of programmes) {
+            const rollover = evaluateAutomaticSeriesBillingRollover({
+              entryProgramId: String(rawProg.programId || ""),
+              entryIsPaid: Boolean(rawProg.isPaid),
+              entryPaidThroughIso: rawProg.paidThrough || rawProg.nextDueDate || null,
+              autoAdvanceEnabled,
+              seriesResolution,
+              now,
+            });
+            const pathway = rollover.pathway;
+            if (pathway?.isMultiStageSeries && claimedResolvedSeries.has(pathway.seriesId)) {
+              // Ensure only ONE current billable stage per multi-stage series is billed at a time
+              continue;
+            }
+            let finalProg = { ...rawProg };
+            if (rollover.shouldSwitch && rollover.targetStage) {
+              const target = rollover.targetStage;
+              if (rollover.reason === "BILLING_CYCLE_ARRIVED" || rollover.reason === "STAGE_COMPLETED") {
+                const nextFee =
+                  typeof rawProg.nextPeriodAgreedFee === "number" && rawProg.nextPeriodAgreedFee >= 0
+                    ? rawProg.nextPeriodAgreedFee
+                    : Math.max(0, Number(target.fee || 0));
+                finalProg = {
+                  ...rawProg,
+                  programId: target.programId,
+                  programName: target.title,
+                  feeAmount: nextFee,
+                  agreedFee: nextFee,
+                  catalogFee: target.fee,
+                  standardCatalogFee: target.fee,
+                  amountPaid: 0,
+                  remainingBalance: rawProg.billingSource === "PARENT_FUNDED" ? nextFee : 0,
+                  status:
+                    rawProg.billingSource === "SCHOOL_FUNDED"
+                      ? "SCHOOL_BILLED"
+                      : rawProg.billingSource === "COMPLIMENTARY"
+                        ? "EXEMPT"
+                        : nextFee === 0
+                          ? "PAID"
+                          : "UNPAID",
+                  displayStatus:
+                    rawProg.billingSource === "SCHOOL_FUNDED"
+                      ? "SCHOOL_BILLED"
+                      : rawProg.billingSource === "COMPLIMENTARY"
+                        ? "EXEMPT"
+                        : nextFee === 0
+                          ? "PAID"
+                          : "UNPAID",
+                  isPaid: rawProg.billingSource === "COMPLIMENTARY" || (rawProg.billingSource === "PARENT_FUNDED" && nextFee === 0),
+                  isEligibleForManualPayment: rawProg.billingSource === "PARENT_FUNDED" && nextFee > 0,
+                  autoTransitionedFromStage: {
+                    programId: rawProg.programId,
+                    programName: rawProg.programName,
+                    reason: rollover.reason,
+                  },
+                };
+              } else {
+                // SERIES_CONTAINER_RESOLVED: keep custom agreement if explicitly set, otherwise use current stage fee
+                const stageFee =
+                  rawProg.isCustomAgreement && Number(rawProg.agreedFee || 0) >= 0
+                    ? Number(rawProg.agreedFee || 0)
+                    : Math.max(0, Number(target.fee || rawProg.feeAmount || 0));
+                const paidAmt = Math.max(0, Number(rawProg.amountPaid || 0));
+                const nextRem = rawProg.billingSource === "PARENT_FUNDED" && !rawProg.isPaid ? Math.max(0, stageFee - paidAmt) : 0;
+                finalProg = {
+                  ...rawProg,
+                  programId: target.programId,
+                  programName: target.title,
+                  feeAmount: stageFee,
+                  agreedFee: stageFee,
+                  catalogFee: target.fee,
+                  standardCatalogFee: target.fee,
+                  remainingBalance: nextRem,
+                  autoTransitionedFromStage: {
+                    programId: rawProg.programId,
+                    programName: rawProg.programName,
+                    reason: rollover.reason,
+                  },
+                };
+              }
+            }
+
+            // Skip standalone stage that is already marked completed on portal/admin if there is another active stage
+            if (
+              !pathway?.isMultiStageSeries &&
+              seriesResolution.completedInfo.completedIds.has(String(finalProg.programId || "")) &&
+              programmes.length > 1
+            ) {
+              excludedHistoricalCount += 1;
+              continue;
+            }
+
+            if (claimedResolvedProgramIds.has(String(finalProg.programId || ""))) {
+              continue;
+            }
+            claimedResolvedProgramIds.add(String(finalProg.programId || ""));
+            if (pathway?.isMultiStageSeries) {
+              claimedResolvedSeries.add(pathway.seriesId);
+            }
+
+            const effectiveNext = rollover.nextAfterTargetStage || pathway?.nextStage || null;
+            resolvedProgrammes.push({
+              ...finalProg,
+              enrolledSeriesId: pathway?.seriesId || null,
+              enrolledSeriesTitle: pathway?.seriesTitle || null,
+              isMultiStageSeries: Boolean(pathway?.isMultiStageSeries),
+              currentStageIndex: pathway?.currentStageIndex || 0,
+              totalStages: pathway?.totalStages || 0,
+              completedStagesCount: pathway?.completedCount || 0,
+              completedStages: pathway
+                ? pathway.completedStages.map((s) => ({
+                    programId: s.programId,
+                    title: s.title,
+                    source: s.completionSource,
+                    label: s.completionLabel,
+                    completedAt: s.completedAt,
+                  }))
+                : [],
+              nextStageProgramId: effectiveNext?.programId || null,
+              nextStageTitle: effectiveNext?.title || null,
+              nextStageFee: effectiveNext ? effectiveNext.fee : null,
+              autoAdvanceToNextStage: autoAdvanceEnabled,
+            });
+          }
+
+          const finalProgrammes = resolvedProgrammes.length > 0 ? resolvedProgrammes : programmes;
+          const childCompletedStagesSummary = seriesResolution.allCompletedStageIds.map((pid) => {
+            const cat = catalogById.get(pid);
+            const meta = seriesResolution.completedInfo.metaByProgramId.get(pid);
+            return {
+              programId: pid,
+              title: String(cat?.title || cat?.name || pid),
+              source: meta?.source || "ADMIN",
+              label: meta?.label || "Completed",
+              completedAt: meta?.completedAt || null,
+            };
+          });
+
+          const childParentBalance = finalProgrammes
             .filter((p) => p.billingSource === "PARENT_FUNDED" && !p.isPaid)
             .reduce((acc, p) => acc + Number(p.remainingBalance || 0), 0);
           const childOvMeta = readOverrideMeta(childSub, nowMs);
-          const childEarliestDueDate = resolveEarliestPayableDueDate(
-            programmes.map((p) => ({
-              billingSource: p.billingSource,
-              nextDueDate: p.nextDueDate,
-              status: p.status,
-              amount: p.remainingBalance,
-            }))
+          const selectedCatalogTitles = Array.isArray(child.selectedProgramIds)
+            ? child.selectedProgramIds
+                .map((pid: any) => {
+                  const cat = catalogById.get(String(pid || "").trim());
+                  return String(cat?.title || cat?.name || "").trim();
+                })
+                .filter(Boolean)
+            : [];
+          const resolvedChildProgramTitle =
+            (finalProgrammes[0]?.programName && finalProgrammes[0]?.programName !== "Academy Track"
+              ? finalProgrammes[0].programName
+              : "") ||
+            seriesResolution.primaryBillableStage?.title ||
+            String(
+              child.currentBillableProgramTitle ||
+                child.programTitle ||
+                child.programName ||
+                child.track ||
+                ""
+            ).trim() ||
+            (selectedCatalogTitles.length > 0 ? selectedCatalogTitles.join(", ") : "") ||
+            finalProgrammes[0]?.programName ||
+            "Not configured";
+          const resolvedChildTutorId = String(
+            child.tutorId || child.assignedTutorId || child.staffId || child.instructorId || finalProgrammes[0]?.tutorId || ""
+          ).trim();
+          const resolvedChildTutorName = resolveCleanTutorName(
+            child.tutorName || child.assignedTutorName || finalProgrammes[0]?.tutorName,
+            resolvedChildTutorId
           );
+          const resolvedChildDeliveryType = String(
+            child.deliveryType ||
+              (String(child.teachingMode || "").toUpperCase().includes("PRIVATE")
+                ? "PRIVATE_MENTORSHIP"
+                : String(child.teachingMode || "").toUpperCase().includes("SCHOOL")
+                  ? "SCHOOL_COHORT"
+                  : "PUBLIC_GROUP")
+          ).trim();
+          const resolvedChildTeachingMode = String(
+            child.teachingMode ||
+              (resolvedChildDeliveryType === "PRIVATE_MENTORSHIP"
+                ? "Private 1-on-1 Mentorship"
+                : resolvedChildDeliveryType === "SCHOOL_COHORT"
+                  ? "School Cohort"
+                  : "Public Group Class")
+          ).trim();
+          const childEarliestDueDate =
+            resolveEarliestPayableDueDate(
+              finalProgrammes.map((p) => ({
+                billingSource: p.billingSource,
+                nextDueDate: p.nextDueDate,
+                status: p.status,
+                amount: p.remainingBalance,
+              }))
+            ) ||
+            (!isSchoolChild
+              ? extractRecordPeriodEndIso(child) ||
+                plainIso(child.nextDueDate) ||
+                extractRecordPeriodEndIso(childSub) ||
+                plainIso(childSub?.nextDueDate)
+              : null);
 
           return {
             childId: child.id,
@@ -3259,18 +3783,29 @@ export const handler: Handler = async event => {
             isSchoolStudent: isSchoolChild,
             schoolId: isSchoolChild ? String(child.schoolId || "") : "",
             schoolName: isSchoolChild ? String(child.schoolName || "Affiliated School") : "",
-            currentProgramTitle:
-              programmes[0]?.programName ||
-              String(child.programTitle || child.programName || child.track || "Not configured"),
-            tutorId: String(child.tutorId || child.assignedTutorId || ""),
-            tutorName: String(child.tutorName || child.assignedTutorName || programmes[0]?.tutorName || ""),
-            deliveryType: String(child.deliveryType || "PUBLIC_GROUP"),
-            teachingMode: String(child.teachingMode || ""),
+            currentProgramTitle: resolvedChildProgramTitle,
+            enrolledSeriesId: seriesResolution.primarySeriesPathway?.seriesId || null,
+            enrolledSeriesTitle: seriesResolution.primarySeriesPathway?.seriesTitle || null,
+            currentBillableStageId: seriesResolution.primaryBillableStage?.programId || finalProgrammes[0]?.programId || null,
+            currentBillableStageTitle: seriesResolution.primaryBillableStage?.title || finalProgrammes[0]?.programName || null,
+            currentBillableStageFee: seriesResolution.primaryBillableStage?.fee ?? finalProgrammes[0]?.feeAmount ?? null,
+            nextScheduledStageId: seriesResolution.primarySeriesPathway?.nextStage?.programId || null,
+            nextScheduledStageTitle: seriesResolution.primarySeriesPathway?.nextStage?.title || null,
+            nextScheduledStageFee: seriesResolution.primarySeriesPathway?.nextStage?.fee ?? null,
+            autoAdvanceToNextStage: autoAdvanceEnabled,
+            completedProgramIds: seriesResolution.allCompletedStageIds,
+            completedStages: childCompletedStagesSummary,
+            seriesPathways: seriesResolution.seriesPathways,
+            tutorId: resolvedChildTutorId,
+            tutorName: resolvedChildTutorName,
+            deliveryType: resolvedChildDeliveryType,
+            teachingMode: resolvedChildTeachingMode,
             selectedProgramIds: Array.isArray(child.selectedProgramIds) ? child.selectedProgramIds : [],
             optionalProgramIds: Array.isArray(child.optionalProgramIds) ? child.optionalProgramIds : [],
             pathwayConfigured: Boolean(
               (Array.isArray(child.selectedProgramIds) && child.selectedProgramIds.length > 0) ||
-                programmes.length > 0
+                finalProgrammes.length > 0 ||
+                resolvedChildProgramTitle !== "Not configured"
             ),
             excludedHistoricalCount,
             earliestNextDueDate: childEarliestDueDate,
@@ -3285,7 +3820,7 @@ export const handler: Handler = async event => {
             activeRestrictionsCount: childRestrictions.length,
             activeRestrictions: childRestrictions,
             ...childOvMeta,
-            programmes,
+            programmes: finalProgrammes,
             parentPayableBalance: Number(childParentBalance.toFixed(2)),
           };
         });
@@ -3299,7 +3834,18 @@ export const handler: Handler = async event => {
             amount: p.remainingBalance,
           }))
         );
-        const earliestNextDueDate = resolveEarliestPayableDueDate(allParentProgrammes);
+        const earliestNextDueDate =
+          resolveEarliestPayableDueDate(allParentProgrammes) ||
+          resolveEarliestPayableDueDate(
+            childrenDetails
+              .filter((c: any) => !c.isSchoolStudent && c.earliestNextDueDate)
+              .map((c: any) => ({
+                billingSource: "PARENT_FUNDED",
+                nextDueDate: c.earliestNextDueDate,
+                status: c.subscriptionStatus,
+                amount: c.parentPayableBalance,
+              }))
+          );
 
         // Load parent payment queries, override history & chronological audit log
         const relatedIds = new Set<string>([
@@ -3579,12 +4125,16 @@ export const handler: Handler = async event => {
     // =========================================================================
     // PART 6A-BATCH: MULTI-CHILD MANUAL PAYMENT FOR PARENT ACCOUNTS (Atomic)
     // =========================================================================
-    if (action === "record_manual_payment_batch") {
+    if (action === "record_manual_payment_batch" || action === "record_parent_batch_manual_payment") {
       const parentId = String(body.parentId || body.targetId || "").trim();
       if (!parentId) {
         return response(400, { error: "Parent account ID is required." });
       }
-      const rawAllocations = Array.isArray(body.allocations) ? body.allocations : [];
+      const rawAllocations = Array.isArray(body.allocations)
+        ? body.allocations
+        : Array.isArray(body.items)
+          ? body.items
+          : [];
       if (rawAllocations.length === 0) {
         return response(400, { error: "Select at least one eligible child or programme to record a payment." });
       }
@@ -3600,17 +4150,30 @@ export const handler: Handler = async event => {
       const notes = String(body.notes || "").trim();
       const overrideEffectiveStartAt = String(body.overrideEffectiveStartAt || "").trim() || null;
       const defaultDurationWeeks = Number(body.durationWeeks || 0) > 0 ? Number(body.durationWeeks) : 4;
+      const advanceToNextStageOnComplete = body.advanceToNextStage === true;
 
-      const parsedAllocations = rawAllocations.map((raw: any) => ({
+      const parsedAllocations: Array<{
+        childId: string;
+        childName: string;
+        programId: string;
+        programName: string;
+        programmeEnrollmentId: string | null;
+        amount: number;
+        contractAmount: number;
+        durationWeeks: number;
+        cycle: string;
+        advanceToNextStage: boolean;
+      }> = rawAllocations.map((raw: any) => ({
         childId: String(raw?.childId || "").trim(),
         childName: String(raw?.childName || "").trim(),
         programId: String(raw?.programId || "").trim() || "core_program",
         programName: String(raw?.programName || "").trim() || "Family Programme Tuition",
         programmeEnrollmentId: String(raw?.programmeEnrollmentId || "").trim() || null,
-        amount: Number(raw?.amount || 0),
-        contractAmount: Number(raw?.contractAmount || 0),
+        amount: Number(raw?.amount ?? raw?.amountReceived ?? 0),
+        contractAmount: Number(raw?.contractAmount ?? raw?.agreedFee ?? 0),
         durationWeeks: Number(raw?.durationWeeks || defaultDurationWeeks) || defaultDurationWeeks,
         cycle: String(raw?.cycle || body.cycle || "").trim() || "monthly",
+        advanceToNextStage: raw?.advanceToNextStage === true || advanceToNextStageOnComplete,
       }));
 
       for (const alloc of parsedAllocations) {
@@ -3623,7 +4186,7 @@ export const handler: Handler = async event => {
       }
 
       const totalReceived = Number(
-        parsedAllocations.reduce((acc, a) => acc + a.amount, 0).toFixed(2)
+        parsedAllocations.reduce((acc: number, a) => acc + a.amount, 0).toFixed(2)
       );
       const paymentRef = adminDb.collection("payments").doc(reference);
       const unlockTargetIds = new Set<string>();
@@ -3999,14 +4562,19 @@ export const handler: Handler = async event => {
         });
       });
 
-      // Allocate tutor earnings per covered allocation item
+      // Allocate tutor earnings per covered allocation item using canonical paymentReference + unique itemKey
       let tutorAllocatedTotal = 0;
       let tutorAllocatedCount = 0;
+      let tutorReviewRequiredCount = 0;
       for (let idx = 0; idx < appliedItems.length; idx++) {
         const item = appliedItems[idx];
-        const earningRef = appliedItems.length > 1 ? `${reference}__${idx + 1}` : reference;
+        const batchItemKey =
+          appliedItems.length > 1
+            ? String(item.programmeEnrollmentId || `${item.childId}_${item.programId || idx + 1}`)
+            : null;
         const allocRes = await allocateProgrammeTutorEarningsForPayment(adminDb, {
-          paymentReference: earningRef,
+          paymentReference: reference,
+          itemKey: batchItemKey,
           programmeEnrollmentId: item.programmeEnrollmentId || null,
           programId: item.programId || null,
           programTitle: item.programName || null,
@@ -4015,6 +4583,7 @@ export const handler: Handler = async event => {
           payerId: parentId,
           payerRole: "parent",
           paidAmount: item.amount,
+          contractAmount: item.contractAmount || item.amount,
           currency: "NGN",
           paymentSource: "ADMIN_MANUAL_PAYMENT",
           paidAt: paymentDateIso,
@@ -4022,6 +4591,9 @@ export const handler: Handler = async event => {
         if (allocRes?.allocated) {
           tutorAllocatedTotal += Number(allocRes.totalAllocatedAmount || 0);
           tutorAllocatedCount += Number(allocRes.createdCount || 0);
+        }
+        if (allocRes?.requiresAdminReview) {
+          tutorReviewRequiredCount += 1;
         }
       }
 
@@ -4086,20 +4658,125 @@ export const handler: Handler = async event => {
         data: { reference, totalReceived, coveredItems: appliedItems },
       }).catch(() => null);
 
+      // Optional automatic stage progression when a full payment completes on a multi-stage series
+      const advancedStages: Array<Record<string, any>> = [];
+      const itemsToAdvance = appliedItems.filter((item, idx) => {
+        const alloc = parsedAllocations[idx];
+        return Boolean(alloc?.advanceToNextStage && item.status === "PAID" && item.childId);
+      });
+      if (itemsToAdvance.length > 0) {
+        const catSnap = await adminDb.collection("programs").limit(200).get().catch(() => ({ docs: [] as any[] }));
+        const catMap = new Map<string, any>();
+        for (const d of catSnap.docs || []) catMap.set(d.id, { id: d.id, ...(d.data() || {}) });
+        const nowAdvIso = new Date().toISOString();
+        for (const item of itemsToAdvance) {
+          try {
+            const [indS, stdS] = await Promise.all([
+              adminDb.collection("individualStudents").doc(item.childId).get().catch(() => null),
+              adminDb.collection("students").doc(item.childId).get().catch(() => null),
+            ]);
+            const stuData = indS?.exists ? indS.data() || {} : stdS?.exists ? stdS.data() || {} : null;
+            if (!stuData) continue;
+            const res = resolveStudentSeriesBillingState({
+              student: stuData,
+              catalogPrograms: catMap,
+              extraCompletedIds: item.programId ? [String(item.programId)] : [],
+              teachingMode: String(stuData.deliveryType || stuData.teachingMode || ""),
+            });
+            const pathway =
+              (item.programId ? res.pathwayByProgramId.get(String(item.programId)) : null) ||
+              res.primarySeriesPathway;
+            const nextStage = pathway?.currentStage || null;
+            if (!pathway?.isMultiStageSeries || !nextStage || nextStage.programId === item.programId) continue;
+
+            const updatedCompleted = Array.from(
+              new Set([
+                ...(Array.isArray(stuData.completedProgramIds) ? stuData.completedProgramIds : []),
+                ...(item.programId ? [String(item.programId)] : []),
+              ])
+            );
+            const nextSeriesProg = {
+              ...(stuData.seriesProgression && typeof stuData.seriesProgression === "object"
+                ? stuData.seriesProgression
+                : {}),
+              [pathway.seriesId]: {
+                seriesProgramId: pathway.seriesId,
+                currentStageProgramId: nextStage.programId,
+                completedStageProgramIds: pathway.completedStages.map((s) => s.programId),
+                updatedAt: nowAdvIso,
+              },
+            };
+            const stuPatch: Record<string, any> = {
+              completedProgramIds: updatedCompleted,
+              completedStageProgramIds: updatedCompleted,
+              currentStageProgramId: nextStage.programId,
+              currentBillableProgramId: nextStage.programId,
+              currentBillableProgramTitle: nextStage.title,
+              programId: nextStage.programId,
+              programTitle: nextStage.title,
+              seriesProgression: nextSeriesProg,
+              agreedFee: nextStage.fee,
+              tuitionFee: nextStage.fee,
+              amountPaid: 0,
+              remainingBalance: nextStage.fee,
+              paymentStatus: nextStage.fee > 0 ? "UNPAID" : "PAID",
+              nextDueDate: item.nextDueDate || item.paidThrough || null,
+              updatedAt: nowAdvIso,
+            };
+            if (indS?.exists) await adminDb.collection("individualStudents").doc(item.childId).set(stuPatch, { merge: true });
+            if (stdS?.exists) await adminDb.collection("students").doc(item.childId).set(stuPatch, { merge: true });
+            if (item.programmeEnrollmentId) {
+              await adminDb
+                .collection("programme_enrollments")
+                .doc(item.programmeEnrollmentId)
+                .set(
+                  {
+                    programId: nextStage.programId,
+                    programTitle: nextStage.title,
+                    programName: nextStage.title,
+                    agreedFee: nextStage.fee,
+                    tuitionFee: nextStage.fee,
+                    fee: nextStage.fee,
+                    amountPaid: 0,
+                    remainingBalance: nextStage.fee,
+                    paymentStatus: nextStage.fee > 0 ? "UNPAID" : "PAID",
+                    nextDueDate: item.nextDueDate || item.paidThrough || null,
+                    updatedAt: nowAdvIso,
+                  },
+                  { merge: true }
+                )
+                .catch(() => undefined);
+            }
+            advancedStages.push({
+              childId: item.childId,
+              childName: item.childName,
+              fromProgramId: item.programId,
+              fromProgramName: item.programName,
+              toProgramId: nextStage.programId,
+              toProgramName: nextStage.title,
+              nextFee: nextStage.fee,
+              seriesTitle: pathway.seriesTitle,
+            });
+          } catch (advErr) {
+            console.error("[billing-admin] Post-payment stage advancement warning:", advErr);
+          }
+        }
+      }
+
       if (parentEmail) {
         await sendPaymentConfirmationEmail({
           to: parentEmail,
-          recipientName: "Parent / Guardian",
+          recipientName: parentName || "Parent / Guardian",
           recipientUid: parentId,
           recipientRole: "parent",
-          planOrProgrammeName: `${appliedItems.length} Enrolled Programme${appliedItems.length === 1 ? "" : "s"}`,
+          studentOrAccountName: parentName || "Family Account",
+          programOrPlanName: `${appliedItems.length} Enrolled Programme${appliedItems.length === 1 ? "" : "s"}`,
           amountPaid: totalReceived,
           currency: "NGN",
           reference,
-          paymentMethodLabel: paymentMethod || "Manual Bank Transfer / Verified Receipt",
-          portalPath: "/portal/parent/payments",
-          relatedPaymentId: reference,
-          notificationId: batchPortalRes?.notificationId || undefined,
+          paidAtIso: paymentDateIso,
+          paymentMethod: paymentMethod || "Manual Bank Transfer / Verified Receipt",
+          billingPath: "/portal/parent/payments",
           idempotencyKey: `payment_receipt_${reference}`,
         }).catch(() => undefined);
       }
@@ -4109,9 +4786,11 @@ export const handler: Handler = async event => {
         reference,
         totalAmount: totalReceived,
         coveredItems: appliedItems,
+        advancedStages,
         status: anyPartial ? "PARTIALLY_PAID" : "PAID",
         tutorAllocatedTotal,
         tutorAllocatedCount,
+        tutorReviewRequiredCount,
       });
     }
 
@@ -4153,24 +4832,97 @@ export const handler: Handler = async event => {
       const isParentFunded = rawSource === "PARENT_FUNDED";
       const nowIso = new Date().toISOString();
 
+      const teachingModeInput = String(body.teachingMode || "").trim();
+      const deliveryTypeInput = String(body.deliveryType || "").trim();
+      const sessionFormatInput = String(body.sessionFormat || "").trim();
+      const tutorIdInput = String(body.tutorId || "").trim();
+      const tutorNameInput = String(body.tutorName || "").trim();
+      const cycleInput = body.cycle ? String(body.cycle).trim().toLowerCase() : "";
+      const nextDueDateInput = body.nextDueDate ? String(body.nextDueDate).trim() : "";
+      const clearNextDueDate = body.clearNextDueDate === true;
+      const durationWeeksInput = body.durationWeeks !== undefined ? Number(body.durationWeeks) : undefined;
+      const hasTutorPayoutRate = body.tutorPayoutRate !== undefined;
+      const parsedTutorPayoutRate =
+        hasTutorPayoutRate && body.tutorPayoutRate !== null && String(body.tutorPayoutRate).trim() !== ""
+          ? Number(body.tutorPayoutRate)
+          : null;
+      if (parsedTutorPayoutRate !== null && (!Number.isFinite(parsedTutorPayoutRate) || parsedTutorPayoutRate < 0)) {
+        return response(400, { error: "Enter a valid non-negative private tutor payout amount." });
+      }
+      const setupPatch: Record<string, any> = {};
+      if (deliveryTypeInput) setupPatch.deliveryType = deliveryTypeInput;
+      if (teachingModeInput) setupPatch.teachingMode = teachingModeInput;
+      if (sessionFormatInput) setupPatch.sessionFormat = sessionFormatInput;
+      if (tutorIdInput) {
+        setupPatch.tutorId = tutorIdInput;
+        setupPatch.assignedTutorId = tutorIdInput;
+        setupPatch.requiresTutorAssignment = false;
+      }
+      if (tutorNameInput && tutorNameInput.toLowerCase() !== "unassigned") {
+        setupPatch.tutorName = tutorNameInput;
+        setupPatch.assignedTutorName = tutorNameInput;
+      }
+      if (hasTutorPayoutRate) {
+        setupPatch.tutorPayoutRate = parsedTutorPayoutRate !== null ? Math.round(parsedTutorPayoutRate) : null;
+      }
+      if (cycleInput) {
+        setupPatch.cycle = cycleInput;
+        setupPatch.billingCycle = cycleInput;
+      }
+      if (clearNextDueDate) {
+        setupPatch.nextDueDate = FieldValue.delete();
+        setupPatch.dueDate = FieldValue.delete();
+      } else if (nextDueDateInput) {
+        setupPatch.nextDueDate = nextDueDateInput;
+      }
+      if (durationWeeksInput && Number.isFinite(durationWeeksInput) && durationWeeksInput > 0) {
+        setupPatch.durationWeeks = Math.round(durationWeeksInput);
+      }
+
       const indRef = adminDb.collection("individualStudents").doc(childId);
       const stdRef = adminDb.collection("students").doc(childId);
-      const enrRef = programmeEnrollmentId
-        ? adminDb.collection("programme_enrollments").doc(programmeEnrollmentId)
+      let resolvedEnrId = programmeEnrollmentId;
+      let enrRef = resolvedEnrId
+        ? adminDb.collection("programme_enrollments").doc(resolvedEnrId)
         : null;
-      const subId = programmeEnrollmentId
-        ? `prog_enr_${programmeEnrollmentId}`
+      const subId = resolvedEnrId
+        ? `prog_enr_${resolvedEnrId}`
         : parentId
           ? `parent_${parentId}_child_${childId}`
           : `student_${childId}`;
       const subRef = adminDb.collection("billingSubscriptions").doc(subId);
 
-      const [indSnap, stdSnap, enrSnap, subSnap] = await Promise.all([
+      const [indSnap, stdSnap, initialEnrSnap, subSnap] = await Promise.all([
         indRef.get(),
         stdRef.get(),
         enrRef ? enrRef.get() : Promise.resolve(null),
         subRef.get(),
       ]);
+
+      let enrSnap = initialEnrSnap;
+      if (!enrSnap?.exists) {
+        const candidateEnrSnaps = await Promise.all([
+          adminDb.collection("programme_enrollments").where("studentId", "==", childId).limit(50).get().catch(() => ({ docs: [] as any[] })),
+          adminDb.collection("programme_enrollments").where("studentDocId", "==", childId).limit(50).get().catch(() => ({ docs: [] as any[] })),
+        ]);
+        for (const snap of candidateEnrSnaps) {
+          for (const d of snap.docs || []) {
+            const dData = d.data() || {};
+            const dPid = String(dData.programId || "").trim();
+            const dName = String(dData.programTitle || dData.programName || "").trim().toLowerCase();
+            if (
+              (programId && programId !== "core_program" && dPid === programId) ||
+              (programName && dName === programName.toLowerCase())
+            ) {
+              resolvedEnrId = d.id;
+              enrRef = adminDb.collection("programme_enrollments").doc(d.id);
+              enrSnap = d;
+              break;
+            }
+          }
+          if (enrSnap?.exists) break;
+        }
+      }
 
       const childData = indSnap.exists
         ? indSnap.data() || {}
@@ -4208,7 +4960,7 @@ export const handler: Handler = async event => {
       let updatedEmbeddedProgram = false;
 
       if (enrRef && enrSnap?.exists) {
-        const patch: Record<string, any> = { ...payerFlags, updatedAt: nowIso };
+        const patch: Record<string, any> = { ...payerFlags, ...setupPatch, updatedAt: nowIso };
         if (isParentFunded && parsedFee !== null) {
           const paidSoFar = Number(enrData?.amountPaid || 0);
           patch.agreedFee = parsedFee;
@@ -4228,7 +4980,29 @@ export const handler: Handler = async event => {
       const updateStudentDoc = async (ref: any, snap: any) => {
         if (!snap.exists) return;
         const data = snap.data() || {};
-        const patch: Record<string, any> = { updatedAt: nowIso };
+        const hasMultipleEmbedded =
+          Array.isArray(data.enrolledPrograms) &&
+          data.enrolledPrograms.filter((ep: any) => ep && typeof ep === "object").length > 1;
+        const matchesPrimaryStudentProg =
+          Boolean(programId) &&
+          [data.currentBillableProgramId, data.currentProgramId, data.programId]
+            .map((v: any) => String(v || "").trim())
+            .includes(programId);
+        // Never overwrite another programme's tutor/payout on multi-programme student root doc
+        const rootSafeSetupPatch: Record<string, any> = { ...setupPatch };
+        if (hasMultipleEmbedded && !matchesPrimaryStudentProg) {
+          delete rootSafeSetupPatch.tutorId;
+          delete rootSafeSetupPatch.assignedTutorId;
+          delete rootSafeSetupPatch.tutorName;
+          delete rootSafeSetupPatch.assignedTutorName;
+          delete rootSafeSetupPatch.tutorPayoutRate;
+          delete rootSafeSetupPatch.deliveryType;
+          delete rootSafeSetupPatch.teachingMode;
+        }
+        const patch: Record<string, any> = { ...rootSafeSetupPatch, updatedAt: nowIso };
+        if (tutorIdInput) {
+          patch.assignedTutorIds = FieldValue.arrayUnion(tutorIdInput);
+        }
         let touchedEmbedded = false;
 
         if (Array.isArray(data.enrolledPrograms) && data.enrolledPrograms.length > 0) {
@@ -4242,6 +5016,29 @@ export const handler: Handler = async event => {
             if (!matchId && !matchName) return ep;
             touchedEmbedded = true;
             const nextEntry: Record<string, any> = { ...ep, ...payerFlags };
+            if (deliveryTypeInput) nextEntry.deliveryType = deliveryTypeInput;
+            if (teachingModeInput) nextEntry.teachingMode = teachingModeInput;
+            if (tutorIdInput) {
+              nextEntry.tutorId = tutorIdInput;
+              nextEntry.assignedTutorId = tutorIdInput;
+              nextEntry.requiresTutorAssignment = false;
+            }
+            if (tutorNameInput && tutorNameInput.toLowerCase() !== "unassigned") {
+              nextEntry.tutorName = tutorNameInput;
+              nextEntry.assignedTutorName = tutorNameInput;
+            }
+            if (hasTutorPayoutRate) {
+              nextEntry.tutorPayoutRate = parsedTutorPayoutRate !== null ? Math.round(parsedTutorPayoutRate) : null;
+            }
+            if (cycleInput) nextEntry.cycle = cycleInput;
+            if (clearNextDueDate) {
+              delete nextEntry.nextDueDate;
+            } else if (nextDueDateInput) {
+              nextEntry.nextDueDate = nextDueDateInput;
+            }
+            if (durationWeeksInput && Number.isFinite(durationWeeksInput) && durationWeeksInput > 0) {
+              nextEntry.durationWeeks = Math.round(durationWeeksInput);
+            }
             if (isParentFunded) {
               const paidSoFar = Number(ep.amountPaid || 0);
               const targetFee = parsedFee !== null ? parsedFee : resolveProgrammeContractFee(ep);
@@ -4280,6 +5077,31 @@ export const handler: Handler = async event => {
           }
         }
 
+        // Sync optional series progression / completed stages metadata when provided by setup wizard
+        if (Array.isArray(body.completedProgramIds)) {
+          const cleanCompleted = Array.from(
+            new Set(body.completedProgramIds.map((id: any) => String(id || "").trim()).filter(Boolean))
+          );
+          patch.completedProgramIds = cleanCompleted;
+          patch.completedStageProgramIds = cleanCompleted;
+        }
+        if (typeof body.autoAdvanceToNextStage === "boolean") {
+          patch.autoAdvanceToNextStage = body.autoAdvanceToNextStage;
+        }
+        if (body.currentBillableProgramId) {
+          patch.currentBillableProgramId = String(body.currentBillableProgramId).trim();
+          patch.currentStageProgramId = String(body.currentBillableProgramId).trim();
+        }
+        if (body.currentBillableProgramTitle) {
+          patch.currentBillableProgramTitle = String(body.currentBillableProgramTitle).trim();
+        }
+        if (body.enrolledSeriesId) {
+          patch.enrolledSeriesId = String(body.enrolledSeriesId).trim();
+        }
+        if (body.enrolledSeriesTitle) {
+          patch.enrolledSeriesTitle = String(body.enrolledSeriesTitle).trim();
+        }
+
         await ref.set(patch, { merge: true });
       };
 
@@ -4301,8 +5123,8 @@ export const handler: Handler = async event => {
         ).trim();
         const subPatch: Record<string, any> = {
           id: subId,
-          accountType: existingSub.accountType || (programmeEnrollmentId ? "STUDENT_SELF_FUNDED_PROGRAMME" : parentId ? "PARENT_CHILD" : "INDIVIDUAL_STUDENT"),
-          accountId: existingSub.accountId || (programmeEnrollmentId ? String(enrData?.studentUid || childId) : childId),
+          accountType: existingSub.accountType || (resolvedEnrId ? "STUDENT_SELF_FUNDED_PROGRAMME" : parentId ? "PARENT_CHILD" : "INDIVIDUAL_STUDENT"),
+          accountId: existingSub.accountId || (resolvedEnrId ? String(enrData?.studentUid || childId) : childId),
           accountName: existingSub.accountName || resolvedChildName,
           studentId: existingSub.studentId || childId,
           studentName: existingSub.studentName || resolvedChildName,
@@ -4314,6 +5136,12 @@ export const handler: Handler = async event => {
           billingResponsibility,
           billingSource: rawSource,
           billingSourceSetByAdmin: true,
+          ...(cycleInput ? { billingCycle: cycleInput } : {}),
+          ...(clearNextDueDate
+            ? { nextDueDate: FieldValue.delete(), nextDueAt: FieldValue.delete(), currentPeriodEndAt: FieldValue.delete() }
+            : nextDueDateInput
+              ? { nextDueDate: nextDueDateInput, nextDueAt: nextDueDateInput, currentPeriodEndAt: nextDueDateInput }
+              : {}),
           updatedAt: nowIso,
         };
         if (isComplimentary) {
@@ -5120,10 +5948,11 @@ export const handler: Handler = async event => {
             linkedStudentCount: res.linkedStudentCount,
           });
         } else {
+          const errRes = res as { ok: false; error: string; targetKey: string };
           failed.push({
-            targetKey: res.targetKey,
+            targetKey: errRes.targetKey,
             accountName: String(rawTarget.accountName || rawTarget.accountId || rawTarget.subscriptionId || "Account"),
-            error: res.error,
+            error: errRes.error,
           });
         }
       }
@@ -5196,7 +6025,7 @@ export const handler: Handler = async event => {
       });
 
       if (!res.ok) {
-        return response(400, { error: res.error });
+        return response(400, { error: (res as { ok: false; error: string }).error });
       }
 
       return response(200, {
@@ -5250,7 +6079,7 @@ export const handler: Handler = async event => {
       });
 
       if (!res.ok) {
-        return response(400, { error: res.error });
+        return response(400, { error: (res as { ok: false; error: string }).error });
       }
 
       return response(200, {
@@ -5311,7 +6140,13 @@ export const handler: Handler = async event => {
       const negotiatedNotes = String(body.notes || body.negotiatedNotes || "").trim().slice(0, 600);
       const billingCycle = body.cycle ? String(body.cycle).trim().toLowerCase() : undefined;
       const nextDueDateInput = body.nextDueDate ? String(body.nextDueDate).trim() : undefined;
+      const clearNextDueDate = body.clearNextDueDate === true;
       const durationWeeksInput = body.durationWeeks !== undefined ? Number(body.durationWeeks) : undefined;
+      const deliveryTypeInput = String(body.deliveryType || "").trim();
+      const teachingModeInput = String(body.teachingMode || "").trim();
+      const sessionFormatInput = String(body.sessionFormat || "").trim();
+      const tutorIdInput = String(body.tutorId || "").trim();
+      const tutorNameInput = String(body.tutorName || "").trim();
 
       if (!childId) {
         return response(400, { error: "childId is required to update a programme fee agreement." });
@@ -5322,16 +6157,61 @@ export const handler: Handler = async event => {
         return response(400, { error: "Enter a valid non-negative agreed tuition amount." });
       }
 
-      // Resolve standard catalog fee safely (never mutates catalog!)
-      let standardCatalogFee = Math.max(0, Number(body.standardCatalogFee || 0));
-      if (programId && programId !== "core_program") {
-        const progSnap = await adminDb.collection("programs").doc(programId).get().catch(() => null);
-        if (progSnap?.exists) {
-          standardCatalogFee = resolveCatalogProgramFee(progSnap.data(), body.teachingMode);
+      const indRef = adminDb.collection("individualStudents").doc(childId);
+      const stdRef = adminDb.collection("students").doc(childId);
+      let resolvedEnrId = programmeEnrollmentId;
+      const [indSnap, stdSnap, directEnrSnap, progSnap] = await Promise.all([
+        indRef.get().catch(() => null),
+        stdRef.get().catch(() => null),
+        resolvedEnrId ? adminDb.collection("programme_enrollments").doc(resolvedEnrId).get().catch(() => null) : Promise.resolve(null),
+        programId && programId !== "core_program" ? adminDb.collection("programs").doc(programId).get().catch(() => null) : Promise.resolve(null),
+      ]);
+
+      let matchedEnrSnap = directEnrSnap;
+      if (!matchedEnrSnap?.exists) {
+        const candidateSnaps = await Promise.all([
+          adminDb.collection("programme_enrollments").where("studentId", "==", childId).limit(50).get().catch(() => ({ docs: [] as any[] })),
+          adminDb.collection("programme_enrollments").where("studentDocId", "==", childId).limit(50).get().catch(() => ({ docs: [] as any[] })),
+        ]);
+        for (const snap of candidateSnaps) {
+          for (const d of snap.docs || []) {
+            const dData = d.data() || {};
+            const dPid = String(dData.programId || "").trim();
+            const dName = String(dData.programTitle || dData.programName || "").trim().toLowerCase();
+            if (
+              (programId && programId !== "core_program" && dPid === programId) ||
+              (programName && dName === programName.toLowerCase())
+            ) {
+              resolvedEnrId = d.id;
+              matchedEnrSnap = d;
+              break;
+            }
+          }
+          if (matchedEnrSnap?.exists) break;
         }
       }
 
-      const actorName = String(actor?.fullName || actor?.name || actor?.email || decoded.email || "Administrator");
+      const mergedStuData = mergeNonEmptyStudentDocs(stdSnap?.exists ? stdSnap.data() : null, indSnap?.exists ? indSnap.data() : null);
+      const enrExistingData = matchedEnrSnap?.exists ? matchedEnrSnap.data() || {} : null;
+      const effectiveMode = String(
+        deliveryTypeInput ||
+          teachingModeInput ||
+          enrExistingData?.deliveryType ||
+          enrExistingData?.teachingMode ||
+          mergedStuData?.deliveryType ||
+          mergedStuData?.teachingMode ||
+          ""
+      ).trim();
+
+      // Resolve standard catalog fee safely using the active delivery mode (never mutates catalog!)
+      let standardCatalogFee = Math.max(0, Number(body.standardCatalogFee || 0));
+      if (progSnap?.exists) {
+        const resolvedCatFee = resolveCatalogProgramFee(progSnap.data(), effectiveMode);
+        if (resolvedCatFee > 0 || standardCatalogFee === 0) {
+          standardCatalogFee = resolvedCatFee;
+        }
+      }
+
       const nowIso = new Date().toISOString();
       const targetNewFee = useCatalogDefault ? Math.round(standardCatalogFee) : Math.round(rawNewFee);
 
@@ -5347,17 +6227,52 @@ export const handler: Handler = async event => {
         notes: negotiatedNotes || null,
       };
 
+      const hasTutorPayoutRate = body.tutorPayoutRate !== undefined;
+      const parsedTutorPayoutRate =
+        hasTutorPayoutRate && body.tutorPayoutRate !== null && String(body.tutorPayoutRate).trim() !== ""
+          ? Number(body.tutorPayoutRate)
+          : null;
+      if (parsedTutorPayoutRate !== null && (!Number.isFinite(parsedTutorPayoutRate) || parsedTutorPayoutRate < 0)) {
+        return response(400, { error: "Enter a valid non-negative private tutor payout amount." });
+      }
+
+      const commonMetaPatch: Record<string, any> = {};
+      if (deliveryTypeInput) commonMetaPatch.deliveryType = deliveryTypeInput;
+      if (teachingModeInput) commonMetaPatch.teachingMode = teachingModeInput;
+      if (sessionFormatInput) commonMetaPatch.sessionFormat = sessionFormatInput;
+      if (tutorIdInput) {
+        commonMetaPatch.tutorId = tutorIdInput;
+        commonMetaPatch.assignedTutorId = tutorIdInput;
+        commonMetaPatch.requiresTutorAssignment = false;
+      }
+      if (tutorNameInput && tutorNameInput.toLowerCase() !== "unassigned") {
+        commonMetaPatch.tutorName = tutorNameInput;
+        commonMetaPatch.assignedTutorName = tutorNameInput;
+      }
+      if (hasTutorPayoutRate) {
+        commonMetaPatch.tutorPayoutRate = parsedTutorPayoutRate !== null ? Math.round(parsedTutorPayoutRate) : null;
+      }
+      if (billingCycle) {
+        commonMetaPatch.cycle = billingCycle;
+        commonMetaPatch.billingCycle = billingCycle;
+      }
+      if (clearNextDueDate) {
+        commonMetaPatch.nextDueDate = FieldValue.delete();
+        commonMetaPatch.dueDate = FieldValue.delete();
+      } else if (nextDueDateInput) {
+        commonMetaPatch.nextDueDate = nextDueDateInput;
+      }
+      if (durationWeeksInput && Number.isFinite(durationWeeksInput) && durationWeeksInput > 0) {
+        commonMetaPatch.durationWeeks = Math.round(durationWeeksInput);
+      }
+
       let computedResult: ReturnType<typeof computeFeeAgreementChange> | null = null;
       let targetDescription = programName || programId || "Programme";
 
       // 1. Exact programme_enrollments document targeting (primary canonical path)
-      if (programmeEnrollmentId) {
-        const enrRef = adminDb.collection("programme_enrollments").doc(programmeEnrollmentId);
-        const enrSnap = await enrRef.get();
-        if (!enrSnap.exists) {
-          return response(404, { error: "Selected programme enrolment record was not found." });
-        }
-        const enr = enrSnap.data() || {};
+      if (resolvedEnrId && matchedEnrSnap?.exists) {
+        const enrRef = adminDb.collection("programme_enrollments").doc(resolvedEnrId);
+        const enr = enrExistingData || {};
         targetDescription = String(enr.programTitle || enr.programName || targetDescription);
         const existingFee = resolveProgrammeContractFee(enr) || standardCatalogFee;
         const amountPaid = Math.max(0, Number(enr.amountPaid || 0));
@@ -5373,6 +6288,7 @@ export const handler: Handler = async event => {
 
         const existingHistory = Array.isArray(enr.agreedFeeHistory) ? enr.agreedFeeHistory.slice(-24) : [];
         const updatePayload: Record<string, any> = {
+          ...commonMetaPatch,
           agreedFeeEffectiveScope: effectiveScope,
           agreedFeeUpdatedAt: nowIso,
           agreedFeeUpdatedBy: decoded.uid,
@@ -5381,21 +6297,13 @@ export const handler: Handler = async event => {
           negotiatedNotes: negotiatedNotes || enr.negotiatedNotes || null,
           updatedAt: nowIso,
         };
-        if (billingCycle) {
-          updatePayload.cycle = billingCycle;
-          updatePayload.billingCycle = billingCycle;
-        }
-        if (nextDueDateInput) {
-          updatePayload.nextDueDate = nextDueDateInput;
-        }
-        if (durationWeeksInput && Number.isFinite(durationWeeksInput) && durationWeeksInput > 0) {
-          updatePayload.durationWeeks = Math.round(durationWeeksInput);
-        }
 
         if (effectiveScope === "CURRENT_PERIOD") {
           updatePayload.parentAgreedFee = useCatalogDefault ? FieldValue.delete() : targetNewFee;
           updatePayload.agreedFee = targetNewFee;
           updatePayload.approvedFee = targetNewFee;
+          updatePayload.tuitionFee = targetNewFee;
+          updatePayload.fee = targetNewFee;
           updatePayload.agreedFeeSetByAdmin = !useCatalogDefault;
           updatePayload.agreedFeeConfigured = !useCatalogDefault;
           updatePayload.agreedFeeZeroApproved = !useCatalogDefault && targetNewFee === 0;
@@ -5412,7 +6320,7 @@ export const handler: Handler = async event => {
         await enrRef.set(updatePayload, { merge: true });
 
         // Keep matching billingSubscriptions record synchronized for CURRENT_PERIOD without altering historical transactions
-        const enrSubRef = adminDb.collection("billingSubscriptions").doc(`prog_enr_${programmeEnrollmentId}`);
+        const enrSubRef = adminDb.collection("billingSubscriptions").doc(`prog_enr_${resolvedEnrId}`);
         const enrSubSnap = await enrSubRef.get().catch(() => null);
         if (enrSubSnap?.exists && effectiveScope === "CURRENT_PERIOD") {
           await enrSubRef.set(
@@ -5424,23 +6332,21 @@ export const handler: Handler = async event => {
               agreedFeeZeroApproved: !useCatalogDefault && targetNewFee === 0,
               remainingBalance: computedResult.newRemainingBalance,
               ...(billingCycle ? { billingCycle } : {}),
-              ...(nextDueDateInput ? { nextDueDate: nextDueDateInput, currentPeriodEndAt: nextDueDateInput } : {}),
+              ...(clearNextDueDate
+                ? { nextDueDate: FieldValue.delete(), nextDueAt: FieldValue.delete(), currentPeriodEndAt: FieldValue.delete() }
+                : nextDueDateInput
+                  ? { nextDueDate: nextDueDateInput, nextDueAt: nextDueDateInput, currentPeriodEndAt: nextDueDateInput }
+                  : {}),
               updatedAt: nowIso,
             },
             { merge: true }
           );
         }
-      } else {
-        // 2. Targeted embedded enrolledPrograms item or student record (exact childId + programId)
-        const [indSnap, stdSnap] = await Promise.all([
-          adminDb.collection("individualStudents").doc(childId).get().catch(() => null),
-          adminDb.collection("students").doc(childId).get().catch(() => null),
-        ]);
-        const primarySnap = indSnap?.exists ? indSnap : stdSnap?.exists ? stdSnap : null;
-        if (!primarySnap?.exists) {
-          return response(404, { error: "Student record was not found." });
-        }
-        const stuData = primarySnap.data() || {};
+      }
+
+      // 2. Also sync matching embedded enrolledPrograms / core student doc & child billingSubscriptions
+      if (indSnap?.exists || stdSnap?.exists) {
+        const stuData = mergedStuData;
         const enrolledList: any[] = Array.isArray(stuData.enrolledPrograms) ? [...stuData.enrolledPrograms] : [];
         const matchIdx = enrolledList.findIndex((ep: any) => {
           if (!ep || typeof ep !== "object") return false;
@@ -5451,12 +6357,46 @@ export const handler: Handler = async event => {
           return false;
         });
 
+        const hasMultipleEmbedded =
+          enrolledList.filter((ep: any) => ep && typeof ep === "object").length > 1;
+        const matchesPrimaryForRoot =
+          Boolean(programId) &&
+          [stuData.currentBillableProgramId, stuData.currentProgramId, stuData.programId]
+            .map((v: any) => String(v || "").trim())
+            .includes(programId);
+        const rootSafeCommonPatch: Record<string, any> = { ...commonMetaPatch };
+        if (hasMultipleEmbedded && !matchesPrimaryForRoot) {
+          delete rootSafeCommonPatch.tutorId;
+          delete rootSafeCommonPatch.assignedTutorId;
+          delete rootSafeCommonPatch.tutorName;
+          delete rootSafeCommonPatch.assignedTutorName;
+          delete rootSafeCommonPatch.tutorPayoutRate;
+          delete rootSafeCommonPatch.deliveryType;
+          delete rootSafeCommonPatch.teachingMode;
+        }
+        const studentPatch: Record<string, any> = {
+          ...rootSafeCommonPatch,
+          updatedAt: nowIso,
+        };
+        if (tutorIdInput) {
+          studentPatch.assignedTutorIds = FieldValue.arrayUnion(tutorIdInput);
+        }
+
         if (matchIdx >= 0) {
           const ep = { ...enrolledList[matchIdx] };
           const existingFee = resolveProgrammeContractFee(ep) || standardCatalogFee;
           const amountPaid = Math.max(0, Number(ep.amountPaid || 0));
-          historyEntry.previousAgreedFee = existingFee;
-          computedResult = computeFeeAgreementChange({
+          if (!computedResult) {
+            historyEntry.previousAgreedFee = existingFee;
+            computedResult = computeFeeAgreementChange({
+              existingAgreedFee: existingFee,
+              newAgreedFee: targetNewFee,
+              amountPaid,
+              effectiveScope,
+              standardCatalogFee,
+            });
+          }
+          const epResult = computeFeeAgreementChange({
             existingAgreedFee: existingFee,
             newAgreedFee: targetNewFee,
             amountPaid,
@@ -5470,8 +6410,29 @@ export const handler: Handler = async event => {
           ep.agreedFeeUpdatedByName = actorName;
           ep.agreedFeeHistory = [...existingHistory, historyEntry];
           ep.negotiatedNotes = negotiatedNotes || ep.negotiatedNotes || null;
+          if (deliveryTypeInput) ep.deliveryType = deliveryTypeInput;
+          if (teachingModeInput) ep.teachingMode = teachingModeInput;
+          if (tutorIdInput) {
+            ep.tutorId = tutorIdInput;
+            ep.assignedTutorId = tutorIdInput;
+            ep.requiresTutorAssignment = false;
+          }
+          if (tutorNameInput && tutorNameInput.toLowerCase() !== "unassigned") {
+            ep.tutorName = tutorNameInput;
+            ep.assignedTutorName = tutorNameInput;
+          }
+          if (hasTutorPayoutRate) {
+            ep.tutorPayoutRate = parsedTutorPayoutRate !== null ? Math.round(parsedTutorPayoutRate) : null;
+          }
           if (billingCycle) ep.cycle = billingCycle;
-          if (nextDueDateInput) ep.nextDueDate = nextDueDateInput;
+          if (clearNextDueDate) {
+            delete ep.nextDueDate;
+          } else if (nextDueDateInput) {
+            ep.nextDueDate = nextDueDateInput;
+          }
+          if (durationWeeksInput && Number.isFinite(durationWeeksInput) && durationWeeksInput > 0) {
+            ep.durationWeeks = Math.round(durationWeeksInput);
+          }
           if (effectiveScope === "CURRENT_PERIOD") {
             if (useCatalogDefault) {
               delete ep.parentAgreedFee;
@@ -5479,29 +6440,43 @@ export const handler: Handler = async event => {
               ep.parentAgreedFee = targetNewFee;
             }
             ep.agreedFee = targetNewFee;
+            ep.tuitionFee = targetNewFee;
             ep.fee = targetNewFee;
             ep.agreedFeeSetByAdmin = !useCatalogDefault;
             ep.agreedFeeConfigured = !useCatalogDefault;
             ep.agreedFeeZeroApproved = !useCatalogDefault && targetNewFee === 0;
             ep.feeAgreementSource = useCatalogDefault ? "CATALOG_DEFAULT" : "ADMIN_CUSTOM";
-            ep.remainingBalance = computedResult.newRemainingBalance;
+            ep.remainingBalance = epResult.newRemainingBalance;
             if (amountPaid > 0 || targetNewFee === 0) {
-              ep.paymentStatus = computedResult.newPaymentStatus;
+              ep.paymentStatus = epResult.newPaymentStatus;
             }
           } else {
             ep.nextPeriodAgreedFee = targetNewFee;
           }
           enrolledList[matchIdx] = ep;
+          studentPatch.enrolledPrograms = enrolledList;
+        }
 
-          const writeObj = { enrolledPrograms: enrolledList, updatedAt: nowIso };
-          if (indSnap?.exists) await adminDb.collection("individualStudents").doc(childId).set(writeObj, { merge: true });
-          if (stdSnap?.exists) await adminDb.collection("students").doc(childId).set(writeObj, { merge: true });
-        } else {
-          // Core fallback programme on student record
+        const matchesPrimaryStudentProg =
+          Boolean(programId) &&
+          [stuData.currentBillableProgramId, stuData.currentProgramId, stuData.programId]
+            .map((v: any) => String(v || "").trim())
+            .includes(programId);
+
+        if (!resolvedEnrId || matchIdx < 0 || enrolledList.length <= 1 || matchesPrimaryStudentProg) {
           const existingFee = resolveProgrammeContractFee(stuData) || standardCatalogFee;
           const amountPaid = Math.max(0, Number(stuData.amountPaid || 0));
-          historyEntry.previousAgreedFee = existingFee;
-          computedResult = computeFeeAgreementChange({
+          if (!computedResult) {
+            historyEntry.previousAgreedFee = existingFee;
+            computedResult = computeFeeAgreementChange({
+              existingAgreedFee: existingFee,
+              newAgreedFee: targetNewFee,
+              amountPaid,
+              effectiveScope,
+              standardCatalogFee,
+            });
+          }
+          const coreResult = computeFeeAgreementChange({
             existingAgreedFee: existingFee,
             newAgreedFee: targetNewFee,
             amountPaid,
@@ -5509,42 +6484,77 @@ export const handler: Handler = async event => {
             standardCatalogFee,
           });
           const existingHistory = Array.isArray(stuData.agreedFeeHistory) ? stuData.agreedFeeHistory.slice(-24) : [];
-          const studentUpdate: Record<string, any> = {
-            agreedFeeEffectiveScope: effectiveScope,
-            agreedFeeUpdatedAt: nowIso,
-            agreedFeeUpdatedBy: decoded.uid,
-            agreedFeeUpdatedByName: actorName,
-            agreedFeeHistory: [...existingHistory, historyEntry],
-            negotiatedNotes: negotiatedNotes || stuData.negotiatedNotes || null,
-            updatedAt: nowIso,
-          };
-          if (billingCycle) studentUpdate.cycle = billingCycle;
-          if (nextDueDateInput) studentUpdate.nextDueDate = nextDueDateInput;
+          studentPatch.agreedFeeEffectiveScope = effectiveScope;
+          studentPatch.agreedFeeUpdatedAt = nowIso;
+          studentPatch.agreedFeeUpdatedBy = decoded.uid;
+          studentPatch.agreedFeeUpdatedByName = actorName;
+          studentPatch.agreedFeeHistory = [...existingHistory, historyEntry];
+          studentPatch.negotiatedNotes = negotiatedNotes || stuData.negotiatedNotes || null;
           if (effectiveScope === "CURRENT_PERIOD") {
-            studentUpdate.parentAgreedFee = useCatalogDefault ? FieldValue.delete() : targetNewFee;
-            studentUpdate.agreedFee = targetNewFee;
-            studentUpdate.tuitionFee = targetNewFee;
-            studentUpdate.agreedFeeSetByAdmin = !useCatalogDefault;
-            studentUpdate.agreedFeeConfigured = !useCatalogDefault;
-            studentUpdate.agreedFeeZeroApproved = !useCatalogDefault && targetNewFee === 0;
-            studentUpdate.feeAgreementSource = useCatalogDefault ? "CATALOG_DEFAULT" : "ADMIN_CUSTOM";
-            studentUpdate.remainingBalance = computedResult.newRemainingBalance;
+            studentPatch.parentAgreedFee = useCatalogDefault ? FieldValue.delete() : targetNewFee;
+            studentPatch.agreedFee = targetNewFee;
+            studentPatch.approvedFee = targetNewFee;
+            studentPatch.tuitionFee = targetNewFee;
+            studentPatch.fee = targetNewFee;
+            studentPatch.amount = targetNewFee;
+            studentPatch.agreedFeeSetByAdmin = !useCatalogDefault;
+            studentPatch.agreedFeeConfigured = !useCatalogDefault;
+            studentPatch.agreedFeeZeroApproved = !useCatalogDefault && targetNewFee === 0;
+            studentPatch.feeAgreementSource = useCatalogDefault ? "CATALOG_DEFAULT" : "ADMIN_CUSTOM";
+            studentPatch.remainingBalance = coreResult.newRemainingBalance;
             if (amountPaid > 0 || targetNewFee === 0) {
-              studentUpdate.paymentStatus = computedResult.newPaymentStatus;
+              studentPatch.paymentStatus = coreResult.newPaymentStatus;
             }
           } else {
-            studentUpdate.nextPeriodAgreedFee = targetNewFee;
+            studentPatch.nextPeriodAgreedFee = targetNewFee;
           }
-          if (indSnap?.exists) await adminDb.collection("individualStudents").doc(childId).set(studentUpdate, { merge: true });
-          if (stdSnap?.exists) await adminDb.collection("students").doc(childId).set(studentUpdate, { merge: true });
         }
+
+        if (indSnap?.exists) await indRef.set(studentPatch, { merge: true });
+        if (stdSnap?.exists) await stdRef.set(studentPatch, { merge: true });
+
+        // Also sync existing child-level billingSubscriptions doc if one already exists
+        if (effectiveScope === "CURRENT_PERIOD") {
+          const childSubIds = Array.from(
+            new Set([
+              ...(parentId ? [`parent_${parentId}_child_${childId}`] : []),
+              `student_${childId}`,
+            ])
+          );
+          const childSubSnaps = await Promise.all(
+            childSubIds.map((sid) => adminDb.collection("billingSubscriptions").doc(sid).get().catch(() => null))
+          );
+          for (const cSubSnap of childSubSnaps) {
+            if (!cSubSnap?.exists) continue;
+            await cSubSnap.ref.set(
+              {
+                amount: targetNewFee,
+                agreedFee: targetNewFee,
+                parentAgreedFee: useCatalogDefault ? FieldValue.delete() : targetNewFee,
+                agreedFeeSetByAdmin: !useCatalogDefault,
+                agreedFeeZeroApproved: !useCatalogDefault && targetNewFee === 0,
+                remainingBalance: computedResult ? computedResult.newRemainingBalance : targetNewFee,
+                ...(billingCycle ? { billingCycle } : {}),
+                ...(clearNextDueDate
+                  ? { nextDueDate: FieldValue.delete(), nextDueAt: FieldValue.delete(), currentPeriodEndAt: FieldValue.delete() }
+                  : nextDueDateInput
+                    ? { nextDueDate: nextDueDateInput, nextDueAt: nextDueDateInput, currentPeriodEndAt: nextDueDateInput }
+                    : {}),
+                updatedAt: nowIso,
+              },
+              { merge: true }
+            );
+          }
+        }
+      } else if (!resolvedEnrId) {
+        return response(404, { error: "Student record was not found." });
       }
 
       // Immutable audit log entry
       await adminDb.collection("adminAuditLogs").add({
         action: "PROGRAMME_FEE_AGREEMENT_UPDATED",
         targetAccountId: parentId || childId,
-        targetId: programmeEnrollmentId || programId || childId,
+        targetId: resolvedEnrId || programId || childId,
         parentId: parentId || null,
         childId,
         actorUid: decoded.uid,
@@ -5554,7 +6564,7 @@ export const handler: Handler = async event => {
         details: {
           parentId: parentId || null,
           childId,
-          programmeEnrollmentId: programmeEnrollmentId || null,
+          programmeEnrollmentId: resolvedEnrId || null,
           programId: programId || null,
           programName: targetDescription,
           previousAgreedFee: historyEntry.previousAgreedFee,
@@ -5568,10 +6578,391 @@ export const handler: Handler = async event => {
         createdAt: nowIso,
       });
 
+      // Sync optional series progression & auto-advance flags onto student record when provided
+      if (
+        typeof body.autoAdvanceToNextStage === "boolean" ||
+        Array.isArray(body.completedProgramIds) ||
+        body.enrolledSeriesId ||
+        body.currentBillableProgramId
+      ) {
+        const seriesPatch: Record<string, any> = { updatedAt: nowIso };
+        if (typeof body.autoAdvanceToNextStage === "boolean") {
+          seriesPatch.autoAdvanceToNextStage = body.autoAdvanceToNextStage;
+        }
+        if (Array.isArray(body.completedProgramIds)) {
+          const cleanCompleted = Array.from(
+            new Set(body.completedProgramIds.map((id: any) => String(id || "").trim()).filter(Boolean))
+          );
+          seriesPatch.completedProgramIds = cleanCompleted;
+          seriesPatch.completedStageProgramIds = cleanCompleted;
+        }
+        if (body.enrolledSeriesId) {
+          seriesPatch.enrolledSeriesId = String(body.enrolledSeriesId).trim();
+        }
+        if (body.enrolledSeriesTitle) {
+          seriesPatch.enrolledSeriesTitle = String(body.enrolledSeriesTitle).trim();
+        }
+        if (body.currentBillableProgramId) {
+          seriesPatch.currentBillableProgramId = String(body.currentBillableProgramId).trim();
+          seriesPatch.currentStageProgramId = String(body.currentBillableProgramId).trim();
+        }
+        if (body.currentBillableProgramTitle) {
+          seriesPatch.currentBillableProgramTitle = String(body.currentBillableProgramTitle).trim();
+        }
+        if (indSnap?.exists) await indRef.set(seriesPatch, { merge: true });
+        if (stdSnap?.exists) await stdRef.set(seriesPatch, { merge: true });
+      }
+
       return response(200, {
         ok: true,
         agreement: computedResult,
         historyEntry,
+      });
+    }
+
+    // =========================================================================
+    // PART 7: ADVANCE STUDENT TO NEXT SERIES STAGE (Marks Current Completed & Switches Billing)
+    // =========================================================================
+    if (action === "advance_student_series_stage") {
+      const parentId = String(body.parentId || "").trim();
+      const childId = String(body.childId || body.studentId || "").trim();
+      const completedStageId = String(body.completedStageProgramId || body.currentProgramId || "").trim();
+      const programmeEnrollmentId = String(body.programmeEnrollmentId || "").trim() || null;
+      const customNextFee =
+        body.nextFeeAmount !== undefined && body.nextFeeAmount !== null && String(body.nextFeeAmount).trim() !== ""
+          ? Number(body.nextFeeAmount)
+          : null;
+      const nextDueDateInput = body.nextDueDate ? String(body.nextDueDate).trim() : null;
+
+      if (!childId) {
+        return response(400, { error: "Student ID is required to advance a series stage." });
+      }
+      if (customNextFee !== null && (!Number.isFinite(customNextFee) || customNextFee < 0)) {
+        return response(400, { error: "Enter a valid non-negative next stage fee amount." });
+      }
+
+      const [indSnap, stdSnap, catalogSnap, progSnap, priorSnap] = await Promise.all([
+        adminDb.collection("individualStudents").doc(childId).get().catch(() => null),
+        adminDb.collection("students").doc(childId).get().catch(() => null),
+        adminDb.collection("programs").limit(200).get().catch(() => ({ docs: [] as any[] })),
+        adminDb.collection("courseProgress").where("studentId", "==", childId).limit(100).get().catch(() => ({ docs: [] as any[] })),
+        adminDb.collection("priorLearningRecognitions").where("studentId", "==", childId).limit(100).get().catch(() => ({ docs: [] as any[] })),
+      ]);
+
+      const childData = indSnap?.exists
+        ? indSnap.data() || {}
+        : stdSnap?.exists
+          ? stdSnap.data() || {}
+          : null;
+      if (!childData) {
+        return response(404, { error: "Student record was not found." });
+      }
+      if (parentId && !doesStudentDocBelongToParentStrict(childData, parentId)) {
+        return response(403, { error: "This student is not strictly linked to the selected parent account." });
+      }
+
+      const catalogMap = new Map<string, any>();
+      for (const d of catalogSnap.docs || []) {
+        catalogMap.set(d.id, { id: d.id, ...(d.data() || {}) });
+      }
+
+      const preRes = resolveStudentSeriesBillingState({
+        student: childData,
+        catalogPrograms: catalogMap,
+        courseProgressRecords: (progSnap.docs || []).map((d: any) => ({ id: d.id, ...(d.data() || {}) })),
+        priorLearningRecords: (priorSnap.docs || []).map((d: any) => ({ id: d.id, ...(d.data() || {}) })),
+        teachingMode: String(childData.deliveryType || childData.teachingMode || ""),
+      });
+
+      const stageToCompleteId =
+        completedStageId ||
+        preRes.primaryBillableStage?.programId ||
+        String(childData.currentBillableProgramId || childData.programId || "").trim();
+
+      if (!stageToCompleteId) {
+        return response(400, { error: "No active stage could be resolved for this student." });
+      }
+
+      const postRes = resolveStudentSeriesBillingState({
+        student: childData,
+        catalogPrograms: catalogMap,
+        courseProgressRecords: (progSnap.docs || []).map((d: any) => ({ id: d.id, ...(d.data() || {}) })),
+        priorLearningRecords: (priorSnap.docs || []).map((d: any) => ({ id: d.id, ...(d.data() || {}) })),
+        extraCompletedIds: [stageToCompleteId],
+        teachingMode: String(childData.deliveryType || childData.teachingMode || ""),
+      });
+
+      const pathway =
+        postRes.pathwayByProgramId.get(stageToCompleteId) ||
+        postRes.primarySeriesPathway;
+      const nextStage = pathway?.currentStage || postRes.primaryBillableStage || null;
+      const nowIso = new Date().toISOString();
+      const updatedCompletedIds = Array.from(
+        new Set([...postRes.allCompletedStageIds, stageToCompleteId])
+      );
+
+      const nextSeriesProgression = {
+        ...(childData.seriesProgression && typeof childData.seriesProgression === "object"
+          ? childData.seriesProgression
+          : {}),
+        ...(pathway
+          ? {
+              [pathway.seriesId]: {
+                seriesProgramId: pathway.seriesId,
+                currentStageProgramId: nextStage ? nextStage.programId : null,
+                completedStageProgramIds: pathway.completedStages.map((s) => s.programId),
+                updatedAt: nowIso,
+              },
+            }
+          : {}),
+      };
+
+      const nextFee = nextStage
+        ? customNextFee !== null
+          ? Math.round(customNextFee)
+          : Math.max(0, Number(nextStage.fee || 0))
+        : 0;
+
+      const studentPatch: Record<string, any> = {
+        completedProgramIds: updatedCompletedIds,
+        completedStageProgramIds: updatedCompletedIds,
+        seriesProgression: nextSeriesProgression,
+        autoAdvanceToNextStage: true,
+        updatedAt: nowIso,
+      };
+
+      if (nextStage) {
+        studentPatch.currentStageProgramId = nextStage.programId;
+        studentPatch.currentBillableProgramId = nextStage.programId;
+        studentPatch.currentBillableProgramTitle = nextStage.title;
+        studentPatch.programId = nextStage.programId;
+        studentPatch.programTitle = nextStage.title;
+        studentPatch.agreedFee = nextFee;
+        studentPatch.tuitionFee = nextFee;
+        studentPatch.fee = nextFee;
+        studentPatch.amountPaid = 0;
+        studentPatch.remainingBalance = nextFee;
+        studentPatch.paymentStatus = nextFee > 0 ? "UNPAID" : "PAID";
+        if (nextDueDateInput) {
+          studentPatch.nextDueDate = nextDueDateInput;
+        }
+        if (Array.isArray(childData.enrolledPrograms)) {
+          let replaced = false;
+          studentPatch.enrolledPrograms = childData.enrolledPrograms.map((ep: any) => {
+            if (!ep || typeof ep !== "object") return ep;
+            const eid = String(ep.programId || ep.id || "").trim();
+            if (eid === stageToCompleteId || (pathway && eid === pathway.seriesId)) {
+              replaced = true;
+              return {
+                ...ep,
+                programId: nextStage.programId,
+                id: nextStage.programId,
+                title: nextStage.title,
+                programName: nextStage.title,
+                agreedFee: nextFee,
+                tuitionFee: nextFee,
+                fee: nextFee,
+                amountPaid: 0,
+                remainingBalance: nextFee,
+                paymentStatus: nextFee > 0 ? "UNPAID" : "PAID",
+                ...(nextDueDateInput ? { nextDueDate: nextDueDateInput } : {}),
+              };
+            }
+            return ep;
+          });
+          if (!replaced && childData.enrolledPrograms.length > 0) {
+            // Keep existing array intact if no matching stage entry was embedded
+          }
+        }
+      } else {
+        studentPatch.currentStageProgramId = null;
+        studentPatch.currentBillableProgramId = null;
+        studentPatch.remainingBalance = 0;
+        studentPatch.paymentStatus = "PAID";
+      }
+
+      if (indSnap?.exists) await adminDb.collection("individualStudents").doc(childId).set(studentPatch, { merge: true });
+      if (stdSnap?.exists) await adminDb.collection("students").doc(childId).set(studentPatch, { merge: true });
+
+      if (programmeEnrollmentId) {
+        const enrRef = adminDb.collection("programme_enrollments").doc(programmeEnrollmentId);
+        const enrSnap = await enrRef.get().catch(() => null);
+        if (enrSnap?.exists) {
+          if (nextStage) {
+            await enrRef.set(
+              {
+                programId: nextStage.programId,
+                programTitle: nextStage.title,
+                programName: nextStage.title,
+                agreedFee: nextFee,
+                tuitionFee: nextFee,
+                fee: nextFee,
+                amountPaid: 0,
+                remainingBalance: nextFee,
+                paymentStatus: nextFee > 0 ? "UNPAID" : "PAID",
+                ...(nextDueDateInput ? { nextDueDate: nextDueDateInput } : {}),
+                updatedAt: nowIso,
+              },
+              { merge: true }
+            );
+          } else {
+            await enrRef.set(
+              {
+                enrollmentStatus: "COMPLETED",
+                status: "COMPLETED",
+                remainingBalance: 0,
+                updatedAt: nowIso,
+              },
+              { merge: true }
+            );
+          }
+        }
+      }
+
+      const completedStageTitle =
+        catalogMap.get(stageToCompleteId)?.title ||
+        catalogMap.get(stageToCompleteId)?.name ||
+        stageToCompleteId;
+
+      await adminDb.collection("adminAuditLogs").add({
+        action: "ADVANCE_STUDENT_SERIES_STAGE",
+        targetAccountId: parentId || childId,
+        targetId: childId,
+        parentId: parentId || null,
+        childId,
+        actorUid: decoded.uid,
+        actorName,
+        actorEmail: email,
+        summary: nextStage
+          ? `Marked "${completedStageTitle}" completed and switched billing to "${nextStage.title}" (₦${nextFee.toLocaleString("en-NG")})`
+          : `Marked "${completedStageTitle}" completed — all stages in series are now finished`,
+        details: {
+          seriesId: pathway?.seriesId || null,
+          seriesTitle: pathway?.seriesTitle || null,
+          completedStageId: stageToCompleteId,
+          completedStageTitle,
+          nextStageId: nextStage?.programId || null,
+          nextStageTitle: nextStage?.title || null,
+          nextFee,
+        },
+        createdAt: nowIso,
+      });
+
+      return response(200, {
+        ok: true,
+        childId,
+        completedStageId: stageToCompleteId,
+        completedStageTitle,
+        nextStage: nextStage
+          ? {
+              programId: nextStage.programId,
+              title: nextStage.title,
+              fee: nextFee,
+            }
+          : null,
+        seriesCompleted: !nextStage,
+      });
+    }
+
+    // =========================================================================
+    // PROGRAMME-SPECIFIC TUTOR ASSIGNMENT & AUDITED REALLOCATION
+    // =========================================================================
+    if (action === "update_programme_tutor_assignment") {
+      const studentId = String(body.studentId || body.childId || "").trim();
+      const programmeEnrollmentId = String(body.programmeEnrollmentId || "").trim() || null;
+      const programId = String(body.programId || "").trim() || null;
+      const programTitle = String(body.programTitle || body.programName || "").trim() || null;
+      const tutorId = body.tutorId !== undefined && body.tutorId !== null ? String(body.tutorId).trim() || null : null;
+      const tutorName = body.tutorName !== undefined && body.tutorName !== null ? String(body.tutorName).trim() || null : null;
+      const tutorEmail = body.tutorEmail !== undefined && body.tutorEmail !== null ? String(body.tutorEmail).trim() || null : null;
+      const deliveryTypeRaw = String(body.deliveryType || body.teachingMode || "").trim().toUpperCase();
+      const deliveryType: "PUBLIC_GROUP" | "PRIVATE_MENTORSHIP" | null | undefined =
+        deliveryTypeRaw === "PRIVATE_MENTORSHIP" || deliveryTypeRaw.includes("PRIVATE") || deliveryTypeRaw.includes("1-ON-1")
+          ? "PRIVATE_MENTORSHIP"
+          : deliveryTypeRaw === "PUBLIC_GROUP" || deliveryTypeRaw.includes("GROUP") || deliveryTypeRaw.includes("PUBLIC")
+            ? "PUBLIC_GROUP"
+            : deliveryTypeRaw
+              ? null
+              : undefined;
+      const hasRate = body.tutorPayoutRate !== undefined;
+      const tutorPayoutRate =
+        hasRate && body.tutorPayoutRate !== null && String(body.tutorPayoutRate).trim() !== ""
+          ? Number(body.tutorPayoutRate)
+          : hasRate
+            ? null
+            : undefined;
+      const billingCycle = body.billingCycle !== undefined ? String(body.billingCycle || "").trim() || null : undefined;
+      const assignmentStatusRaw = String(body.assignmentStatus || "").trim().toUpperCase();
+      const assignmentStatus: "ACTIVE" | "INACTIVE" | "UNASSIGNED" | undefined =
+        assignmentStatusRaw === "ACTIVE" || assignmentStatusRaw === "INACTIVE" || assignmentStatusRaw === "UNASSIGNED"
+          ? (assignmentStatusRaw as "ACTIVE" | "INACTIVE" | "UNASSIGNED")
+          : undefined;
+      const notes = String(body.notes || body.reason || "").trim() || null;
+      const actorName = String((adminUser as any)?.fullName || (adminUser as any)?.name || email || "Finance Administrator");
+
+      if (!studentId && !programmeEnrollmentId) {
+        return response(400, { error: "studentId or programmeEnrollmentId is required." });
+      }
+      if (tutorPayoutRate !== undefined && tutorPayoutRate !== null && (!Number.isFinite(tutorPayoutRate) || tutorPayoutRate < 0)) {
+        return response(400, { error: "Private tutor payout rate must be a valid non-negative Naira amount." });
+      }
+
+      const result = await updateProgrammeEnrollmentTutorAssignment(adminDb, {
+        studentId,
+        programmeEnrollmentId,
+        programId,
+        programTitle,
+        tutorId,
+        tutorName,
+        tutorEmail,
+        tutorPayoutRate,
+        billingCycle,
+        assignmentStatus,
+        deliveryType,
+        actorUid: decoded.uid,
+        actorName,
+        actorEmail: email,
+        notes,
+      });
+
+      return response(200, {
+        updated: true,
+        ...result,
+      });
+    }
+
+    if (action === "reallocate_payment_tutor_earnings") {
+      const paymentReference = String(body.paymentReference || body.reference || "").trim();
+      const reason = String(body.reason || "").trim();
+      const itemKey = body.itemKey ? String(body.itemKey).trim() : null;
+      const programmeEnrollmentId = body.programmeEnrollmentId ? String(body.programmeEnrollmentId).trim() : null;
+      const programId = body.programId ? String(body.programId).trim() : null;
+      const programTitle = body.programTitle ? String(body.programTitle).trim() : null;
+      const explicitDeliveryMode = body.explicitDeliveryMode || body.deliveryType || null;
+      const actorName = String((adminUser as any)?.fullName || (adminUser as any)?.name || email || "Finance Administrator");
+
+      if (!paymentReference) {
+        return response(400, { error: "paymentReference is required." });
+      }
+      if (!reason) {
+        return response(400, { error: "An administrative reason is required to reallocate payment tutor earnings." });
+      }
+
+      const result = await reallocatePaymentTutorEarnings(adminDb, {
+        paymentReference,
+        itemKey,
+        programmeEnrollmentId,
+        programId,
+        programTitle,
+        explicitDeliveryMode: explicitDeliveryMode ? String(explicitDeliveryMode) : null,
+        actorUid: decoded.uid,
+        actorName,
+        reason,
+      });
+
+      return response(200, {
+        reallocated: true,
+        ...result,
       });
     }
 

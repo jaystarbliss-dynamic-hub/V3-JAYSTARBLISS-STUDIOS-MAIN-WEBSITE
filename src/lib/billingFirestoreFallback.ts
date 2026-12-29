@@ -2,6 +2,7 @@ import {
   addDoc,
   arrayUnion,
   collection,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -15,6 +16,11 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db } from './firebase';
+import {
+  hasStructuredEmbeddedEnrollments,
+  isApprovedIndependentScholarForBilling,
+  shouldSynthesizeActiveConfiguredProgramme,
+} from '../../api/_lib/billing-account-hygiene';
 import {
   GRACE_PERIOD_DAYS,
   computeLockdownAt,
@@ -58,6 +64,20 @@ import {
   selectPreferredStudentSubscription,
 } from '../../api/_lib/billing-responsibility';
 import { SUPER_ADMIN_EMAILS, resolveCanonicalAdminScope } from '../utils/adminRbac';
+import {
+  buildProgrammeDedupKeys,
+  computeFeeAgreementChange,
+  isNonBillableOrHistoricalProgramme,
+  mergeNonEmptyStudentDocs,
+  resolveAuthoritativeNextDueDate,
+  resolveCanonicalProgrammeFee,
+  resolveEarliestPayableDueDate,
+  resolveParentDisplayPaymentStatus,
+} from '../../api/_lib/parent-billing-resolver';
+import {
+  evaluateAutomaticSeriesBillingRollover,
+  resolveStudentSeriesBillingState,
+} from '../../api/_lib/series-billing-progression';
 
 function asStr(v: unknown): string {
   return String(v ?? '').trim();
@@ -714,6 +734,7 @@ export async function handleBillingAdminFirestoreFallback<T>(
       }
       if (!['parent', 'student'].includes(r)) continue;
       if (r === 'student' && (u.schoolId || u.parentId)) continue;
+      if (r === 'student' && !isApprovedIndependentScholarForBilling(u)) continue;
       const subId = r === 'parent' ? `parent_${uDoc.id}` : `student_${uDoc.id}`;
       if (byId.has(subId)) continue;
       const sub = normalizeSubscriptionFromClientSource({
@@ -2662,13 +2683,14 @@ export async function handleBillingAdminFirestoreFallback<T>(
           const raw = d.data() || {};
           if (!doesStudentDocBelongToParentStrict(raw, parentUid)) continue;
           const existing = childMap.get(d.id);
-          childMap.set(d.id, {
-            ...(existing || {}),
+          const merged = mergeNonEmptyStudentDocs(existing, {
             ...raw,
             id: d.id,
-            schoolId: raw.schoolId || existing?.schoolId || '',
-            schoolName: raw.schoolName || existing?.schoolName || '',
           });
+          merged.id = d.id;
+          merged.schoolId = merged.schoolId || '';
+          merged.schoolName = merged.schoolName || '';
+          childMap.set(d.id, merged);
         }
       }
       const verifiedChildren = Array.from(childMap.values());
@@ -2707,6 +2729,41 @@ export async function handleBillingAdminFirestoreFallback<T>(
         }
       }
       const allEnrollments = Array.from(enrMap.values());
+
+      // Batch-hydrate assigned tutor names when only tutorId was stored
+      const tutorLookupIds = Array.from(
+        new Set(
+          [
+            ...verifiedChildren.flatMap((c) => [c.tutorId, c.assignedTutorId, c.staffId, c.instructorId]),
+            ...allEnrollments.flatMap((e) => [e.tutorId, e.assignedTutorId, e.staffId, e.instructorId]),
+          ]
+            .map((v) => String(v || '').trim())
+            .filter(Boolean)
+        )
+      );
+      const tutorNameById = new Map<string, string>();
+      if (tutorLookupIds.length > 0) {
+        const [tutorDocSnaps, tutorUserSnaps] = await Promise.all([
+          Promise.all(tutorLookupIds.map((tid) => getDoc(doc(db, 'tutors', tid)).catch(() => null))),
+          Promise.all(tutorLookupIds.map((tid) => getDoc(doc(db, 'users', tid)).catch(() => null))),
+        ]);
+        for (const snap of [...tutorUserSnaps, ...tutorDocSnaps]) {
+          if (!snap || !snap.exists || !snap.exists()) continue;
+          const tData = snap.data() || {};
+          const resolved = String(
+            tData.fullName || tData.name || tData.displayName || tData.staffName || ''
+          ).trim();
+          if (resolved && resolved.toLowerCase() !== 'unassigned') {
+            tutorNameById.set(snap.id, resolved);
+          }
+        }
+      }
+      const resolveCleanTutorName = (rawName: unknown, rawId: unknown): string => {
+        const n = String(rawName || '').trim();
+        if (n && n.toLowerCase() !== 'unassigned') return n;
+        const id = String(rawId || '').trim();
+        return id ? tutorNameById.get(id) || '' : '';
+      };
 
       const childSubQueries: Promise<any>[] = [];
       for (let i = 0; i < verifiedChildLookupIds.length; i += 10) {
@@ -2806,15 +2863,102 @@ export async function handleBillingAdminFirestoreFallback<T>(
         .map((p) => sanitizePayment(p.id, p))
         .sort((a, b) => new Date(b.paidAt || 0).getTime() - new Date(a.paidAt || 0).getTime());
 
+      // Batch-load courseProgress & priorLearningRecognitions for verified children
+      const progressByChildId = new Map<string, any[]>();
+      const priorByChildId = new Map<string, any[]>();
+      const progressQueries: Promise<any>[] = [];
+      const priorQueries: Promise<any>[] = [];
+      for (let i = 0; i < verifiedChildLookupIds.length; i += 10) {
+        const chunk = verifiedChildLookupIds.slice(i, i + 10);
+        progressQueries.push(
+          getDocs(query(collection(db, 'courseProgress'), where('studentId', 'in', chunk), limit(100))).catch(() => ({ docs: [] as any[] }))
+        );
+        priorQueries.push(
+          getDocs(query(collection(db, 'priorLearningRecognitions'), where('studentId', 'in', chunk), limit(100))).catch(() => ({ docs: [] as any[] }))
+        );
+      }
+      const [progressSnaps, priorSnaps] = await Promise.all([
+        Promise.all(progressQueries),
+        Promise.all(priorQueries),
+      ]);
+      const seenProgressIds = new Set<string>();
+      for (const snap of progressSnaps) {
+        for (const d of snap?.docs || []) {
+          if (seenProgressIds.has(d.id)) continue;
+          seenProgressIds.add(d.id);
+          const rec = { id: d.id, ...(d.data() || {}) };
+          const sid = String(rec.studentId || '').trim();
+          if (!sid) continue;
+          const list = progressByChildId.get(sid) || [];
+          list.push(rec);
+          progressByChildId.set(sid, list);
+        }
+      }
+      const seenPriorIds = new Set<string>();
+      for (const snap of priorSnaps) {
+        for (const d of snap?.docs || []) {
+          if (seenPriorIds.has(d.id)) continue;
+          seenPriorIds.add(d.id);
+          const rec = { id: d.id, ...(d.data() || {}) };
+          const sid = String(rec.studentId || '').trim();
+          if (!sid) continue;
+          const list = priorByChildId.get(sid) || [];
+          list.push(rec);
+          priorByChildId.set(sid, list);
+        }
+      }
+
       const childrenDetails = verifiedChildren.map((child) => {
         const isSchoolChild = isSchoolStudentRecord(child);
         const childName = String(child.fullName || child.studentName || child.name || 'Student');
-        const childSub = subMap.get(`parent_${parentUid}_child_${child.id}`) || null;
+        const childFbUid = String(child.firebaseUid || '').trim();
+        const childCourseProgress = [
+          ...(progressByChildId.get(child.id) || []),
+          ...(childFbUid && childFbUid !== child.id ? progressByChildId.get(childFbUid) || [] : []),
+        ];
+        const childPriorLearning = [
+          ...(priorByChildId.get(child.id) || []),
+          ...(childFbUid && childFbUid !== child.id ? priorByChildId.get(childFbUid) || [] : []),
+        ];
+        const seriesResolution = resolveStudentSeriesBillingState({
+          student: child,
+          catalogPrograms: catalogById,
+          courseProgressRecords: childCourseProgress,
+          priorLearningRecords: childPriorLearning,
+          teachingMode: String(child.deliveryType || child.teachingMode || ''),
+        });
+        const autoAdvanceEnabled = child.autoAdvanceToNextStage !== false;
+        const childUserBilling = childFbUid ? childUserBillingMap.get(childFbUid) || null : null;
+        const childSubCandidates = [
+          subMap.get(`parent_${parentUid}_child_${child.id}`),
+          ...(childFbUid ? [subMap.get(`parent_${parentUid}_child_${childFbUid}`), subMap.get(`student_${childFbUid}`)] : []),
+          subMap.get(`student_${child.id}`),
+          ...(subsByChildAlias.get(child.id) || []),
+          ...(childFbUid ? subsByChildAlias.get(childFbUid) || [] : []),
+        ].filter(Boolean);
+        const childSub = selectPreferredStudentSubscription(childSubCandidates, now);
+        const childSubCovered = isSubscriptionRecordCurrentlyCovered(childSub, now);
+        const childUserBillingCovered = !isSchoolChild && isSubscriptionRecordCurrentlyCovered(childUserBilling, now);
+        const childCovered =
+          isSubscriptionRecordCurrentlyCovered(child, now) ||
+          childSubCovered ||
+          childUserBillingCovered;
+        const childValidUntilIso =
+          extractRecordPeriodEndIso(childSub) ||
+          extractRecordPeriodEndIso(child) ||
+          extractRecordPeriodEndIso(childUserBilling);
+        const childAmountPaid = Math.max(0, Number(child.amountPaid ?? childSub?.amountPaid ?? childUserBilling?.amountPaid ?? 0));
         const childRestrictions = activeRestrictions.filter(
           (r) => r.targetAccountId === child.id || (child.firebaseUid && r.targetAccountId === String(child.firebaseUid))
         );
         const programmes: any[] = [];
         const seenKeys = new Set<string>();
+        const claimUniqueKeys = (entry: Record<string, any>): boolean => {
+          const keys = buildProgrammeDedupKeys(entry);
+          if (keys.some((k) => seenKeys.has(k))) return false;
+          keys.forEach((k) => seenKeys.add(k));
+          return true;
+        };
 
         const childEnrollments = allEnrollments.filter((enr) => {
           const ids = [enr.studentDocId, enr.studentId, enr.childId, enr.studentUid]
@@ -2823,32 +2967,88 @@ export async function handleBillingAdminFirestoreFallback<T>(
           return ids.includes(child.id) || (child.firebaseUid && ids.includes(String(child.firebaseUid)));
         });
 
+        let hadAnyExplicitEnrolment = childEnrollments.length > 0;
+        let excludedHistoricalCount = 0;
+
         for (const enr of childEnrollments) {
-          const enrStatus = String(enr.enrollmentStatus || enr.status || '').toUpperCase();
-          if (enrStatus === 'CANCELLED' || enrStatus === 'REJECTED') continue;
+          if (isNonBillableOrHistoricalProgramme(enr, child, now)) {
+            excludedHistoricalCount += 1;
+            buildProgrammeDedupKeys({ ...enr, programmeEnrollmentId: enr.id }).forEach((k) => seenKeys.add(k));
+            continue;
+          }
           const progId = String(enr.programId || enr.id);
           const progName = String(enr.programTitle || enr.programName || enr.title || 'Enrolled Programme');
-          const key = `${progId}::${progName.toLowerCase()}`;
-          if (seenKeys.has(key)) continue;
-          seenKeys.add(key);
+          if (!claimUniqueKeys({ ...enr, programmeEnrollmentId: enr.id, programId: progId, programTitle: progName })) {
+            continue;
+          }
 
           const billingSource = classifyProgrammeBillingSource(enr, child);
-          const enrSub = subMap.get(`prog_enr_${enr.id}`) || childSub;
-          const ovMeta = readOverrideMeta(enrSub);
-          const catalogFee = lookupCatalogFee(progId, progName, enr.teachingMode || child.teachingMode);
-          const contractFee = resolveProgrammeContractFee(enr, enrSub);
-          const amountPaid = Number(enr.amountPaid ?? enrSub?.amountPaid ?? 0);
+          const enrSub = subMap.get(`prog_enr_${enr.id}`) || null;
+          const childCoversEnr = !enrSub && doesChildSubCoverProgramme(childSub, enr, now);
+          const effectiveEnrSub = enrSub || (childCoversEnr ? childSub : null);
+          const ovMeta = readOverrideMeta(effectiveEnrSub);
+          const enrDeliveryMode = String(enr.deliveryType || enr.teachingMode || child.deliveryType || child.teachingMode || '').trim();
+          const catalogFee = lookupCatalogFee(progId, progName, enrDeliveryMode);
+          const feeResolved = resolveCanonicalProgrammeFee({
+            record: enr,
+            subscription: effectiveEnrSub,
+            catalogFee,
+            billingSource,
+          });
+          const contractFee = feeResolved.agreedFee;
+          const rawEnrPaid = Number(enr.amountPaid ?? effectiveEnrSub?.amountPaid ?? 0);
+          const amountPaid = rawEnrPaid > 0 ? rawEnrPaid : childCoversEnr ? childAmountPaid : 0;
           const paySt = String(enr.paymentStatus || '').toUpperCase();
-          const isPaid = paySt === 'PAID' || paySt === 'COMPLETED';
-          const validMs = enr.paidThrough || enr.nextDueDate ? new Date(enr.paidThrough || enr.nextDueDate).getTime() : NaN;
-          const isCurrentlyCovered = isPaid && (!Number.isFinite(validMs) || validMs > nowMs);
+          const isPaidFlag = paySt === 'PAID' || paySt === 'COMPLETED';
+          const resolvedNextDueDate =
+            resolveAuthoritativeNextDueDate({
+              record: enr,
+              subscription: effectiveEnrSub || childSub,
+              childFallback: child,
+            }) ||
+            extractRecordPeriodEndIso(enr) ||
+            extractRecordPeriodEndIso(effectiveEnrSub || childSub) ||
+            childValidUntilIso;
+          const resolvedPaidThrough =
+            resolveAuthoritativeNextDueDate({
+              record: enr,
+              subscription: effectiveEnrSub,
+              childFallback: childCoversEnr ? child : null,
+            }) ||
+            extractRecordPeriodEndIso(enr) ||
+            extractRecordPeriodEndIso(effectiveEnrSub) ||
+            (childCoversEnr ? childValidUntilIso : null);
+          const validMs = resolvedPaidThrough ? new Date(resolvedPaidThrough).getTime() : NaN;
+          const isCurrentlyCovered =
+            (billingSource === 'PARENT_FUNDED' && feeResolved.isExplicitZero && contractFee === 0) ||
+            (isPaidFlag && (!Number.isFinite(validMs) || validMs > nowMs)) ||
+            isSubscriptionRecordCurrentlyCovered(enr, now) ||
+            isSubscriptionRecordCurrentlyCovered(enrSub, now) ||
+            childCoversEnr;
           const rem = resolveProgrammeRemainingBalance({
             contractFee,
             amountPaid,
-            rawRemainingBalance: enr.remainingBalance ?? enrSub?.remainingBalance,
+            rawRemainingBalance:
+              feeResolved.isCustomAgreement
+                ? Math.max(0, contractFee - amountPaid)
+                : (enr.remainingBalance ?? effectiveEnrSub?.remainingBalance),
             isPaid: isCurrentlyCovered,
             billingSource,
           });
+          const displayStatus = resolveParentDisplayPaymentStatus({
+            billingSource,
+            isPaid: isCurrentlyCovered,
+            amountPaid,
+            remainingBalance: rem,
+            rawStatus: paySt,
+            nextDueDate: resolvedNextDueDate,
+            now,
+          });
+          const enrTutorId = String(enr.tutorId || enr.assignedTutorId || child.tutorId || child.assignedTutorId || '').trim();
+          const enrTutorName = resolveCleanTutorName(
+            enr.tutorName || enr.assignedTutorName || child.tutorName || child.assignedTutorName,
+            enrTutorId
+          );
 
           programmes.push({
             id: `${child.id}::enr_${enr.id}`,
@@ -2858,44 +3058,117 @@ export async function handleBillingAdminFirestoreFallback<T>(
             billingSource,
             billedTo: billingSource === 'SCHOOL_FUNDED' ? 'SCHOOL' : billingSource === 'PARENT_FUNDED' ? 'PARENT' : billingSource,
             feeAmount: Math.max(0, contractFee),
+            agreedFee: Math.max(0, contractFee),
             catalogFee,
+            standardCatalogFee: feeResolved.standardCatalogFee,
+            feeSource: feeResolved.feeSource,
+            isCustomAgreement: feeResolved.isCustomAgreement,
+            effectiveScope: feeResolved.effectiveScope,
+            nextPeriodAgreedFee: feeResolved.nextPeriodAgreedFee,
+            agreedFeeHistory: Array.isArray(enr.agreedFeeHistory) ? enr.agreedFeeHistory : [],
+            negotiatedNotes: enr.negotiatedNotes || enr.feeAgreementNotes || null,
             amountPaid: Math.max(0, amountPaid),
             remainingBalance: billingSource === 'PARENT_FUNDED' ? Math.max(0, rem) : 0,
-            status: billingSource === 'SCHOOL_FUNDED' ? 'SCHOOL_BILLED' : isCurrentlyCovered ? 'PAID' : isPartialStatus(paySt) ? 'PARTIALLY_PAID' : 'UNPAID',
-            isPaid: billingSource === 'PARENT_FUNDED' ? isCurrentlyCovered : false,
+            status:
+              billingSource === 'SCHOOL_FUNDED'
+                ? 'SCHOOL_BILLED'
+                : billingSource === 'COMPLIMENTARY'
+                  ? 'EXEMPT'
+                  : isCurrentlyCovered
+                    ? 'PAID'
+                    : isPartialStatus(paySt) || (amountPaid > 0 && rem > 0)
+                      ? 'PARTIALLY_PAID'
+                      : 'UNPAID',
+            displayStatus,
+            isPaid: billingSource === 'PARENT_FUNDED' ? isCurrentlyCovered : billingSource === 'COMPLIMENTARY',
             isEligibleForManualPayment: billingSource === 'PARENT_FUNDED' && (!isCurrentlyCovered || rem > 0),
-            paidThrough: plainIso(enr.paidThrough || enr.nextDueDate),
-            nextDueDate: plainIso(enr.nextDueDate || enr.paidThrough),
-            durationWeeks: Number(enr.durationWeeks || 4),
-            cycle: String(enr.cycle || enr.billingCycle || 'monthly'),
-            tutorName: String(enr.tutorName || enr.assignedTutorName || child.tutorName || child.assignedTutorName || ''),
+            paidThrough: resolvedPaidThrough,
+            nextDueDate: resolvedNextDueDate,
+            durationWeeks: Number(enr.durationWeeks || effectiveEnrSub?.durationWeeks || child.durationWeeks || 4),
+            cycle: String(enr.cycle || enr.billingCycle || effectiveEnrSub?.billingCycle || child.cycle || 'monthly'),
+            teachingMode: enrDeliveryMode,
+            tutorId: enrTutorId,
+            tutorName: enrTutorName,
             ...ovMeta,
           });
         }
 
-        if (Array.isArray(child.enrolledPrograms)) {
-          child.enrolledPrograms.forEach((ep: any, idx: number) => {
-            if (!ep || typeof ep !== 'object') return;
+        const structuredEnrolledPrograms = hasStructuredEmbeddedEnrollments(child.enrolledPrograms)
+          ? (child.enrolledPrograms as any[]).filter((ep: any) => ep && typeof ep === 'object')
+          : [];
+        if (structuredEnrolledPrograms.length > 0) {
+          hadAnyExplicitEnrolment = true;
+          structuredEnrolledPrograms.forEach((ep: any, idx: number) => {
+            if (isNonBillableOrHistoricalProgramme(ep, child, now)) {
+              excludedHistoricalCount += 1;
+              buildProgrammeDedupKeys(ep).forEach((k) => seenKeys.add(k));
+              return;
+            }
             const progId = String(ep.programId || ep.id || `prog_${idx}`);
             const progName = String(ep.title || ep.programName || ep.name || 'Programme');
-            const key = `${progId}::${progName.toLowerCase()}`;
-            if (seenKeys.has(key)) return;
-            seenKeys.add(key);
+            if (!claimUniqueKeys({ ...ep, programId: progId, programTitle: progName })) return;
 
             const billingSource = classifyProgrammeBillingSource(ep, child);
             const ovMeta = readOverrideMeta(childSub);
-            const catalogFee = lookupCatalogFee(progId, progName, ep.teachingMode || child.teachingMode);
-            const contractFee = resolveProgrammeContractFee(ep);
-            const amountPaid = Number(ep.amountPaid ?? 0);
+            const epDeliveryMode = String(ep.deliveryType || ep.teachingMode || child.deliveryType || child.teachingMode || '').trim();
+            const catalogFee = lookupCatalogFee(progId, progName, epDeliveryMode);
+            const feeResolved = resolveCanonicalProgrammeFee({
+              record: ep,
+              subscription: !isSchoolChild ? childSub : null,
+              legacyFallbackRecord: !isSchoolChild ? child : null,
+              catalogFee,
+              billingSource,
+            });
+            const contractFee = feeResolved.agreedFee;
+            const epCoveredByChildSub = !isSchoolChild && doesChildSubCoverProgramme(childSub, ep, now);
+            const rawEpPaid = Number(ep.amountPaid ?? 0);
+            const amountPaid = rawEpPaid > 0 ? rawEpPaid : epCoveredByChildSub ? childAmountPaid : 0;
             const paySt = String(ep.paymentStatus || ep.status || '').toUpperCase();
-            const isPaid = paySt === 'PAID' || paySt === 'COMPLETED';
+            const isPaid =
+              (billingSource === 'PARENT_FUNDED' && feeResolved.isExplicitZero && contractFee === 0) ||
+              paySt === 'PAID' ||
+              paySt === 'COMPLETED' ||
+              isSubscriptionRecordCurrentlyCovered(ep, now) ||
+              epCoveredByChildSub ||
+              (!isSchoolChild && !childSub && childCovered);
             const rem = resolveProgrammeRemainingBalance({
               contractFee,
               amountPaid,
-              rawRemainingBalance: ep.remainingBalance,
+              rawRemainingBalance:
+                feeResolved.isCustomAgreement ? Math.max(0, contractFee - amountPaid) : ep.remainingBalance,
               isPaid,
               billingSource,
             });
+            const epNextDueDate =
+              resolveAuthoritativeNextDueDate({
+                record: ep,
+                subscription: childSub,
+                childFallback: child,
+              }) ||
+              extractRecordPeriodEndIso(ep) ||
+              childValidUntilIso;
+            const epPaidThrough =
+              resolveAuthoritativeNextDueDate({
+                record: ep,
+                subscription: epCoveredByChildSub ? childSub : null,
+                childFallback: epCoveredByChildSub || !isSchoolChild ? child : null,
+              }) ||
+              extractRecordPeriodEndIso(ep) ||
+              (epCoveredByChildSub || !isSchoolChild ? childValidUntilIso : null);
+            const displayStatus = resolveParentDisplayPaymentStatus({
+              billingSource,
+              isPaid,
+              amountPaid,
+              remainingBalance: rem,
+              rawStatus: paySt,
+              nextDueDate: epNextDueDate,
+              now,
+            });
+            const epTutorId = String(ep.tutorId || ep.assignedTutorId || child.tutorId || child.assignedTutorId || '').trim();
+            const epTutorName = resolveCleanTutorName(
+              ep.tutorName || ep.assignedTutorName || child.tutorName || child.assignedTutorName,
+              epTutorId
+            );
 
             programmes.push({
               id: `${child.id}::${progId}`,
@@ -2905,39 +3178,113 @@ export async function handleBillingAdminFirestoreFallback<T>(
               billingSource,
               billedTo: billingSource === 'SCHOOL_FUNDED' ? 'SCHOOL' : billingSource === 'PARENT_FUNDED' ? 'PARENT' : billingSource,
               feeAmount: Math.max(0, contractFee),
+              agreedFee: Math.max(0, contractFee),
               catalogFee,
+              standardCatalogFee: feeResolved.standardCatalogFee,
+              feeSource: feeResolved.feeSource,
+              isCustomAgreement: feeResolved.isCustomAgreement,
+              effectiveScope: feeResolved.effectiveScope,
+              nextPeriodAgreedFee: feeResolved.nextPeriodAgreedFee,
+              agreedFeeHistory: Array.isArray(ep.agreedFeeHistory) ? ep.agreedFeeHistory : [],
+              negotiatedNotes: ep.negotiatedNotes || ep.feeAgreementNotes || null,
               amountPaid: Math.max(0, amountPaid),
               remainingBalance: billingSource === 'PARENT_FUNDED' ? Math.max(0, rem) : 0,
-              status: billingSource === 'SCHOOL_FUNDED' ? 'SCHOOL_BILLED' : isPaid ? 'PAID' : isPartialStatus(paySt) ? 'PARTIALLY_PAID' : 'UNPAID',
-              isPaid: billingSource === 'PARENT_FUNDED' ? isPaid : false,
+              status:
+                billingSource === 'SCHOOL_FUNDED'
+                  ? 'SCHOOL_BILLED'
+                  : billingSource === 'COMPLIMENTARY'
+                    ? 'EXEMPT'
+                    : isPaid
+                      ? 'PAID'
+                      : isPartialStatus(paySt) || (amountPaid > 0 && rem > 0)
+                        ? 'PARTIALLY_PAID'
+                        : 'UNPAID',
+              displayStatus,
+              isPaid: billingSource === 'PARENT_FUNDED' ? isPaid : billingSource === 'COMPLIMENTARY',
               isEligibleForManualPayment: billingSource === 'PARENT_FUNDED' && (!isPaid || rem > 0),
-              paidThrough: plainIso(ep.paidThrough || ep.nextDueDate),
-              nextDueDate: plainIso(ep.nextDueDate || ep.paidThrough),
+              paidThrough: epPaidThrough,
+              nextDueDate: epNextDueDate,
               durationWeeks: Number(ep.durationWeeks || child.durationWeeks || 4),
               cycle: String(ep.cycle || child.cycle || 'monthly'),
-              tutorName: String(ep.tutorName || ep.assignedTutorName || child.tutorName || ''),
+              teachingMode: epDeliveryMode,
+              tutorId: epTutorId,
+              tutorName: epTutorName,
               ...ovMeta,
             });
           });
         }
 
-        if (programmes.length === 0) {
-          const coreName = String(child.programTitle || child.programName || child.plan || child.track || 'Academy Track');
-          const coreProgId = String(child.programId || 'core_program');
+        if (
+          programmes.length === 0 &&
+          shouldSynthesizeActiveConfiguredProgramme({
+            hadAnyStructuredExplicitEnrolment: hadAnyExplicitEnrolment,
+            childIsNonBillableOrHistorical: isNonBillableOrHistoricalProgramme(child, child, now),
+            activeStageId: seriesResolution.primaryBillableStage?.programId || null,
+            activeStageName: seriesResolution.primaryBillableStage?.title || null,
+            child,
+            completedIds: new Set(seriesResolution.allCompletedStageIds || []),
+            historicalDedupKeys: seenKeys,
+          })
+        ) {
+          const coreProgId = String(
+            seriesResolution.primaryBillableStage?.programId ||
+              child.currentBillableProgramId ||
+              child.currentProgramId ||
+              child.programId ||
+              (Array.isArray(child.selectedProgramIds) ? child.selectedProgramIds[0] : '') ||
+              'core_program'
+          );
+          const coreName = String(
+            seriesResolution.primaryBillableStage?.title ||
+              child.currentBillableProgramTitle ||
+              child.programTitle ||
+              child.programName ||
+              child.plan ||
+              child.track ||
+              'Academy Track'
+          );
           const billingSource = classifyProgrammeBillingSource(null, child);
           const isCoreSchool = billingSource === 'SCHOOL_FUNDED';
           const ovMeta = readOverrideMeta(childSub);
-          const catalogFee = lookupCatalogFee(coreProgId, coreName, child.teachingMode);
-          const contractFee = resolveProgrammeContractFee(childSub, child);
-          const amountPaid = isCoreSchool ? 0 : Number(childSub?.amountPaid ?? child.amountPaid ?? 0);
-          const paySt = String(childSub?.status || child.paymentStatus || '').toUpperCase();
-          const isPaid = !isCoreSchool && (paySt === 'PAID' || paySt === 'ACTIVE');
+          const coreDeliveryMode = String(child.deliveryType || child.teachingMode || '').trim();
+          const catalogFee =
+            lookupCatalogFee(coreProgId, coreName, coreDeliveryMode) ||
+            Math.max(0, Number(seriesResolution.primaryBillableStage?.fee || 0));
+          const feeResolved = resolveCanonicalProgrammeFee({
+            record: child,
+            subscription: childSub,
+            legacyFallbackRecord: !isCoreSchool ? childUserBilling : null,
+            catalogFee,
+            billingSource,
+          });
+          const contractFee = feeResolved.agreedFee;
+          const amountPaid = isCoreSchool ? 0 : childAmountPaid;
+          const paySt = String(childSub?.status || child.paymentStatus || childUserBilling?.status || '').toUpperCase();
+          const isPaid =
+            !isCoreSchool &&
+            ((feeResolved.isExplicitZero && contractFee === 0) ||
+              paySt === 'PAID' ||
+              isSubscriptionRecordCurrentlyCovered(childSub, now) ||
+              isSubscriptionRecordCurrentlyCovered(child, now) ||
+              childUserBillingCovered);
           const rem = resolveProgrammeRemainingBalance({
             contractFee,
             amountPaid,
-            rawRemainingBalance: childSub?.remainingBalance ?? child.remainingBalance,
+            rawRemainingBalance:
+              feeResolved.isCustomAgreement
+                ? Math.max(0, contractFee - amountPaid)
+                : (childSub?.remainingBalance ?? child.remainingBalance ?? childUserBilling?.remainingBalance),
             isPaid,
             billingSource,
+          });
+          const displayStatus = resolveParentDisplayPaymentStatus({
+            billingSource,
+            isPaid,
+            amountPaid,
+            remainingBalance: rem,
+            rawStatus: paySt,
+            nextDueDate: childValidUntilIso,
+            now,
           });
 
           programmes.push({
@@ -2948,17 +3295,42 @@ export async function handleBillingAdminFirestoreFallback<T>(
             billingSource,
             billedTo: billingSource === 'SCHOOL_FUNDED' ? 'SCHOOL' : billingSource === 'COMPLIMENTARY' ? 'COMPLIMENTARY' : 'PARENT',
             feeAmount: Math.max(0, contractFee),
+            agreedFee: Math.max(0, contractFee),
             catalogFee,
+            standardCatalogFee: feeResolved.standardCatalogFee,
+            feeSource: feeResolved.feeSource,
+            isCustomAgreement: feeResolved.isCustomAgreement,
+            effectiveScope: feeResolved.effectiveScope,
+            nextPeriodAgreedFee: feeResolved.nextPeriodAgreedFee,
+            agreedFeeHistory: Array.isArray(child.agreedFeeHistory) ? child.agreedFeeHistory : [],
+            negotiatedNotes: child.negotiatedNotes || child.feeAgreementNotes || null,
             amountPaid: Math.max(0, amountPaid),
             remainingBalance: billingSource === 'PARENT_FUNDED' ? Math.max(0, rem) : 0,
-            status: billingSource === 'SCHOOL_FUNDED' ? 'SCHOOL_BILLED' : billingSource === 'COMPLIMENTARY' ? 'EXEMPT' : isPaid ? 'PAID' : isPartialStatus(paySt) ? 'PARTIALLY_PAID' : 'UNPAID',
-            isPaid,
-            isEligibleForManualPayment: billingSource === 'PARENT_FUNDED',
-            paidThrough: plainIso(childSub?.currentPeriodEndAt || child.paidThrough),
-            nextDueDate: plainIso(childSub?.nextDueAt || child.nextDueDate),
-            durationWeeks: Number(childSub?.durationWeeks || child.durationWeeks || 4),
-            cycle: String(childSub?.billingCycle || child.cycle || 'monthly'),
-            tutorName: String(child.tutorName || child.assignedTutorName || ''),
+            status:
+              billingSource === 'SCHOOL_FUNDED'
+                ? 'SCHOOL_BILLED'
+                : billingSource === 'COMPLIMENTARY'
+                  ? 'EXEMPT'
+                  : isPaid
+                    ? 'PAID'
+                    : isPartialStatus(paySt) || (amountPaid > 0 && rem > 0)
+                      ? 'PARTIALLY_PAID'
+                      : 'UNPAID',
+            displayStatus,
+            isPaid: billingSource === 'PARENT_FUNDED' ? isPaid : billingSource === 'COMPLIMENTARY',
+            isEligibleForManualPayment: billingSource === 'PARENT_FUNDED' && (!isPaid || rem > 0),
+            paidThrough: childValidUntilIso,
+            nextDueDate:
+              resolveAuthoritativeNextDueDate({
+                record: child,
+                subscription: childSub,
+                childFallback: child,
+              }) || childValidUntilIso,
+            durationWeeks: Number(childSub?.durationWeeks || child.durationWeeks || childUserBilling?.durationWeeks || 4),
+            cycle: String(childSub?.billingCycle || child.cycle || childUserBilling?.cycle || 'monthly'),
+            teachingMode: coreDeliveryMode,
+            tutorId: String(child.tutorId || child.assignedTutorId || '').trim(),
+            tutorName: resolveCleanTutorName(child.tutorName || child.assignedTutorName, child.tutorId || child.assignedTutorId),
             ...ovMeta,
           });
         } else if (
@@ -2978,24 +3350,229 @@ export async function handleBillingAdminFirestoreFallback<T>(
             billingSource: 'SCHOOL_FUNDED',
             billedTo: 'SCHOOL',
             feeAmount: resolveProgrammeContractFee(child),
-            catalogFee: lookupCatalogFee(coreProgId, coreName, child.teachingMode),
+            agreedFee: resolveProgrammeContractFee(child),
+            catalogFee: lookupCatalogFee(coreProgId, coreName, child.deliveryType || child.teachingMode),
+            standardCatalogFee: lookupCatalogFee(coreProgId, coreName, child.deliveryType || child.teachingMode),
+            feeSource: 'SCHOOL_FUNDED',
+            isCustomAgreement: false,
             amountPaid: 0,
             remainingBalance: 0,
             status: 'SCHOOL_BILLED',
+            displayStatus: 'SCHOOL_BILLED',
             isPaid: false,
             isEligibleForManualPayment: false,
             paidThrough: null,
             nextDueDate: null,
             durationWeeks: 12,
             cycle: 'termly',
-            tutorName: String(child.tutorName || child.assignedTutorName || ''),
+            tutorName: resolveCleanTutorName(child.tutorName || child.assignedTutorName, child.tutorId || child.assignedTutorId),
           });
         }
 
-        const childParentBalance = programmes
+        // Apply series-aware current-stage billing & automatic cycle/completion rollover
+        const resolvedProgrammes: any[] = [];
+        const claimedResolvedSeries = new Set<string>();
+        const claimedResolvedProgramIds = new Set<string>();
+        for (const rawProg of programmes) {
+          const rollover = evaluateAutomaticSeriesBillingRollover({
+            entryProgramId: String(rawProg.programId || ''),
+            entryIsPaid: Boolean(rawProg.isPaid),
+            entryPaidThroughIso: rawProg.paidThrough || rawProg.nextDueDate || null,
+            autoAdvanceEnabled,
+            seriesResolution,
+            now,
+          });
+          const pathway = rollover.pathway;
+          if (pathway?.isMultiStageSeries && claimedResolvedSeries.has(pathway.seriesId)) {
+            continue;
+          }
+          let finalProg = { ...rawProg };
+          if (rollover.shouldSwitch && rollover.targetStage) {
+            const target = rollover.targetStage;
+            if (rollover.reason === 'BILLING_CYCLE_ARRIVED' || rollover.reason === 'STAGE_COMPLETED') {
+              const nextFee =
+                typeof rawProg.nextPeriodAgreedFee === 'number' && rawProg.nextPeriodAgreedFee >= 0
+                  ? rawProg.nextPeriodAgreedFee
+                  : Math.max(0, Number(target.fee || 0));
+              finalProg = {
+                ...rawProg,
+                programId: target.programId,
+                programName: target.title,
+                feeAmount: nextFee,
+                agreedFee: nextFee,
+                catalogFee: target.fee,
+                standardCatalogFee: target.fee,
+                amountPaid: 0,
+                remainingBalance: rawProg.billingSource === 'PARENT_FUNDED' ? nextFee : 0,
+                status:
+                  rawProg.billingSource === 'SCHOOL_FUNDED'
+                    ? 'SCHOOL_BILLED'
+                    : rawProg.billingSource === 'COMPLIMENTARY'
+                      ? 'EXEMPT'
+                      : nextFee === 0
+                        ? 'PAID'
+                        : 'UNPAID',
+                displayStatus:
+                  rawProg.billingSource === 'SCHOOL_FUNDED'
+                    ? 'SCHOOL_BILLED'
+                    : rawProg.billingSource === 'COMPLIMENTARY'
+                      ? 'EXEMPT'
+                      : nextFee === 0
+                        ? 'PAID'
+                        : 'UNPAID',
+                isPaid: rawProg.billingSource === 'COMPLIMENTARY' || (rawProg.billingSource === 'PARENT_FUNDED' && nextFee === 0),
+                isEligibleForManualPayment: rawProg.billingSource === 'PARENT_FUNDED' && nextFee > 0,
+                autoTransitionedFromStage: {
+                  programId: rawProg.programId,
+                  programName: rawProg.programName,
+                  reason: rollover.reason,
+                },
+              };
+            } else {
+              const stageFee =
+                rawProg.isCustomAgreement && Number(rawProg.agreedFee || 0) >= 0
+                  ? Number(rawProg.agreedFee || 0)
+                  : Math.max(0, Number(target.fee || rawProg.feeAmount || 0));
+              const paidAmt = Math.max(0, Number(rawProg.amountPaid || 0));
+              const nextRem = rawProg.billingSource === 'PARENT_FUNDED' && !rawProg.isPaid ? Math.max(0, stageFee - paidAmt) : 0;
+              finalProg = {
+                ...rawProg,
+                programId: target.programId,
+                programName: target.title,
+                feeAmount: stageFee,
+                agreedFee: stageFee,
+                catalogFee: target.fee,
+                standardCatalogFee: target.fee,
+                remainingBalance: nextRem,
+                autoTransitionedFromStage: {
+                  programId: rawProg.programId,
+                  programName: rawProg.programName,
+                  reason: rollover.reason,
+                },
+              };
+            }
+          }
+
+          if (
+            !pathway?.isMultiStageSeries &&
+            seriesResolution.completedInfo.completedIds.has(String(finalProg.programId || '')) &&
+            programmes.length > 1
+          ) {
+            excludedHistoricalCount += 1;
+            continue;
+          }
+
+          if (claimedResolvedProgramIds.has(String(finalProg.programId || ''))) {
+            continue;
+          }
+          claimedResolvedProgramIds.add(String(finalProg.programId || ''));
+          if (pathway?.isMultiStageSeries) {
+            claimedResolvedSeries.add(pathway.seriesId);
+          }
+
+          const effectiveNext = rollover.nextAfterTargetStage || pathway?.nextStage || null;
+          resolvedProgrammes.push({
+            ...finalProg,
+            enrolledSeriesId: pathway?.seriesId || null,
+            enrolledSeriesTitle: pathway?.seriesTitle || null,
+            isMultiStageSeries: Boolean(pathway?.isMultiStageSeries),
+            currentStageIndex: pathway?.currentStageIndex || 0,
+            totalStages: pathway?.totalStages || 0,
+            completedStagesCount: pathway?.completedCount || 0,
+            completedStages: pathway
+              ? pathway.completedStages.map((s) => ({
+                  programId: s.programId,
+                  title: s.title,
+                  source: s.completionSource,
+                  label: s.completionLabel,
+                  completedAt: s.completedAt,
+                }))
+              : [],
+            nextStageProgramId: effectiveNext?.programId || null,
+            nextStageTitle: effectiveNext?.title || null,
+            nextStageFee: effectiveNext ? effectiveNext.fee : null,
+            autoAdvanceToNextStage: autoAdvanceEnabled,
+          });
+        }
+
+        const finalProgrammes = resolvedProgrammes.length > 0 ? resolvedProgrammes : programmes;
+        const childCompletedStagesSummary = seriesResolution.allCompletedStageIds.map((pid) => {
+          const cat = catalogById.get(pid);
+          const meta = seriesResolution.completedInfo.metaByProgramId.get(pid);
+          return {
+            programId: pid,
+            title: String(cat?.title || cat?.name || pid),
+            source: meta?.source || 'ADMIN',
+            label: meta?.label || 'Completed',
+            completedAt: meta?.completedAt || null,
+          };
+        });
+
+        const childParentBalance = finalProgrammes
           .filter((p) => p.billingSource === 'PARENT_FUNDED' && !p.isPaid)
           .reduce((acc, p) => acc + Number(p.remainingBalance || 0), 0);
         const childOvMeta = readOverrideMeta(childSub);
+        const selectedCatalogTitles = Array.isArray(child.selectedProgramIds)
+          ? child.selectedProgramIds
+              .map((pid: any) => {
+                const cat = catalogById.get(String(pid || '').trim());
+                return String(cat?.title || cat?.name || '').trim();
+              })
+              .filter(Boolean)
+          : [];
+        const resolvedChildProgramTitle =
+          (finalProgrammes[0]?.programName && finalProgrammes[0]?.programName !== 'Academy Track'
+            ? finalProgrammes[0].programName
+            : '') ||
+          seriesResolution.primaryBillableStage?.title ||
+          String(
+            child.currentBillableProgramTitle ||
+              child.programTitle ||
+              child.programName ||
+              child.track ||
+              ''
+          ).trim() ||
+          (selectedCatalogTitles.length > 0 ? selectedCatalogTitles.join(', ') : '') ||
+          finalProgrammes[0]?.programName ||
+          'Not configured';
+        const resolvedChildTutorId = String(
+          child.tutorId || child.assignedTutorId || child.staffId || child.instructorId || finalProgrammes[0]?.tutorId || ''
+        ).trim();
+        const resolvedChildTutorName = resolveCleanTutorName(
+          child.tutorName || child.assignedTutorName || finalProgrammes[0]?.tutorName,
+          resolvedChildTutorId
+        );
+        const resolvedChildDeliveryType = String(
+          child.deliveryType ||
+            (String(child.teachingMode || '').toUpperCase().includes('PRIVATE')
+              ? 'PRIVATE_MENTORSHIP'
+              : String(child.teachingMode || '').toUpperCase().includes('SCHOOL')
+                ? 'SCHOOL_COHORT'
+                : 'PUBLIC_GROUP')
+        ).trim();
+        const resolvedChildTeachingMode = String(
+          child.teachingMode ||
+            (resolvedChildDeliveryType === 'PRIVATE_MENTORSHIP'
+              ? 'Private 1-on-1 Mentorship'
+              : resolvedChildDeliveryType === 'SCHOOL_COHORT'
+                ? 'School Cohort'
+                : 'Public Group Class')
+        ).trim();
+        const childEarliestDueDate =
+          resolveEarliestPayableDueDate(
+            finalProgrammes.map((p) => ({
+              billingSource: p.billingSource,
+              nextDueDate: p.nextDueDate,
+              status: p.status,
+              amount: p.remainingBalance,
+            }))
+          ) ||
+          (!isSchoolChild
+            ? extractRecordPeriodEndIso(child) ||
+              plainIso(child.nextDueDate) ||
+              extractRecordPeriodEndIso(childSub) ||
+              plainIso(childSub?.nextDueDate)
+            : null);
 
         return {
           childId: child.id,
@@ -3006,17 +3583,69 @@ export async function handleBillingAdminFirestoreFallback<T>(
           isSchoolStudent: isSchoolChild,
           schoolId: isSchoolChild ? String(child.schoolId || '') : '',
           schoolName: isSchoolChild ? String(child.schoolName || 'Affiliated School') : '',
+          currentProgramTitle: resolvedChildProgramTitle,
+          enrolledSeriesId: seriesResolution.primarySeriesPathway?.seriesId || null,
+          enrolledSeriesTitle: seriesResolution.primarySeriesPathway?.seriesTitle || null,
+          currentBillableStageId: seriesResolution.primaryBillableStage?.programId || finalProgrammes[0]?.programId || null,
+          currentBillableStageTitle: seriesResolution.primaryBillableStage?.title || finalProgrammes[0]?.programName || null,
+          currentBillableStageFee: seriesResolution.primaryBillableStage?.fee ?? finalProgrammes[0]?.feeAmount ?? null,
+          nextScheduledStageId: seriesResolution.primarySeriesPathway?.nextStage?.programId || null,
+          nextScheduledStageTitle: seriesResolution.primarySeriesPathway?.nextStage?.title || null,
+          nextScheduledStageFee: seriesResolution.primarySeriesPathway?.nextStage?.fee ?? null,
+          autoAdvanceToNextStage: autoAdvanceEnabled,
+          completedProgramIds: seriesResolution.allCompletedStageIds,
+          completedStages: childCompletedStagesSummary,
+          seriesPathways: seriesResolution.seriesPathways,
+          tutorId: resolvedChildTutorId,
+          tutorName: resolvedChildTutorName,
+          deliveryType: resolvedChildDeliveryType,
+          teachingMode: resolvedChildTeachingMode,
+          selectedProgramIds: Array.isArray(child.selectedProgramIds) ? child.selectedProgramIds : [],
+          optionalProgramIds: Array.isArray(child.optionalProgramIds) ? child.optionalProgramIds : [],
+          pathwayConfigured: Boolean(
+            (Array.isArray(child.selectedProgramIds) && child.selectedProgramIds.length > 0) ||
+              finalProgrammes.length > 0 ||
+              resolvedChildProgramTitle !== 'Not configured'
+          ),
+          excludedHistoricalCount,
+          earliestNextDueDate: childEarliestDueDate,
           accessStatus: String(child.portalAccessStatus || child.status || 'ACTIVE'),
-          subscriptionStatus: String(childSub?.status || (isSchoolChild ? 'SCHOOL_BILLED' : child.paymentStatus || 'UNPAID')),
+          subscriptionStatus: String(
+            isSchoolChild
+              ? 'SCHOOL_BILLED'
+              : childCovered
+                ? 'ACTIVE'
+                : childSub?.status || child.paymentStatus || 'UNPAID'
+          ),
           activeRestrictionsCount: childRestrictions.length,
           activeRestrictions: childRestrictions,
           ...childOvMeta,
-          programmes,
+          programmes: finalProgrammes,
           parentPayableBalance: Number(childParentBalance.toFixed(2)),
         };
       });
 
       const payableSummary = computeParentPayableSummary(childrenDetails);
+      const allParentProgrammes = childrenDetails.flatMap((c: any) =>
+        (c.programmes || []).map((p: any) => ({
+          billingSource: p.billingSource,
+          nextDueDate: p.nextDueDate,
+          status: p.status,
+          amount: p.remainingBalance,
+        }))
+      );
+      const earliestNextDueDate =
+        resolveEarliestPayableDueDate(allParentProgrammes) ||
+        resolveEarliestPayableDueDate(
+          childrenDetails
+            .filter((c: any) => !c.isSchoolStudent && c.earliestNextDueDate)
+            .map((c: any) => ({
+              billingSource: 'PARENT_FUNDED',
+              nextDueDate: c.earliestNextDueDate,
+              status: c.subscriptionStatus,
+              amount: c.parentPayableBalance,
+            }))
+        );
 
       return {
         accountType: 'PARENT',
@@ -3029,6 +3658,7 @@ export async function handleBillingAdminFirestoreFallback<T>(
           billingStatus: String(parentUser.billing?.status || (payableSummary.totalParentPayable > 0 ? 'DUE' : 'CLEAR')),
         },
         summary: payableSummary,
+        earliestNextDueDate,
         children: childrenDetails,
         subscriptions: Array.from(subMap.values()).map((s) => ({
           id: s.id,
@@ -3037,7 +3667,7 @@ export async function handleBillingAdminFirestoreFallback<T>(
           amount: Number(s.amount || 0),
           amountPaid: Number(s.amountPaid || 0),
           remainingBalance: Number(s.remainingBalance || 0),
-          nextDueAt: plainIso(s.nextDueAt || s.currentPeriodEndAt),
+          nextDueAt: plainIso(s.nextDueAt || s.nextDueDate || s.currentPeriodEndAt),
         })),
         activeRestrictions,
         restrictionsHistory: restrictions,
@@ -3165,11 +3795,15 @@ export async function handleBillingAdminFirestoreFallback<T>(
   }
 
   // 14. MULTI-CHILD MANUAL PAYMENT FOR PARENT ACCOUNTS
-  if (action === 'record_manual_payment_batch') {
+  if (action === 'record_manual_payment_batch' || action === 'record_parent_batch_manual_payment') {
     const actor = await resolveCurrentAdminActor();
     const parentId = asStr(body.parentId || body.targetId);
     if (!parentId) throw new Error('Parent account ID is required.');
-    const rawAllocations = Array.isArray(body.allocations) ? body.allocations : [];
+    const rawAllocations = Array.isArray(body.allocations)
+      ? body.allocations
+      : Array.isArray(body.items)
+        ? body.items
+        : [];
     if (rawAllocations.length === 0) {
       throw new Error('Select at least one eligible child or programme to record a payment.');
     }
@@ -3192,8 +3826,8 @@ export async function handleBillingAdminFirestoreFallback<T>(
       programId: asStr(raw?.programId) || 'core_program',
       programName: asStr(raw?.programName) || 'Family Programme Tuition',
       programmeEnrollmentId: asStr(raw?.programmeEnrollmentId) || null,
-      amount: Number(raw?.amount || 0),
-      contractAmount: Number(raw?.contractAmount || 0),
+      amount: Number(raw?.amount ?? raw?.amountReceived ?? 0),
+      contractAmount: Number(raw?.contractAmount ?? raw?.agreedFee ?? 0),
       durationWeeks: Number(raw?.durationWeeks || defaultDurationWeeks) || defaultDurationWeeks,
       cycle: asStr(raw?.cycle || body.cycle) || 'monthly',
     }));
@@ -3657,33 +4291,89 @@ export async function handleBillingAdminFirestoreFallback<T>(
       throw new Error('Enter a valid non-negative fee amount.');
     }
 
-    const billingResponsibility =
-      rawSource === 'SCHOOL_FUNDED'
-        ? 'SCHOOL'
-        : rawSource === 'COMPLIMENTARY'
-          ? 'COMPLIMENTARY'
-          : 'PARENT';
+    const nowIso = new Date().toISOString();
+    const billingResponsibility = rawSource;
     const isSchoolSponsored = rawSource === 'SCHOOL_FUNDED';
     const isComplimentary = rawSource === 'COMPLIMENTARY';
     const isParentFunded = rawSource === 'PARENT_FUNDED';
-    const nowIso = new Date().toISOString();
+
+    const teachingModeInput = asStr(body.teachingMode);
+    const deliveryTypeInput = asStr(body.deliveryType);
+    const sessionFormatInput = asStr(body.sessionFormat);
+    const tutorIdInput = asStr(body.tutorId);
+    const tutorNameInput = asStr(body.tutorName);
+    const cycleInput = body.cycle ? asStr(body.cycle).toLowerCase() : '';
+    const nextDueDateInput = body.nextDueDate ? asStr(body.nextDueDate) : '';
+    const clearNextDueDate = body.clearNextDueDate === true;
+    const durationWeeksInput = body.durationWeeks !== undefined ? Number(body.durationWeeks) : undefined;
+    const setupPatch: Record<string, any> = {};
+    if (deliveryTypeInput) setupPatch.deliveryType = deliveryTypeInput;
+    if (teachingModeInput) setupPatch.teachingMode = teachingModeInput;
+    if (sessionFormatInput) setupPatch.sessionFormat = sessionFormatInput;
+    if (tutorIdInput) {
+      setupPatch.tutorId = tutorIdInput;
+      setupPatch.assignedTutorId = tutorIdInput;
+    }
+    if (tutorNameInput && tutorNameInput.toLowerCase() !== 'unassigned') {
+      setupPatch.tutorName = tutorNameInput;
+      setupPatch.assignedTutorName = tutorNameInput;
+    }
+    if (cycleInput) {
+      setupPatch.cycle = cycleInput;
+      setupPatch.billingCycle = cycleInput;
+    }
+    if (clearNextDueDate) {
+      setupPatch.nextDueDate = deleteField();
+      setupPatch.dueDate = deleteField();
+    } else if (nextDueDateInput) {
+      setupPatch.nextDueDate = nextDueDateInput;
+    }
+    if (durationWeeksInput && Number.isFinite(durationWeeksInput) && durationWeeksInput > 0) {
+      setupPatch.durationWeeks = Math.round(durationWeeksInput);
+    }
 
     const indRef = doc(db, 'individualStudents', childId);
     const stdRef = doc(db, 'students', childId);
-    const enrRef = programmeEnrollmentId ? doc(db, 'programme_enrollments', programmeEnrollmentId) : null;
-    const subId = programmeEnrollmentId
-      ? `prog_enr_${programmeEnrollmentId}`
+    let resolvedEnrId = programmeEnrollmentId;
+    let enrRef = resolvedEnrId ? doc(db, 'programme_enrollments', resolvedEnrId) : null;
+    const subId = resolvedEnrId
+      ? `prog_enr_${resolvedEnrId}`
       : parentId
         ? `parent_${parentId}_child_${childId}`
         : `student_${childId}`;
     const subRef = doc(db, 'billingSubscriptions', subId);
 
-    const [indSnap, stdSnap, enrSnap, subSnap] = await Promise.all([
+    const [indSnap, stdSnap, initialEnrSnap, subSnap] = await Promise.all([
       getDoc(indRef),
       getDoc(stdRef),
       enrRef ? getDoc(enrRef) : Promise.resolve(null),
       getDoc(subRef),
     ]);
+
+    let enrSnap = initialEnrSnap;
+    if (!enrSnap?.exists()) {
+      const candidateEnrSnaps = await Promise.all([
+        getDocs(query(collection(db, 'programme_enrollments'), where('studentId', '==', childId), limit(50))).catch(() => ({ docs: [] as any[] })),
+        getDocs(query(collection(db, 'programme_enrollments'), where('studentDocId', '==', childId), limit(50))).catch(() => ({ docs: [] as any[] })),
+      ]);
+      for (const snap of candidateEnrSnaps) {
+        for (const d of snap.docs || []) {
+          const dData = d.data() || {};
+          const dPid = String(dData.programId || '').trim();
+          const dName = String(dData.programTitle || dData.programName || '').trim().toLowerCase();
+          if (
+            (programId && programId !== 'core_program' && dPid === programId) ||
+            (programName && dName === programName.toLowerCase())
+          ) {
+            resolvedEnrId = d.id;
+            enrRef = doc(db, 'programme_enrollments', d.id);
+            enrSnap = d;
+            break;
+          }
+        }
+        if (enrSnap?.exists()) break;
+      }
+    }
 
     const childData = indSnap.exists() ? indSnap.data() || {} : stdSnap.exists() ? stdSnap.data() || {} : null;
     if (!childData) throw new Error('Student record was not found.');
@@ -3716,7 +4406,7 @@ export async function handleBillingAdminFirestoreFallback<T>(
     let updatedEmbeddedProgram = false;
 
     if (enrRef && enrSnap && enrSnap.exists()) {
-      const patch: Record<string, any> = { ...payerFlags, updatedAt: nowIso };
+      const patch: Record<string, any> = { ...payerFlags, ...setupPatch, updatedAt: nowIso };
       if (isParentFunded && parsedFee !== null) {
         const paidSoFar = Number(enrData?.amountPaid || 0);
         patch.agreedFee = parsedFee;
@@ -3736,7 +4426,7 @@ export async function handleBillingAdminFirestoreFallback<T>(
     const stageStudentDoc = (ref: any, snap: any) => {
       if (!snap.exists()) return;
       const data = snap.data() || {};
-      const patch: Record<string, any> = { updatedAt: nowIso };
+      const patch: Record<string, any> = { ...setupPatch, updatedAt: nowIso };
       let touchedEmbedded = false;
 
       if (Array.isArray(data.enrolledPrograms) && data.enrolledPrograms.length > 0) {
@@ -3750,6 +4440,25 @@ export async function handleBillingAdminFirestoreFallback<T>(
           if (!matchId && !matchName) return ep;
           touchedEmbedded = true;
           const nextEntry: Record<string, any> = { ...ep, ...payerFlags };
+          if (deliveryTypeInput) nextEntry.deliveryType = deliveryTypeInput;
+          if (teachingModeInput) nextEntry.teachingMode = teachingModeInput;
+          if (tutorIdInput) {
+            nextEntry.tutorId = tutorIdInput;
+            nextEntry.assignedTutorId = tutorIdInput;
+          }
+          if (tutorNameInput && tutorNameInput.toLowerCase() !== 'unassigned') {
+            nextEntry.tutorName = tutorNameInput;
+            nextEntry.assignedTutorName = tutorNameInput;
+          }
+          if (cycleInput) nextEntry.cycle = cycleInput;
+          if (clearNextDueDate) {
+            delete nextEntry.nextDueDate;
+          } else if (nextDueDateInput) {
+            nextEntry.nextDueDate = nextDueDateInput;
+          }
+          if (durationWeeksInput && Number.isFinite(durationWeeksInput) && durationWeeksInput > 0) {
+            nextEntry.durationWeeks = Math.round(durationWeeksInput);
+          }
           if (isParentFunded) {
             const paidSoFar = Number(ep.amountPaid || 0);
             const targetFee = parsedFee !== null ? parsedFee : resolveProgrammeContractFee(ep);
@@ -3806,8 +4515,8 @@ export async function handleBillingAdminFirestoreFallback<T>(
       ).trim();
       const subPatch: Record<string, any> = {
         id: subId,
-        accountType: existingSub.accountType || (programmeEnrollmentId ? 'STUDENT_SELF_FUNDED_PROGRAMME' : parentId ? 'PARENT_CHILD' : 'INDIVIDUAL_STUDENT'),
-        accountId: existingSub.accountId || (programmeEnrollmentId ? String(enrData?.studentUid || childId) : childId),
+        accountType: existingSub.accountType || (resolvedEnrId ? 'STUDENT_SELF_FUNDED_PROGRAMME' : parentId ? 'PARENT_CHILD' : 'INDIVIDUAL_STUDENT'),
+        accountId: existingSub.accountId || (resolvedEnrId ? String(enrData?.studentUid || childId) : childId),
         accountName: existingSub.accountName || resolvedChildName,
         studentId: existingSub.studentId || childId,
         studentName: existingSub.studentName || resolvedChildName,
@@ -3819,6 +4528,12 @@ export async function handleBillingAdminFirestoreFallback<T>(
         billingResponsibility,
         billingSource: rawSource,
         billingSourceSetByAdmin: true,
+        ...(cycleInput ? { billingCycle: cycleInput } : {}),
+        ...(clearNextDueDate
+          ? { nextDueDate: deleteField(), nextDueAt: deleteField(), currentPeriodEndAt: deleteField() }
+          : nextDueDateInput
+            ? { nextDueDate: nextDueDateInput, nextDueAt: nextDueDateInput, currentPeriodEndAt: nextDueDateInput }
+            : {}),
         updatedAt: nowIso,
       };
       if (isComplimentary) {
@@ -3863,7 +4578,7 @@ export async function handleBillingAdminFirestoreFallback<T>(
       targetType: parentId ? 'PARENT' : 'STUDENT',
       targetId: parentId || childId,
       childId,
-      programmeEnrollmentId,
+      programmeEnrollmentId: resolvedEnrId,
       programId,
       programName,
       previousBillingSource,
@@ -3881,13 +4596,756 @@ export async function handleBillingAdminFirestoreFallback<T>(
     return {
       updated: true,
       childId,
-      programmeEnrollmentId,
+      programmeEnrollmentId: resolvedEnrId,
       programId,
       programName,
       previousBillingSource,
       billingSource: rawSource,
       billingResponsibility,
       feeAmount: parsedFee,
+    } as unknown as T;
+  }
+
+  // 16. UPDATE PROGRAMME FEE AGREEMENT (Parent-specific agreed fee)
+  if (action === 'update_programme_fee_agreement') {
+    const actor = await resolveCurrentAdminActor();
+    const parentId = asStr(body.parentId);
+    const childId = asStr(body.childId || body.studentId);
+    const programmeEnrollmentId = asStr(body.programmeEnrollmentId);
+    const programId = asStr(body.programId);
+    const programName = asStr(body.programName);
+    const effectiveScope =
+      asStr(body.effectiveScope || 'CURRENT_PERIOD').toUpperCase() === 'NEXT_PERIOD'
+        ? 'NEXT_PERIOD'
+        : 'CURRENT_PERIOD';
+    const useCatalogDefault = body.useCatalogDefault === true;
+    const negotiatedNotes = asStr(body.notes || body.negotiatedNotes).slice(0, 600);
+    const billingCycle = body.cycle ? asStr(body.cycle).toLowerCase() : undefined;
+    const nextDueDateInput = body.nextDueDate ? asStr(body.nextDueDate) : undefined;
+    const clearNextDueDate = body.clearNextDueDate === true;
+    const durationWeeksInput = body.durationWeeks !== undefined ? Number(body.durationWeeks) : undefined;
+    const deliveryTypeInput = asStr(body.deliveryType);
+    const teachingModeInput = asStr(body.teachingMode);
+    const sessionFormatInput = asStr(body.sessionFormat);
+    const tutorIdInput = asStr(body.tutorId);
+    const tutorNameInput = asStr(body.tutorName);
+
+    if (!childId) throw new Error('childId is required to update a programme fee agreement.');
+    const rawNewFee = Number(body.newAgreedFee);
+    if (!useCatalogDefault && (!Number.isFinite(rawNewFee) || rawNewFee < 0)) {
+      throw new Error('Enter a valid non-negative agreed tuition amount.');
+    }
+
+    const indRef = doc(db, 'individualStudents', childId);
+    const stdRef = doc(db, 'students', childId);
+    let resolvedEnrId = programmeEnrollmentId;
+    const [indSnap, stdSnap, directEnrSnap, progSnap] = await Promise.all([
+      getDoc(indRef).catch(() => null),
+      getDoc(stdRef).catch(() => null),
+      resolvedEnrId ? getDoc(doc(db, 'programme_enrollments', resolvedEnrId)).catch(() => null) : Promise.resolve(null),
+      programId && programId !== 'core_program' ? getDoc(doc(db, 'programs', programId)).catch(() => null) : Promise.resolve(null),
+    ]);
+
+    let matchedEnrSnap: any = directEnrSnap;
+    if (!matchedEnrSnap?.exists?.()) {
+      const candidateSnaps = await Promise.all([
+        getDocs(query(collection(db, 'programme_enrollments'), where('studentId', '==', childId), limit(50))).catch(() => ({ docs: [] as any[] })),
+        getDocs(query(collection(db, 'programme_enrollments'), where('studentDocId', '==', childId), limit(50))).catch(() => ({ docs: [] as any[] })),
+      ]);
+      for (const snap of candidateSnaps) {
+        for (const d of snap.docs || []) {
+          const dData = d.data() || {};
+          const dPid = String(dData.programId || '').trim();
+          const dName = String(dData.programTitle || dData.programName || '').trim().toLowerCase();
+          if (
+            (programId && programId !== 'core_program' && dPid === programId) ||
+            (programName && dName === programName.toLowerCase())
+          ) {
+            resolvedEnrId = d.id;
+            matchedEnrSnap = d;
+            break;
+          }
+        }
+        if (matchedEnrSnap?.exists?.()) break;
+      }
+    }
+
+    const mergedStuData = mergeNonEmptyStudentDocs(stdSnap?.exists() ? stdSnap.data() : null, indSnap?.exists() ? indSnap.data() : null);
+    const enrExistingData = matchedEnrSnap?.exists?.() ? matchedEnrSnap.data() || {} : null;
+    const effectiveMode = asStr(
+      deliveryTypeInput ||
+        teachingModeInput ||
+        enrExistingData?.deliveryType ||
+        enrExistingData?.teachingMode ||
+        mergedStuData?.deliveryType ||
+        mergedStuData?.teachingMode
+    );
+
+    let standardCatalogFee = Math.max(0, Number(body.standardCatalogFee || 0));
+    if (progSnap?.exists()) {
+      const resolvedCatFee = resolveCatalogProgramFee(progSnap.data(), effectiveMode);
+      if (resolvedCatFee > 0 || standardCatalogFee === 0) {
+        standardCatalogFee = resolvedCatFee;
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const targetNewFee = useCatalogDefault ? Math.round(standardCatalogFee) : Math.round(rawNewFee);
+    const historyEntry = {
+      changedAt: nowIso,
+      changedByUid: actor.uid,
+      changedByName: actor.name,
+      previousAgreedFee: 0,
+      newAgreedFee: targetNewFee,
+      standardCatalogFee,
+      effectiveScope,
+      useCatalogDefault,
+      notes: negotiatedNotes || null,
+    };
+
+    const commonMetaPatch: Record<string, any> = {};
+    if (deliveryTypeInput) commonMetaPatch.deliveryType = deliveryTypeInput;
+    if (teachingModeInput) commonMetaPatch.teachingMode = teachingModeInput;
+    if (sessionFormatInput) commonMetaPatch.sessionFormat = sessionFormatInput;
+    if (tutorIdInput) {
+      commonMetaPatch.tutorId = tutorIdInput;
+      commonMetaPatch.assignedTutorId = tutorIdInput;
+    }
+    if (tutorNameInput && tutorNameInput.toLowerCase() !== 'unassigned') {
+      commonMetaPatch.tutorName = tutorNameInput;
+      commonMetaPatch.assignedTutorName = tutorNameInput;
+    }
+    if (billingCycle) {
+      commonMetaPatch.cycle = billingCycle;
+      commonMetaPatch.billingCycle = billingCycle;
+    }
+    if (clearNextDueDate) {
+      commonMetaPatch.nextDueDate = deleteField();
+      commonMetaPatch.dueDate = deleteField();
+    } else if (nextDueDateInput) {
+      commonMetaPatch.nextDueDate = nextDueDateInput;
+    }
+    if (durationWeeksInput && Number.isFinite(durationWeeksInput) && durationWeeksInput > 0) {
+      commonMetaPatch.durationWeeks = Math.round(durationWeeksInput);
+    }
+
+    let computedResult: ReturnType<typeof computeFeeAgreementChange> | null = null;
+    let targetDescription = programName || programId || 'Programme';
+
+    const seriesMetaPatch: Record<string, any> = {};
+    if (typeof body.autoAdvanceToNextStage === 'boolean') {
+      seriesMetaPatch.autoAdvanceToNextStage = body.autoAdvanceToNextStage;
+    }
+    if (Array.isArray(body.completedProgramIds)) {
+      const cleanCompleted = Array.from(
+        new Set(body.completedProgramIds.map((id: any) => asStr(id)).filter(Boolean))
+      );
+      seriesMetaPatch.completedProgramIds = cleanCompleted;
+      seriesMetaPatch.completedStageProgramIds = cleanCompleted;
+    }
+    if (body.enrolledSeriesId) seriesMetaPatch.enrolledSeriesId = asStr(body.enrolledSeriesId);
+    if (body.enrolledSeriesTitle) seriesMetaPatch.enrolledSeriesTitle = asStr(body.enrolledSeriesTitle);
+    if (body.currentBillableProgramId) {
+      seriesMetaPatch.currentBillableProgramId = asStr(body.currentBillableProgramId);
+      seriesMetaPatch.currentStageProgramId = asStr(body.currentBillableProgramId);
+    }
+    if (body.currentBillableProgramTitle) {
+      seriesMetaPatch.currentBillableProgramTitle = asStr(body.currentBillableProgramTitle);
+    }
+
+    if (resolvedEnrId && matchedEnrSnap?.exists?.()) {
+      const enrRef = doc(db, 'programme_enrollments', resolvedEnrId);
+      const enr = enrExistingData || {};
+      targetDescription = asStr(enr.programTitle || enr.programName || targetDescription);
+      const existingFee = resolveProgrammeContractFee(enr) || standardCatalogFee;
+      const amountPaid = Math.max(0, Number(enr.amountPaid || 0));
+      historyEntry.previousAgreedFee = existingFee;
+      computedResult = computeFeeAgreementChange({
+        existingAgreedFee: existingFee,
+        newAgreedFee: targetNewFee,
+        amountPaid,
+        effectiveScope,
+        standardCatalogFee,
+      });
+      const existingHistory = Array.isArray(enr.agreedFeeHistory) ? enr.agreedFeeHistory.slice(-24) : [];
+      const patch: Record<string, any> = {
+        ...commonMetaPatch,
+        agreedFeeEffectiveScope: effectiveScope,
+        agreedFeeUpdatedAt: nowIso,
+        agreedFeeUpdatedBy: actor.uid,
+        agreedFeeUpdatedByName: actor.name,
+        agreedFeeHistory: [...existingHistory, historyEntry],
+        negotiatedNotes: negotiatedNotes || enr.negotiatedNotes || null,
+        updatedAt: nowIso,
+      };
+      if (effectiveScope === 'CURRENT_PERIOD') {
+        patch.parentAgreedFee = useCatalogDefault ? deleteField() : targetNewFee;
+        patch.agreedFee = targetNewFee;
+        patch.approvedFee = targetNewFee;
+        patch.tuitionFee = targetNewFee;
+        patch.fee = targetNewFee;
+        patch.agreedFeeSetByAdmin = !useCatalogDefault;
+        patch.agreedFeeConfigured = !useCatalogDefault;
+        patch.agreedFeeZeroApproved = !useCatalogDefault && targetNewFee === 0;
+        patch.feeAgreementSource = useCatalogDefault ? 'CATALOG_DEFAULT' : 'ADMIN_CUSTOM';
+        patch.remainingBalance = computedResult.newRemainingBalance;
+        if (amountPaid > 0 || targetNewFee === 0) {
+          patch.paymentStatus = computedResult.newPaymentStatus;
+        }
+      } else {
+        patch.nextPeriodAgreedFee = targetNewFee;
+        patch.nextPeriodUseCatalogDefault = useCatalogDefault;
+      }
+      await setDoc(enrRef, patch, { merge: true });
+
+      const enrSubRef = doc(db, 'billingSubscriptions', `prog_enr_${resolvedEnrId}`);
+      const enrSubSnap = await getDoc(enrSubRef).catch(() => null);
+      if (enrSubSnap?.exists() && effectiveScope === 'CURRENT_PERIOD') {
+        await setDoc(
+          enrSubRef,
+          {
+            amount: targetNewFee,
+            agreedFee: targetNewFee,
+            parentAgreedFee: useCatalogDefault ? deleteField() : targetNewFee,
+            agreedFeeSetByAdmin: !useCatalogDefault,
+            agreedFeeZeroApproved: !useCatalogDefault && targetNewFee === 0,
+            remainingBalance: computedResult.newRemainingBalance,
+            ...(billingCycle ? { billingCycle } : {}),
+            ...(clearNextDueDate
+              ? { nextDueDate: deleteField(), nextDueAt: deleteField(), currentPeriodEndAt: deleteField() }
+              : nextDueDateInput
+                ? { nextDueDate: nextDueDateInput, nextDueAt: nextDueDateInput, currentPeriodEndAt: nextDueDateInput }
+                : {}),
+            updatedAt: nowIso,
+          },
+          { merge: true }
+        );
+      }
+    }
+
+    if (indSnap?.exists() || stdSnap?.exists()) {
+      const stuData = mergedStuData;
+      const enrolledList: any[] = Array.isArray(stuData.enrolledPrograms) ? [...stuData.enrolledPrograms] : [];
+      const matchIdx = enrolledList.findIndex((ep: any) => {
+        if (!ep || typeof ep !== 'object') return false;
+        if (programId && String(ep.programId || ep.id || '') === programId) return true;
+        if (programName && String(ep.title || ep.programName || ep.name || '').trim().toLowerCase() === programName.toLowerCase()) {
+          return true;
+        }
+        return false;
+      });
+
+      const studentPatch: Record<string, any> = {
+        ...commonMetaPatch,
+        ...seriesMetaPatch,
+        updatedAt: nowIso,
+      };
+
+      if (matchIdx >= 0) {
+        const ep = { ...enrolledList[matchIdx] };
+        const existingFee = resolveProgrammeContractFee(ep) || standardCatalogFee;
+        const amountPaid = Math.max(0, Number(ep.amountPaid || 0));
+        if (!computedResult) {
+          historyEntry.previousAgreedFee = existingFee;
+          computedResult = computeFeeAgreementChange({
+            existingAgreedFee: existingFee,
+            newAgreedFee: targetNewFee,
+            amountPaid,
+            effectiveScope,
+            standardCatalogFee,
+          });
+        }
+        const epResult = computeFeeAgreementChange({
+          existingAgreedFee: existingFee,
+          newAgreedFee: targetNewFee,
+          amountPaid,
+          effectiveScope,
+          standardCatalogFee,
+        });
+        const existingHistory = Array.isArray(ep.agreedFeeHistory) ? ep.agreedFeeHistory.slice(-24) : [];
+        ep.agreedFeeEffectiveScope = effectiveScope;
+        ep.agreedFeeUpdatedAt = nowIso;
+        ep.agreedFeeUpdatedBy = actor.uid;
+        ep.agreedFeeUpdatedByName = actor.name;
+        ep.agreedFeeHistory = [...existingHistory, historyEntry];
+        ep.negotiatedNotes = negotiatedNotes || ep.negotiatedNotes || null;
+        if (deliveryTypeInput) ep.deliveryType = deliveryTypeInput;
+        if (teachingModeInput) ep.teachingMode = teachingModeInput;
+        if (tutorIdInput) {
+          ep.tutorId = tutorIdInput;
+          ep.assignedTutorId = tutorIdInput;
+        }
+        if (tutorNameInput && tutorNameInput.toLowerCase() !== 'unassigned') {
+          ep.tutorName = tutorNameInput;
+          ep.assignedTutorName = tutorNameInput;
+        }
+        if (billingCycle) ep.cycle = billingCycle;
+        if (clearNextDueDate) {
+          delete ep.nextDueDate;
+        } else if (nextDueDateInput) {
+          ep.nextDueDate = nextDueDateInput;
+        }
+        if (durationWeeksInput && Number.isFinite(durationWeeksInput) && durationWeeksInput > 0) {
+          ep.durationWeeks = Math.round(durationWeeksInput);
+        }
+        if (effectiveScope === 'CURRENT_PERIOD') {
+          if (useCatalogDefault) {
+            delete ep.parentAgreedFee;
+          } else {
+            ep.parentAgreedFee = targetNewFee;
+          }
+          ep.agreedFee = targetNewFee;
+          ep.tuitionFee = targetNewFee;
+          ep.fee = targetNewFee;
+          ep.agreedFeeSetByAdmin = !useCatalogDefault;
+          ep.agreedFeeConfigured = !useCatalogDefault;
+          ep.agreedFeeZeroApproved = !useCatalogDefault && targetNewFee === 0;
+          ep.feeAgreementSource = useCatalogDefault ? 'CATALOG_DEFAULT' : 'ADMIN_CUSTOM';
+          ep.remainingBalance = epResult.newRemainingBalance;
+          if (amountPaid > 0 || targetNewFee === 0) {
+            ep.paymentStatus = epResult.newPaymentStatus;
+          }
+        } else {
+          ep.nextPeriodAgreedFee = targetNewFee;
+        }
+        enrolledList[matchIdx] = ep;
+        studentPatch.enrolledPrograms = enrolledList;
+      }
+
+      const matchesPrimaryStudentProg =
+        Boolean(programId) &&
+        [stuData.currentBillableProgramId, stuData.currentProgramId, stuData.programId]
+          .map((v: any) => String(v || '').trim())
+          .includes(programId);
+
+      if (!resolvedEnrId || matchIdx < 0 || enrolledList.length <= 1 || matchesPrimaryStudentProg) {
+        const existingFee = resolveProgrammeContractFee(stuData) || standardCatalogFee;
+        const amountPaid = Math.max(0, Number(stuData.amountPaid || 0));
+        if (!computedResult) {
+          historyEntry.previousAgreedFee = existingFee;
+          computedResult = computeFeeAgreementChange({
+            existingAgreedFee: existingFee,
+            newAgreedFee: targetNewFee,
+            amountPaid,
+            effectiveScope,
+            standardCatalogFee,
+          });
+        }
+        const coreResult = computeFeeAgreementChange({
+          existingAgreedFee: existingFee,
+          newAgreedFee: targetNewFee,
+          amountPaid,
+          effectiveScope,
+          standardCatalogFee,
+        });
+        const existingHistory = Array.isArray(stuData.agreedFeeHistory) ? stuData.agreedFeeHistory.slice(-24) : [];
+        studentPatch.agreedFeeEffectiveScope = effectiveScope;
+        studentPatch.agreedFeeUpdatedAt = nowIso;
+        studentPatch.agreedFeeUpdatedBy = actor.uid;
+        studentPatch.agreedFeeUpdatedByName = actor.name;
+        studentPatch.agreedFeeHistory = [...existingHistory, historyEntry];
+        studentPatch.negotiatedNotes = negotiatedNotes || stuData.negotiatedNotes || null;
+        if (effectiveScope === 'CURRENT_PERIOD') {
+          studentPatch.parentAgreedFee = useCatalogDefault ? deleteField() : targetNewFee;
+          studentPatch.agreedFee = targetNewFee;
+          studentPatch.approvedFee = targetNewFee;
+          studentPatch.tuitionFee = targetNewFee;
+          studentPatch.fee = targetNewFee;
+          studentPatch.amount = targetNewFee;
+          studentPatch.agreedFeeSetByAdmin = !useCatalogDefault;
+          studentPatch.agreedFeeConfigured = !useCatalogDefault;
+          studentPatch.agreedFeeZeroApproved = !useCatalogDefault && targetNewFee === 0;
+          studentPatch.feeAgreementSource = useCatalogDefault ? 'CATALOG_DEFAULT' : 'ADMIN_CUSTOM';
+          studentPatch.remainingBalance = coreResult.newRemainingBalance;
+          if (amountPaid > 0 || targetNewFee === 0) {
+            studentPatch.paymentStatus = coreResult.newPaymentStatus;
+          }
+        } else {
+          studentPatch.nextPeriodAgreedFee = targetNewFee;
+        }
+      }
+
+      if (indSnap?.exists()) await setDoc(indRef, studentPatch, { merge: true });
+      if (stdSnap?.exists()) await setDoc(stdRef, studentPatch, { merge: true });
+
+      if (effectiveScope === 'CURRENT_PERIOD') {
+        const childSubIds = Array.from(
+          new Set([
+            ...(parentId ? [`parent_${parentId}_child_${childId}`] : []),
+            `student_${childId}`,
+          ])
+        );
+        const childSubSnaps = await Promise.all(
+          childSubIds.map((sid) => getDoc(doc(db, 'billingSubscriptions', sid)).catch(() => null))
+        );
+        for (const cSubSnap of childSubSnaps) {
+          if (!cSubSnap?.exists()) continue;
+          await setDoc(
+            doc(db, 'billingSubscriptions', cSubSnap.id),
+            {
+              amount: targetNewFee,
+              agreedFee: targetNewFee,
+              parentAgreedFee: useCatalogDefault ? deleteField() : targetNewFee,
+              agreedFeeSetByAdmin: !useCatalogDefault,
+              agreedFeeZeroApproved: !useCatalogDefault && targetNewFee === 0,
+              remainingBalance: computedResult ? computedResult.newRemainingBalance : targetNewFee,
+              ...(billingCycle ? { billingCycle } : {}),
+              ...(clearNextDueDate
+                ? { nextDueDate: deleteField(), nextDueAt: deleteField(), currentPeriodEndAt: deleteField() }
+                : nextDueDateInput
+                  ? { nextDueDate: nextDueDateInput, nextDueAt: nextDueDateInput, currentPeriodEndAt: nextDueDateInput }
+                  : {}),
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          );
+        }
+      }
+    } else if (!resolvedEnrId) {
+      throw new Error('Student record was not found.');
+    }
+
+    await addDoc(collection(db, 'adminAuditLogs'), {
+      action: 'PROGRAMME_FEE_AGREEMENT_UPDATED',
+      targetAccountId: parentId || childId,
+      targetId: resolvedEnrId || programId || childId,
+      parentId: parentId || null,
+      childId,
+      actorUid: actor.uid,
+      actorName: actor.name,
+      actorEmail: actor.email,
+      summary: `Updated agreed fee for ${targetDescription} to ₦${targetNewFee.toLocaleString('en-NG')}`,
+      createdAt: nowIso,
+    }).catch(() => undefined);
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('jaystarbliss:entitlement-refresh'));
+    }
+
+    return {
+      ok: true,
+      agreement: computedResult,
+      historyEntry,
+    } as unknown as T;
+  }
+
+  // 17. ADVANCE STUDENT TO NEXT SERIES STAGE
+  if (action === 'advance_student_series_stage') {
+    const actor = await resolveCurrentAdminActor();
+    const parentId = asStr(body.parentId);
+    const childId = asStr(body.childId || body.studentId);
+    const completedStageId = asStr(body.completedStageProgramId || body.currentProgramId);
+    const programmeEnrollmentId = asStr(body.programmeEnrollmentId) || null;
+    if (!childId) throw new Error('Student ID is required to advance a series stage.');
+
+    const indRef = doc(db, 'individualStudents', childId);
+    const stdRef = doc(db, 'students', childId);
+    const [indSnap, stdSnap, catSnap, progSnap, priorSnap] = await Promise.all([
+      getDoc(indRef).catch(() => null),
+      getDoc(stdRef).catch(() => null),
+      getDocs(query(collection(db, 'programs'), limit(200))).catch(() => ({ docs: [] as any[] })),
+      getDocs(query(collection(db, 'courseProgress'), where('studentId', '==', childId), limit(100))).catch(() => ({ docs: [] as any[] })),
+      getDocs(query(collection(db, 'priorLearningRecognitions'), where('studentId', '==', childId), limit(100))).catch(() => ({ docs: [] as any[] })),
+    ]);
+
+    const childData = indSnap?.exists() ? indSnap.data() || {} : stdSnap?.exists() ? stdSnap.data() || {} : null;
+    if (!childData) throw new Error('Student record was not found.');
+
+    const catalogMap = new Map<string, any>();
+    for (const d of catSnap.docs || []) catalogMap.set(d.id, { id: d.id, ...(d.data() || {}) });
+
+    const preRes = resolveStudentSeriesBillingState({
+      student: childData,
+      catalogPrograms: catalogMap,
+      courseProgressRecords: (progSnap.docs || []).map((d: any) => ({ id: d.id, ...(d.data() || {}) })),
+      priorLearningRecords: (priorSnap.docs || []).map((d: any) => ({ id: d.id, ...(d.data() || {}) })),
+      teachingMode: asStr(childData.deliveryType || childData.teachingMode),
+    });
+
+    const stageToCompleteId =
+      completedStageId ||
+      preRes.primaryBillableStage?.programId ||
+      asStr(childData.currentBillableProgramId || childData.programId);
+    if (!stageToCompleteId) throw new Error('No active stage could be resolved for this student.');
+
+    const postRes = resolveStudentSeriesBillingState({
+      student: childData,
+      catalogPrograms: catalogMap,
+      courseProgressRecords: (progSnap.docs || []).map((d: any) => ({ id: d.id, ...(d.data() || {}) })),
+      priorLearningRecords: (priorSnap.docs || []).map((d: any) => ({ id: d.id, ...(d.data() || {}) })),
+      extraCompletedIds: [stageToCompleteId],
+      teachingMode: asStr(childData.deliveryType || childData.teachingMode),
+    });
+
+    const pathway = postRes.pathwayByProgramId.get(stageToCompleteId) || postRes.primarySeriesPathway;
+    const nextStage = pathway?.currentStage || postRes.primaryBillableStage || null;
+    const nowIso = new Date().toISOString();
+    const updatedCompletedIds = Array.from(new Set([...postRes.allCompletedStageIds, stageToCompleteId]));
+    const nextFee = nextStage ? Math.max(0, Number(nextStage.fee || 0)) : 0;
+
+    const studentPatch: Record<string, any> = {
+      completedProgramIds: updatedCompletedIds,
+      completedStageProgramIds: updatedCompletedIds,
+      autoAdvanceToNextStage: true,
+      updatedAt: nowIso,
+    };
+    if (nextStage) {
+      studentPatch.currentStageProgramId = nextStage.programId;
+      studentPatch.currentBillableProgramId = nextStage.programId;
+      studentPatch.currentBillableProgramTitle = nextStage.title;
+      studentPatch.programId = nextStage.programId;
+      studentPatch.programTitle = nextStage.title;
+      studentPatch.agreedFee = nextFee;
+      studentPatch.tuitionFee = nextFee;
+      studentPatch.fee = nextFee;
+      studentPatch.amountPaid = 0;
+      studentPatch.remainingBalance = nextFee;
+      studentPatch.paymentStatus = nextFee > 0 ? 'UNPAID' : 'PAID';
+    } else {
+      studentPatch.currentStageProgramId = null;
+      studentPatch.currentBillableProgramId = null;
+      studentPatch.remainingBalance = 0;
+      studentPatch.paymentStatus = 'PAID';
+    }
+
+    if (indSnap?.exists()) await setDoc(indRef, studentPatch, { merge: true });
+    if (stdSnap?.exists()) await setDoc(stdRef, studentPatch, { merge: true });
+
+    if (programmeEnrollmentId && nextStage) {
+      await setDoc(
+        doc(db, 'programme_enrollments', programmeEnrollmentId),
+        {
+          programId: nextStage.programId,
+          programTitle: nextStage.title,
+          programName: nextStage.title,
+          agreedFee: nextFee,
+          tuitionFee: nextFee,
+          fee: nextFee,
+          amountPaid: 0,
+          remainingBalance: nextFee,
+          paymentStatus: nextFee > 0 ? 'UNPAID' : 'PAID',
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      ).catch(() => undefined);
+    }
+
+    await addDoc(collection(db, 'adminAuditLogs'), {
+      action: 'ADVANCE_STUDENT_SERIES_STAGE',
+      targetAccountId: parentId || childId,
+      targetId: childId,
+      parentId: parentId || null,
+      childId,
+      actorUid: actor.uid,
+      actorName: actor.name,
+      actorEmail: actor.email,
+      summary: nextStage
+        ? `Advanced billing stage to "${nextStage.title}" (₦${nextFee.toLocaleString('en-NG')})`
+        : 'Marked final stage completed',
+      createdAt: nowIso,
+    }).catch(() => undefined);
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('jaystarbliss:entitlement-refresh'));
+    }
+
+    return {
+      ok: true,
+      childId,
+      completedStageId: stageToCompleteId,
+      nextStage: nextStage ? { programId: nextStage.programId, title: nextStage.title, fee: nextFee } : null,
+      seriesCompleted: !nextStage,
+    } as unknown as T;
+  }
+
+  if (action === 'update_programme_tutor_assignment') {
+    const actor = await resolveCurrentAdminActor();
+    const nowIso = new Date().toISOString();
+    let enrId = asStr(body.programmeEnrollmentId);
+    let existingEnrData: Record<string, any> | null = null;
+    if (enrId) {
+      const snap = await getDoc(doc(db, 'programme_enrollments', enrId)).catch(() => null);
+      if (snap?.exists()) existingEnrData = snap.data() || {};
+    }
+
+    const studentId = asStr(body.studentId || body.childId || existingEnrData?.studentDocId || existingEnrData?.studentId);
+    const programId = asStr(body.programId || existingEnrData?.programId || existingEnrData?.programmeId);
+    if (!studentId || !programId) {
+      throw new Error('Student and programme are required to update tutor assignment.');
+    }
+
+    const cleanTutorId = body.tutorId !== undefined && body.tutorId !== null ? asStr(body.tutorId) || null : null;
+    let resolvedTutorName = body.tutorName !== undefined && body.tutorName !== null ? asStr(body.tutorName) || null : null;
+    let resolvedTutorEmail = asStr(body.tutorEmail);
+    if (cleanTutorId && !resolvedTutorName) {
+      const tSnap = await getDoc(doc(db, 'users', cleanTutorId)).catch(() => null);
+      if (tSnap?.exists()) {
+        const td = tSnap.data() || {};
+        resolvedTutorName = asStr(td.name || td.fullName || td.displayName || td.email) || cleanTutorId;
+        resolvedTutorEmail = resolvedTutorEmail || asStr(td.email);
+      }
+    }
+
+    const rawDelivery = asStr(body.deliveryType || body.teachingMode || existingEnrData?.deliveryType).toUpperCase();
+    const resolvedDelivery: 'PUBLIC_GROUP' | 'PRIVATE_MENTORSHIP' =
+      rawDelivery === 'PRIVATE_MENTORSHIP' || rawDelivery.includes('PRIVATE') || rawDelivery.includes('1-ON-1')
+        ? 'PRIVATE_MENTORSHIP'
+        : 'PUBLIC_GROUP';
+    const payoutRate = cleanTutorId
+      ? Math.max(0, Number(body.tutorPayoutRate ?? existingEnrData?.tutorPayoutRate ?? 0) || 0)
+      : 0;
+    const billingCycle = (asStr(body.billingCycle || existingEnrData?.billingCycle || existingEnrData?.cycle) || 'monthly').toLowerCase();
+    const resolvedTitle = asStr(body.programTitle || body.programName || existingEnrData?.programTitle || existingEnrData?.programName) || programId;
+
+    if (!enrId) {
+      const qSnap = await getDocs(
+        query(collection(db, 'programme_enrollments'), where('studentDocId', '==', studentId), limit(30))
+      ).catch(() => ({ docs: [] as any[] }));
+      const found = (qSnap.docs || []).find((d: any) => asStr(d.data()?.programId || d.data()?.programmeId) === programId);
+      if (found) {
+        enrId = found.id;
+        existingEnrData = found.data() || {};
+      } else {
+        const safeSid = studentId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 48);
+        const safePid = programId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 48);
+        enrId = `enr_${safeSid}_${safePid}`;
+      }
+    }
+
+    const [indSnap, stdSnap] = await Promise.all([
+      getDoc(doc(db, 'individualStudents', studentId)).catch(() => null),
+      getDoc(doc(db, 'students', studentId)).catch(() => null),
+    ]);
+    const studentDoc = indSnap?.exists() ? indSnap.data() || {} : stdSnap?.exists() ? stdSnap.data() || {} : {};
+
+    await setDoc(
+      doc(db, 'programme_enrollments', enrId),
+      {
+        studentDocId: studentId,
+        studentId,
+        studentName: asStr(existingEnrData?.studentName || studentDoc.fullName || studentDoc.name) || 'Student',
+        programId,
+        programTitle: resolvedTitle,
+        programName: resolvedTitle,
+        deliveryType: resolvedDelivery,
+        deliveryOption: resolvedDelivery,
+        tutorId: cleanTutorId,
+        assignedTutorId: cleanTutorId,
+        tutorName: resolvedTutorName,
+        assignedTutorName: resolvedTutorName,
+        tutorEmail: cleanTutorId ? resolvedTutorEmail : null,
+        tutorPayoutRate: payoutRate,
+        privateTutorPayoutRate: payoutRate,
+        billingCycle,
+        cycle: billingCycle,
+        tutorAssignmentStatus: cleanTutorId ? 'ACTIVE' : 'UNASSIGNED',
+        tutorExplicitlyUnassigned: !cleanTutorId,
+        requiresTutorAssignment: resolvedDelivery === 'PRIVATE_MENTORSHIP' && (!cleanTutorId || payoutRate <= 0),
+        tutorAssignedAt: cleanTutorId ? nowIso : null,
+        tutorAssignedBy: actor.uid,
+        tutorAssignmentNotes: asStr(body.notes || body.reason) || null,
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+
+    const buildStudentPatch = (raw: Record<string, any>) => {
+      const list = Array.isArray(raw.enrolledPrograms) ? raw.enrolledPrograms : [];
+      let matched = false;
+      const nextList = list.map((entry: any) => {
+        if (typeof entry === 'string') {
+          if (entry === programId || entry.trim().toLowerCase() === resolvedTitle.toLowerCase()) {
+            matched = true;
+            return {
+              id: programId,
+              programId,
+              programTitle: resolvedTitle,
+              programName: resolvedTitle,
+              programmeEnrollmentId: enrId,
+              deliveryType: resolvedDelivery,
+              tutorId: cleanTutorId,
+              assignedTutorId: cleanTutorId,
+              tutorName: resolvedTutorName,
+              assignedTutorName: resolvedTutorName,
+              tutorPayoutRate: payoutRate,
+              billingCycle,
+              tutorExplicitlyUnassigned: !cleanTutorId,
+              updatedAt: nowIso,
+            };
+          }
+          return entry;
+        }
+        if (entry && typeof entry === 'object') {
+          const ePid = asStr(entry.programId || entry.id);
+          const eEnrId = asStr(entry.programmeEnrollmentId);
+          if ((eEnrId && eEnrId === enrId) || (ePid && ePid === programId)) {
+            matched = true;
+            return {
+              ...entry,
+              programId,
+              programTitle: resolvedTitle,
+              programName: resolvedTitle,
+              programmeEnrollmentId: enrId,
+              deliveryType: resolvedDelivery,
+              tutorId: cleanTutorId,
+              assignedTutorId: cleanTutorId,
+              tutorName: resolvedTutorName,
+              assignedTutorName: resolvedTutorName,
+              tutorPayoutRate: payoutRate,
+              billingCycle,
+              tutorExplicitlyUnassigned: !cleanTutorId,
+              updatedAt: nowIso,
+            };
+          }
+        }
+        return entry;
+      });
+      if (!matched) {
+        nextList.push({
+          id: programId,
+          programId,
+          programTitle: resolvedTitle,
+          programName: resolvedTitle,
+          programmeEnrollmentId: enrId,
+          deliveryType: resolvedDelivery,
+          tutorId: cleanTutorId,
+          assignedTutorId: cleanTutorId,
+          tutorName: resolvedTutorName,
+          assignedTutorName: resolvedTutorName,
+          tutorPayoutRate: payoutRate,
+          billingCycle,
+          tutorExplicitlyUnassigned: !cleanTutorId,
+          updatedAt: nowIso,
+        });
+      }
+      const isPrimaryOrSingle = nextList.length <= 1 || asStr(raw.currentBillableProgramId || raw.programId) === programId;
+      return {
+        enrolledPrograms: nextList,
+        ...(isPrimaryOrSingle
+          ? {
+              tutorId: cleanTutorId || '',
+              assignedTutorId: cleanTutorId || '',
+              tutorName: resolvedTutorName || '',
+              assignedTutorName: resolvedTutorName || '',
+              tutorPayoutRate: payoutRate,
+            }
+          : {}),
+        updatedAt: nowIso,
+      };
+    };
+
+    if (indSnap?.exists()) await setDoc(doc(db, 'individualStudents', studentId), buildStudentPatch(indSnap.data() || {}), { merge: true });
+    if (stdSnap?.exists()) await setDoc(doc(db, 'students', studentId), buildStudentPatch(stdSnap.data() || {}), { merge: true });
+
+    return {
+      updated: true,
+      programmeEnrollmentId: enrId,
+      programId,
+      tutorId: cleanTutorId,
+      tutorName: resolvedTutorName,
+      tutorPayoutRate: payoutRate,
+      deliveryType: resolvedDelivery,
+      otherProgrammesPreserved: true,
     } as unknown as T;
   }
 

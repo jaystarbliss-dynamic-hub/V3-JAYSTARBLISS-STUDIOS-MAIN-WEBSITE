@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import type { Handler } from '@netlify/functions';
 import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
-import { createPortalNotification, sendDirectClientEmail } from '../../api/_lib/email';
+import { createPortalNotification, resolveDeliverableEmail, sendDirectClientEmail } from '../../api/_lib/email';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
   statusCode,
@@ -40,7 +41,10 @@ export const handler: Handler = async (event) => {
     if (action === 'reject' && !reason) return json(400, { error: 'Please provide a reason for rejecting the subject request.' });
 
     const results: Array<{ id: string; tutorId: string; subjectName: string; status: string }> = [];
-    const tutorGroups = new Map<string, { tutorId: string; email: string; name: string; rank: string; subjects: string[] }>();
+    const tutorGroups = new Map<
+      string,
+      { tutorId: string; email: string; name: string; rank: string; subjects: string[]; appIds: string[] }
+    >();
 
     for (const applicationId of applicationIds) {
       const ref = adminDb.collection('tutorSubjectApplications').doc(applicationId);
@@ -53,7 +57,13 @@ export const handler: Handler = async (event) => {
       if (!tutorId) continue;
       const tutorSnap = await adminDb.collection('users').doc(tutorId).get();
       const tutor = tutorSnap.data() || {};
-      const tutorEmail = clean(application.tutorEmail || tutor.email || '', 160).toLowerCase();
+      const tutorEmail =
+        resolveDeliverableEmail([
+          tutor.verifiedProfileEmail,
+          tutor.contactEmail,
+          application.tutorEmail,
+          tutor.email,
+        ]).email || '';
       const tutorName = clean(tutor.fullName || tutor.name || tutor.displayName || tutorEmail || 'Tutor', 160);
       const rank = clean(tutor.rank || tutor.tutorRank || tutor.title || 'Tutor', 100);
       const subjectName = clean(application.subjectName || application.subjectId || 'Subject', 160);
@@ -86,8 +96,16 @@ export const handler: Handler = async (event) => {
         }
       }
 
-      const group = tutorGroups.get(tutorId) || { tutorId, email: tutorEmail, name: tutorName, rank, subjects: [] };
+      const group = tutorGroups.get(tutorId) || {
+        tutorId,
+        email: tutorEmail,
+        name: tutorName,
+        rank,
+        subjects: [],
+        appIds: [],
+      };
       group.subjects.push(subjectName);
+      group.appIds.push(applicationId);
       if (!group.email && tutorEmail) group.email = tutorEmail;
       tutorGroups.set(tutorId, group);
       results.push({ id: applicationId, tutorId, subjectName, status: action === 'approve' ? 'approved' : 'rejected' });
@@ -101,23 +119,36 @@ export const handler: Handler = async (event) => {
         ? `Your request to teach ${subjectLabel} has been approved. The approved subject${group.subjects.length > 1 ? 's are' : ' is'} now available on your tutor profile.`
         : `Your request to teach ${subjectLabel} was rejected. Reason: ${reason}`;
 
+      // Portal notification ONLY (no email here) so we send exactly ONE branded email below
       await createPortalNotification({
         recipientId: group.tutorId,
-        email: group.email || undefined,
+        sendEmail: false,
         title,
         message,
         type: 'TUTOR_SUBJECT_REVIEW',
+        actionUrl: '/portal/staff/subjects',
+        actionText: 'Open Tutor Subjects',
         data: { status: approved ? 'approved' : 'rejected', subjectNames: group.subjects, reason: approved ? null : reason }
       });
 
       if (group.email) {
+        const batchHash = createHash('sha256')
+          .update(group.appIds.slice().sort().join(','))
+          .digest('hex')
+          .slice(0, 16);
         await sendDirectClientEmail({
           to: group.email,
+          recipientUid: group.tutorId,
+          recipientRole: 'staff',
           recipientName: group.name,
+          category: 'operational',
+          idempotencyKey: `tutor_subject_review_${action}_${group.tutorId}_${batchHash}`,
           subject: `Jaystarbliss Studios — Tutor Subject Request ${approved ? 'Approved' : 'Rejected'}`,
           message: approved
             ? `Hello ${group.name},\n\nYour subject request has been approved.\n\nApproved subject${group.subjects.length > 1 ? 's' : ''}: ${subjectLabel}\nTutor rank: ${group.rank}\n\nYou can now view these subjects in your tutor portal.`
-            : `Hello ${group.name},\n\nYour subject request has been rejected.\n\nRequested subject${group.subjects.length > 1 ? 's' : ''}: ${subjectLabel}\nReason: ${reason}\n\nPlease review the feedback in your tutor portal before submitting another request.`
+            : `Hello ${group.name},\n\nYour subject request has been rejected.\n\nRequested subject${group.subjects.length > 1 ? 's' : ''}: ${subjectLabel}\nReason: ${reason}\n\nPlease review the feedback in your tutor portal before submitting another request.`,
+          actionUrl: '/portal/staff/subjects',
+          actionText: 'View Subjects in Tutor Portal',
         }).catch((emailError) => console.error('Tutor subject email delivery failed:', emailError));
       }
     }

@@ -8,12 +8,14 @@ import {
   doesScheduleMatchStudent,
   formatDateKeyFriendly,
   getLagosNowParts,
+  isScheduleActiveEligible,
   normalizeScheduleWithAuthoritativeStatus,
   resolveAuthoritativeScheduleStatus,
   resolveFullStudentEnrollmentContext,
   resolveOccurrenceMeetingLink,
   validateMeetingLink,
 } from '../../lib/scheduleEngine';
+import { useTimeZone } from '../../contexts/TimeZoneContext';
 
 interface LiveSession {
   id: string;
@@ -26,6 +28,8 @@ interface LiveSession {
   formattedDate?: string;
   startTime?: string;
   endTime?: string;
+  startAtIso?: string;
+  timeZoneLabel?: string;
   tutorName?: string;
   programName?: string;
   classLevel?: string;
@@ -33,6 +37,7 @@ interface LiveSession {
 }
 
 const StudentLiveClassrooms: React.FC = () => {
+  const { effectiveTimeZone, effectiveTimeZoneAbbr } = useTimeZone();
   const [sessions, setSessions] = useState<LiveSession[]>([]);
   const [loading, setLoading] = useState(true);
   const [filterTab, setFilterTab] = useState<'ALL' | 'LIVE' | 'UPCOMING' | 'COMPLETED'>('ALL');
@@ -78,9 +83,12 @@ const StudentLiveClassrooms: React.FC = () => {
             ? auth.currentUser
                 .getIdToken()
                 .then((token) =>
-                  fetch('/.netlify/functions/class-schedules', {
-                    headers: { Authorization: `Bearer ${token}` },
-                  })
+                  fetch(
+                    `/.netlify/functions/class-schedules?viewerTimeZone=${encodeURIComponent(effectiveTimeZone)}`,
+                    {
+                      headers: { Authorization: `Bearer ${token}` },
+                    }
+                  )
                     .then(async (r) => {
                       if (!r.ok) return { ok: false, schedules: [] as any[] };
                       const payload = await r.json();
@@ -161,22 +169,27 @@ const StudentLiveClassrooms: React.FC = () => {
           });
         });
 
-        // 2. Process class schedules using authoritative StudentEnrollmentContext & Africa/Lagos status resolver
+        // 2. Process class schedules using authoritative StudentEnrollmentContext, conflict eligibility guard, and viewer IANA time zone
         const seenScheduleIds = new Set<string>();
         const studentSchedules = rawSchedules
           .filter((r: any) => {
             if (!r || !r.id || seenScheduleIds.has(r.id)) return false;
             seenScheduleIds.add(r.id);
+            if (!isScheduleActiveEligible(r)) return false;
             return doesScheduleMatchStudent(r, enrollmentCtx);
           })
-          .map((r: any) => normalizeScheduleWithAuthoritativeStatus(r));
+          .map((r: any) => normalizeScheduleWithAuthoritativeStatus(r, lagosNow, effectiveTimeZone));
 
         studentSchedules.forEach((r: any) => {
-          const date = String(r.date || '').slice(0, 10);
-          const startTime = r.startTime || '';
-          const endTime = r.endTime || '';
           const resolvedStatus = resolveAuthoritativeScheduleStatus(r, lagosNow).status;
-          if (resolvedStatus === 'RESCHEDULED') return;
+          if (
+            resolvedStatus === 'RESCHEDULED' ||
+            resolvedStatus === 'CONFLICTED' ||
+            resolvedStatus === 'DRAFT' ||
+            resolvedStatus === 'PENDING_CONFIRMATION'
+          ) {
+            return;
+          }
 
           let status: LiveSession['status'] = 'UPCOMING';
           if (resolvedStatus === 'ONGOING') {
@@ -193,8 +206,17 @@ const StudentLiveClassrooms: React.FC = () => {
             status = 'UPCOMING';
           }
 
-          const formattedDate = date ? formatDateKeyFriendly(date) : '';
+          const displayDate = String(r.displayDate || r.date || '').slice(0, 10);
+          const displayStartTime = r.displayStartTime || r.startTime || '';
+          const displayEndTime = r.displayEndTime || r.endTime || '';
+          const tzAbbr = r.displayTimeZoneAbbr || effectiveTimeZoneAbbr;
+          const formattedDate = r.displayFormattedDate || (displayDate ? formatDateKeyFriendly(displayDate) : '');
           const resolvedLink = resolveOccurrenceMeetingLink(r);
+          const meetingTimeStr = r.displayTimeRange12
+            ? `${r.displayTimeRange12} (${tzAbbr})`
+            : displayStartTime && displayEndTime
+              ? `${displayStartTime} – ${displayEndTime} (${tzAbbr})`
+              : r.meetingTime;
 
           sessionMap.set(`sch-${r.id}`, {
             id: r.id,
@@ -202,11 +224,13 @@ const StudentLiveClassrooms: React.FC = () => {
             url: resolvedLink.effectiveLink || r.url || '',
             platform: resolvedLink.platform || r.platform || 'Virtual Classroom',
             description: r.description || (r.classLevel ? `Target Class: ${r.classLevel}` : undefined),
-            meetingTime: startTime && endTime ? `${startTime} – ${endTime}` : r.meetingTime,
-            date,
+            meetingTime: meetingTimeStr,
+            date: displayDate,
             formattedDate,
-            startTime,
-            endTime,
+            startTime: displayStartTime,
+            endTime: displayEndTime,
+            startAtIso: r.startAtIso,
+            timeZoneLabel: `${effectiveTimeZone} (${tzAbbr})`,
             tutorName: r.tutorName,
             programName: r.programName,
             classLevel: r.classLevel,
@@ -229,7 +253,7 @@ const StudentLiveClassrooms: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [effectiveTimeZone, effectiveTimeZoneAbbr]);
 
   const filteredSessions = useMemo(() => {
     return sessions

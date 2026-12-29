@@ -582,7 +582,7 @@ async function dispatchRestrictionNotification(params: {
   const expiryLabel = formatLagosDate(record.expiresAt);
   const supportPath = `/portal/${ctx.recipientRole}/support`;
   const billingPath = `/portal/${ctx.recipientRole}/payments`;
-  const actionUrl = `${RESEND_CONFIG.websiteUrl}${isPayment ? billingPath : supportPath}`;
+  const actionUrl = `${RESEND_CONFIG.publicAppUrl}${isPayment ? billingPath : supportPath}`;
   const actionText = isPayment ? "Open Billing Center" : "Contact Support Desk";
 
   const title = `Portal Access Restricted — ${reasonLabel}`;

@@ -14,6 +14,8 @@ import {
   type EmailDeliveryDbLike,
   type EmailSendResult,
   getReplyToEmail,
+  getResendApiKey,
+  getVerifiedEmailFrom,
   RESEND_CONFIG,
   retryEmailDeliveryFromRecord,
   sendResendEmail,
@@ -38,6 +40,16 @@ import {
   evaluateNotificationDeliveryPolicy,
   resolveEmailCategory,
 } from "../../api/_lib/notification-policy.ts";
+import { resolveDeliverableEmail } from "../../api/_lib/email-recipient-resolver.ts";
+import {
+  EMAIL_PRIORITY_META,
+  getDayKeyUtc,
+  getMonthKeyUtc,
+  loadEmailQuotaConfig,
+  loadMonthlyEmailUsage,
+  normalizeEmailQuotaConfig,
+  saveEmailQuotaConfig,
+} from "../../api/_lib/email-quota.ts";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -328,11 +340,11 @@ export async function resolveAudienceRecipients(
     const userSnap = await db.collection("users").doc(targetId).get();
     if (userSnap?.exists && !isAccountBlocked(userSnap.data())) {
       const u = userSnap.data() || {};
-      const emailCheck = validateRecipientEmail(u.email);
+      const resolvedEmail = resolveDeliverableEmail(u);
       addRecipient({
         uid: userSnap.id,
         name: clean(u.fullName || u.name || u.displayName || "User", 140),
-        email: emailCheck.valid ? emailCheck.normalized : null,
+        email: resolvedEmail.deliverable ? resolvedEmail.email : null,
         role: normalizeUserRole(u.role),
         userPreferences: u.notificationPreferences || u,
       });
@@ -363,12 +375,19 @@ export async function resolveAudienceRecipients(
         const linkedSnap = await db.collection("users").doc(linkedUid).get().catch(() => null);
         if (linkedSnap?.exists) userData = linkedSnap.data() || {};
       }
-      const candidateEmail = s.email || userData?.email || null;
-      const emailCheck = validateRecipientEmail(candidateEmail);
+      const resolvedEmail = resolveDeliverableEmail([
+        userData?.verifiedProfileEmail,
+        s.verifiedProfileEmail,
+        userData?.contactEmail,
+        s.contactEmail,
+        userData?.googleEmail,
+        s.email,
+        userData?.email,
+      ]);
       addRecipient({
         uid: linkedUid || studentDoc.id,
         name: clean(s.fullName || s.studentName || s.name || userData?.name || "Student", 140),
-        email: emailCheck.valid ? emailCheck.normalized : null,
+        email: resolvedEmail.deliverable ? resolvedEmail.email : null,
         role: "student",
         schoolId: clean(s.schoolId || "", 120) || null,
         schoolName: clean(s.schoolName || "", 160) || null,
@@ -449,11 +468,11 @@ export async function resolveAudienceRecipients(
       for (const d of snap.docs || []) {
         const s = d.data() || {};
         if (isAccountBlocked(s)) continue;
-        const emailCheck = validateRecipientEmail(s.email);
+        const resolvedEmail = resolveDeliverableEmail(s);
         addRecipient({
           uid: clean(s.firebaseUid || s.userId || d.id, 160),
           name: clean(s.fullName || s.studentName || s.name || "Student", 140),
-          email: emailCheck.valid ? emailCheck.normalized : null,
+          email: resolvedEmail.deliverable ? resolvedEmail.email : null,
           role: "student",
           schoolId,
           schoolName: resolvedSchoolName,
@@ -489,11 +508,11 @@ export async function resolveAudienceRecipients(
       (wantSchools && normRole === "school");
     if (!include) continue;
 
-    const emailCheck = validateRecipientEmail(u.email);
+    const resolvedEmail = resolveDeliverableEmail(u);
     addRecipient({
       uid: d.id,
       name: clean(u.fullName || u.name || u.displayName || u.schoolName || "Member", 140),
-      email: emailCheck.valid ? emailCheck.normalized : null,
+      email: resolvedEmail.deliverable ? resolvedEmail.email : null,
       role: normRole,
       schoolId: clean(u.schoolId || "", 120) || null,
       schoolName: clean(u.schoolName || "", 160) || null,
@@ -1573,6 +1592,8 @@ export function createAdminNotificationsDispatchHandler(deps: AdminDispatchDeps 
           complained: 0,
           suppressed: 0,
           skippedNoEmail: 0,
+          deferredQuota: 0,
+          rateLimited: 0,
           retriedCount: 0,
           openedCount: 0,
           clickedCount: 0,
@@ -1605,6 +1626,8 @@ export function createAdminNotificationsDispatchHandler(deps: AdminDispatchDeps 
           else if (st === "COMPLAINED") totals.complained += 1;
           else if (st === "SUPPRESSED") totals.suppressed += 1;
           else if (st === "SKIPPED_NO_EMAIL") totals.skippedNoEmail += 1;
+          else if (st === "DEFERRED_QUOTA") totals.deferredQuota += 1;
+          else if (st === "RATE_LIMITED") totals.rateLimited += 1;
 
           if (Number(item.attemptCount || 0) > 1) totals.retriedCount += 1;
           if (Number(item.openCount || 0) > 0 || item.openedAt) {
@@ -1701,6 +1724,124 @@ export function createAdminNotificationsDispatchHandler(deps: AdminDispatchDeps 
           byTemplate,
           failureReasons,
           dailySeries,
+        });
+      }
+
+      // =======================================================================
+      // ACTION 12: EMAIL QUOTA & OPERATIONS OVERVIEW (LIVE USAGE + FORECAST)
+      // =======================================================================
+      if (action === "get_email_quota_overview") {
+        const now = new Date();
+        const currentMonthKey = getMonthKeyUtc(now);
+        const todayKey = getDayKeyUtc(now);
+
+        const [config, currentMonthUsage, usageHistorySnap, subsSnap] = await Promise.all([
+          loadEmailQuotaConfig(db),
+          loadMonthlyEmailUsage(db, currentMonthKey),
+          db.collection("emailMonthlyUsage").limit(12).get().catch(() => ({ docs: [] })),
+          db.collection("billingSubscriptions").limit(500).get().catch(() => ({ docs: [] })),
+        ]);
+
+        const history = (usageHistorySnap.docs || [])
+          .map((d: any) => ({ monthKey: d.id, ...(d.data() || {}) }))
+          .sort((a: any, b: any) => String(b.monthKey || "").localeCompare(String(a.monthKey || "")))
+          .slice(0, 6);
+
+        // Estimate upcoming 7-day scheduled billing reminders from active subscriptions
+        const nowMs = now.getTime();
+        const in14DaysMs = nowMs + 14 * 86400_000;
+        let upcoming7DayRemindersEstimate = 0;
+        for (const d of subsSnap.docs || []) {
+          const s = d.data() || {};
+          const st = String(s.status || "").toUpperCase();
+          if (["CANCELLED", "ARCHIVED", "COMPLETED", "FREE_EXEMPT", "WAIVED"].includes(st)) continue;
+          const dueMs = Date.parse(toIsoSafe(s.nextDueDate || s.dueDate));
+          if (!Number.isNaN(dueMs) && dueMs >= nowMs - 7 * 86400_000 && dueMs <= in14DaysMs) {
+            upcoming7DayRemindersEstimate += 1;
+          }
+        }
+
+        const topTriggers = Object.entries(currentMonthUsage.byTrigger || {})
+          .map(([trigger, count]) => ({ trigger, count: Number(count || 0) }))
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 10);
+
+        const monthlyUsed = Number(currentMonthUsage.totalSent || 0);
+        const dailyUsed = Number(currentMonthUsage.byDay?.[todayKey] || 0);
+        const remainingAllowance =
+          config.monthlyLimit !== null ? Math.max(0, config.monthlyLimit - monthlyUsed) : null;
+        const usagePercent =
+          config.monthlyLimit !== null && config.monthlyLimit > 0
+            ? Math.min(100, Math.round((monthlyUsed / config.monthlyLimit) * 1000) / 10)
+            : null;
+
+        const senderInfo = getVerifiedEmailFrom();
+
+        return json(200, {
+          success: true,
+          currentMonthKey,
+          todayKey,
+          config,
+          currentMonthUsage,
+          dailyUsed,
+          monthlyUsed,
+          remainingAllowance,
+          usagePercent,
+          upcoming7DayRemindersEstimate,
+          topTriggers,
+          history,
+          priorityMeta: EMAIL_PRIORITY_META,
+          resendConfigured: Boolean(getResendApiKey()),
+          verifiedSenderConfigured: Boolean(senderInfo.from && !senderInfo.error),
+          verifiedSenderAddress: senderInfo.from || null,
+          providerPlanVerified: Boolean(config.providerPlanVerified),
+        });
+      }
+
+      // =======================================================================
+      // ACTION 13: SAVE EMAIL QUOTA POLICY & KILL-SWITCH (ADMIN ONLY)
+      // =======================================================================
+      if (action === "save_email_quota_config") {
+        const incoming = body.config && typeof body.config === "object" ? body.config : body;
+        const normalized = normalizeEmailQuotaConfig({
+          monthlyLimit: incoming.monthlyLimit,
+          dailyLimit: incoming.dailyLimit,
+          providerPlanVerified: Boolean(incoming.providerPlanVerified),
+          providerPlanName: clean(incoming.providerPlanName || "", 120),
+          warningThresholds: incoming.warningThresholds,
+          autoDeferAtPercent: incoming.autoDeferAtPercent,
+          suspendOptionalEmails: Boolean(incoming.suspendOptionalEmails),
+          categoryBudgets: incoming.categoryBudgets,
+          adminAlertEmails: incoming.adminAlertEmails,
+        });
+
+        const saved = await saveEmailQuotaConfig(
+          db,
+          normalized,
+          { email: callerEmail || callerName, uid: callerUid }
+        );
+
+        await db
+          .collection("adminAuditLogs")
+          .add({
+            action: "ADMIN_EMAIL_QUOTA_POLICY_UPDATED",
+            actorUid: callerUid,
+            actorEmail: callerEmail,
+            actorName: callerName,
+            monthlyLimit: saved.monthlyLimit,
+            dailyLimit: saved.dailyLimit,
+            providerPlanVerified: saved.providerPlanVerified,
+            suspendOptionalEmails: saved.suspendOptionalEmails,
+            warningThresholds: saved.warningThresholds,
+            autoDeferAtPercent: saved.autoDeferAtPercent,
+            createdAt: new Date().toISOString(),
+          })
+          .catch(() => undefined);
+
+        return json(200, {
+          success: true,
+          config: saved,
+          message: "Email quota policy saved.",
         });
       }
 

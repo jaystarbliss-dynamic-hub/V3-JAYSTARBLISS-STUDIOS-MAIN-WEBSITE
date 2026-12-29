@@ -17,7 +17,7 @@ import {
   sendPasswordResetEmail,
   signInWithRedirect,
 } from "firebase/auth";
-import { auth } from "../lib/firebase";
+import { auth, getDatabaseHeaders } from "../lib/firebase";
 import { useAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
@@ -85,6 +85,7 @@ const SecurePortalLogin: React.FC = () => {
   } = useAuth();
 
   const isExplicitSwitch = searchParams.get("switch") === "1";
+  const roleParam = String(searchParams.get("role") || "").trim().toLowerCase();
   const rawReturnTo = searchParams.get("returnTo");
   const pendingSelection = useMemo(() => readPendingProgrammeSelection(), []);
   const queryProgramId =
@@ -116,16 +117,18 @@ const SecurePortalLogin: React.FC = () => {
     const safeIncoming = validateSameOriginReturnPath(rawReturnTo);
     if (safeIncoming) {
       savePortalReturnDestination(safeIncoming);
+    } else if (roleParam === "school") {
+      savePortalReturnDestination("/portal/school");
     } else if (queryProgramId || queryProgramSlug) {
       savePortalReturnDestination(
         buildPortalProgramExplorePath({
-          role: "student",
+          role: roleParam === "parent" ? "parent" : "student",
           programId: queryProgramId,
           programSlug: queryProgramSlug,
         })
       );
     }
-  }, [rawReturnTo, queryProgramId, queryProgramSlug]);
+  }, [rawReturnTo, roleParam, queryProgramId, queryProgramSlug]);
 
   // Surface any session error from AuthContext
   useEffect(() => {
@@ -451,29 +454,50 @@ const SecurePortalLogin: React.FC = () => {
 
     setResetBusy(true);
     try {
-      let sentByServer = false;
+      let shouldFallbackToFirebase = false;
       try {
         const res = await fetch("/.netlify/functions/auth-password-reset", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...getDatabaseHeaders() },
           body: JSON.stringify({ email: cleanEmail }),
         });
-        if (res.ok) {
-          const data = await res.json().catch(() => ({}));
-          if (!data.fallback) {
-            sentByServer = true;
-            const msg =
+        const data = await res.json().catch(() => ({}));
+
+        if (res.ok && !data.fallback) {
+          const msg =
+            data.message ||
+            "If an account exists for that email, a branded password reset link has been sent.";
+          setNotice(msg);
+          toast.success(msg);
+          return;
+        }
+
+        if (res.status === 429 || res.status === 400) {
+          const msg =
+            data.error ||
+            data.message ||
+            "Please wait a few minutes before requesting another password reset.";
+          setError(msg);
+          return;
+        }
+
+        // Only fall back to Firebase native reset email if server explicitly flagged fallback: true
+        if (data.fallback === true) {
+          shouldFallbackToFirebase = true;
+        } else {
+          setError(
+            data.error ||
               data.message ||
-              "If an account exists for that email, a password reset link has been sent.";
-            setNotice(msg);
-            toast.success(msg);
-          }
+              "Unable to send a password reset email right now. Please try again shortly."
+          );
+          return;
         }
       } catch {
-        // Fallback to Firebase client reset in local preview
+        // Network error reaching Netlify function (e.g. local Vite preview without functions)
+        shouldFallbackToFirebase = true;
       }
 
-      if (!sentByServer) {
+      if (shouldFallbackToFirebase) {
         await sendPasswordResetEmail(auth, cleanEmail);
         const msg =
           "If an account exists for that email, a password reset link has been sent. Please check your inbox and spam folder.";

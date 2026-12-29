@@ -9,6 +9,7 @@ import {
 } from "./lib/programmeEnrollments";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import { AuthProvider } from "./contexts/AuthContext";
+import { TimeZoneProvider } from "./contexts/TimeZoneContext";
 import { ToastProvider } from "./contexts/ToastContext";
 import { SessionTimeoutProvider } from "./contexts/SessionTimeoutContext";
 import { MetaTagsProvider } from "./contexts/MetaTagsContext";
@@ -52,6 +53,7 @@ const HelpCenter = lazy(() => import("./pages/HelpCenter"));
 const HelpTopicDetails = lazy(() => import("./pages/HelpTopicDetails"));
 const FindTutor = lazy(() => import("./pages/FindTutor"));
 const SecurePortalLogin = lazy(() => import("./pages/SecurePortalLogin"));
+const ResetPassword = lazy(() => import("./pages/ResetPassword"));
 const Register = lazy(() => import("./pages/Register"));
 const Resources = lazy(() => import("./pages/Resources"));
 const Blog = lazy(() => import("./pages/Blog"));
@@ -566,6 +568,7 @@ function AnimatedRoutes() {
           <Route path="settings" element={<PortalSettings />} />
         </Route>
 
+        <Route path="/reset-password" element={<ResetPassword />} />
         <Route path="/login" element={<LegacyLoginRedirect />} />
         <Route path="/portal/login" element={<LegacyLoginRedirect />} />
         <Route path="/admin/login" element={<LegacyLoginRedirect />} />
@@ -687,21 +690,23 @@ function App() {
       <ThemeProvider>
         <ToastProvider>
           <AuthProvider>
-            <SessionTimeoutProvider>
-              <CookieConsentProvider>
-                <Router>
-                  <AtmosphereProvider>
-                    <NotificationProvider>
-                      <MetaTagsProvider>
-                        <SearchProvider>
-                          <AppContent />
-                        </SearchProvider>
-                      </MetaTagsProvider>
-                    </NotificationProvider>
-                  </AtmosphereProvider>
-                </Router>
-              </CookieConsentProvider>
-            </SessionTimeoutProvider>
+            <TimeZoneProvider>
+              <SessionTimeoutProvider>
+                <CookieConsentProvider>
+                  <Router>
+                    <AtmosphereProvider>
+                      <NotificationProvider>
+                        <MetaTagsProvider>
+                          <SearchProvider>
+                            <AppContent />
+                          </SearchProvider>
+                        </MetaTagsProvider>
+                      </NotificationProvider>
+                    </AtmosphereProvider>
+                  </Router>
+                </CookieConsentProvider>
+              </SessionTimeoutProvider>
+            </TimeZoneProvider>
           </AuthProvider>
         </ToastProvider>
       </ThemeProvider>

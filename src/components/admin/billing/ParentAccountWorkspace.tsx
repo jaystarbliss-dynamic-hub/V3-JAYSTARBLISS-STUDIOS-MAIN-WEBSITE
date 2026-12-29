@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  ArrowRight,
   CheckCircle2,
   Clock,
   CreditCard,
@@ -14,8 +15,11 @@ import {
   ShieldAlert,
   SlidersHorizontal,
   UserCog,
+  Users,
   X,
 } from 'lucide-react';
+import { collection, getDocs, limit, query, where } from 'firebase/firestore';
+import { db } from '../../../lib/firebase';
 import { billingPost, formatNaira } from '../../../lib/billing';
 import { useToast } from '../../../contexts/ToastContext';
 import { triggerEntitlementRefresh } from '../../../contexts/SubscriptionEntitlementContext';
@@ -86,7 +90,7 @@ const StatusPill: React.FC<{ label: string; tone?: 'neutral' | 'navy' | 'red' | 
         : tone === 'amber'
           ? 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-900/50'
           : tone === 'navy'
-            ? 'bg-slate-100 text-[#14284B] border-slate-200 dark:bg-zinc-800 dark:text-zinc-200 dark:border-zinc-700'
+            ? 'bg-white text-slate-700 border-slate-200 dark:bg-zinc-900 dark:text-zinc-200 dark:border-zinc-700'
             : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-zinc-900 dark:text-zinc-400 dark:border-zinc-800';
   return (
     <span className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-medium ${styles}`}>
@@ -116,6 +120,25 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
   // Fee agreement modal
   const [feeEditorTarget, setFeeEditorTarget] = useState<ProgrammeFeeAgreementTarget | null>(null);
 
+  // Programme-isolated tutor & private payout editor modal
+  const [tutorEditorTarget, setTutorEditorTarget] = useState<{
+    childId: string;
+    childName: string;
+    programmeEnrollmentId?: string;
+    programId: string;
+    programName: string;
+    deliveryType: 'PUBLIC_GROUP' | 'PRIVATE_MENTORSHIP';
+    tutorId: string;
+    tutorPayoutRate: string;
+    billingCycle: string;
+    notes: string;
+  } | null>(null);
+  const [availableTutors, setAvailableTutors] = useState<
+    Array<{ id: string; name: string; email: string }>
+  >([]);
+  const [loadingTutors, setLoadingTutors] = useState(false);
+  const [savingTutor, setSavingTutor] = useState(false);
+
   // Batch manual settlement modal
   const [selectedProgrammeKeys, setSelectedProgrammeKeys] = useState<string[]>([]);
   const [customAmounts, setCustomAmounts] = useState<Record<string, string>>({});
@@ -126,7 +149,116 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
   const [reference, setReference] = useState('');
   const [proofUrl, setProofUrl] = useState('');
   const [notes, setNotes] = useState('');
+  const [advanceToNextStageOnPay, setAdvanceToNextStageOnPay] = useState(false);
   const [submittingPayment, setSubmittingPayment] = useState(false);
+  const [advancingKey, setAdvancingKey] = useState<string | null>(null);
+
+  const ensureTutorsLoaded = useCallback(async () => {
+    if (availableTutors.length > 0 || loadingTutors) return;
+    setLoadingTutors(true);
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, 'users'),
+          where('role', 'in', ['tutor', 'TUTOR', 'staff', 'STAFF', 'instructor', 'INSTRUCTOR']),
+          limit(200)
+        )
+      );
+      const list = snap.docs
+        .map((d) => {
+          const v = d.data() as any;
+          return {
+            id: d.id,
+            name: String(v.name || v.fullName || v.displayName || v.email || 'Tutor').trim(),
+            email: String(v.email || '').trim(),
+          };
+        })
+        .sort((a, b) => a.name.localeCompare(b.name));
+      setAvailableTutors(list);
+    } catch {
+      // Non-fatal: admin can still enter/clear or retry
+    } finally {
+      setLoadingTutors(false);
+    }
+  }, [availableTutors.length, loadingTutors]);
+
+  const openProgrammeTutorModal = (child: any, prog: any) => {
+    void ensureTutorsLoaded();
+    const rawDelivery = String(
+      prog.deliveryType || prog.teachingMode || child.deliveryType || ''
+    ).toUpperCase();
+    const deliveryType: 'PUBLIC_GROUP' | 'PRIVATE_MENTORSHIP' =
+      rawDelivery.includes('PRIVATE') ||
+      rawDelivery.includes('1-ON-1') ||
+      rawDelivery.includes('ONE_ON_ONE') ||
+      rawDelivery.includes('MENTOR')
+        ? 'PRIVATE_MENTORSHIP'
+        : 'PUBLIC_GROUP';
+    setTutorEditorTarget({
+      childId: String(child.childId || ''),
+      childName: String(child.childName || 'Student'),
+      programmeEnrollmentId: prog.programmeEnrollmentId || undefined,
+      programId: String(prog.programId || ''),
+      programName: String(prog.programName || 'Programme'),
+      deliveryType,
+      tutorId: String(prog.tutorId || ''),
+      tutorPayoutRate:
+        Number(prog.tutorPayoutRate || 0) > 0 ? String(Number(prog.tutorPayoutRate)) : '',
+      billingCycle: String(prog.cycle || 'monthly'),
+      notes: '',
+    });
+  };
+
+  const handleSaveProgrammeTutor = async () => {
+    if (!tutorEditorTarget) return;
+    const parsedRate = Number(tutorEditorTarget.tutorPayoutRate || 0);
+    if (
+      tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' &&
+      tutorEditorTarget.tutorId &&
+      (!Number.isFinite(parsedRate) || parsedRate <= 0)
+    ) {
+      toast('Enter a positive private tutor payout rate (₦ / billing cycle).', 'error');
+      return;
+    }
+
+    const pickedTutor = availableTutors.find((t) => t.id === tutorEditorTarget.tutorId);
+    setSavingTutor(true);
+    try {
+      const res = await billingPost<any>('billing-admin', {
+        action: 'update_programme_tutor_assignment',
+        studentId: tutorEditorTarget.childId,
+        programId: tutorEditorTarget.programId,
+        programmeEnrollmentId: tutorEditorTarget.programmeEnrollmentId || undefined,
+        deliveryType: tutorEditorTarget.deliveryType,
+        tutorId: tutorEditorTarget.tutorId || null,
+        tutorName: tutorEditorTarget.tutorId ? pickedTutor?.name || null : null,
+        tutorEmail: tutorEditorTarget.tutorId ? pickedTutor?.email || '' : '',
+        tutorPayoutRate:
+          tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' && Number.isFinite(parsedRate)
+            ? Math.max(0, parsedRate)
+            : 0,
+        billingCycle: tutorEditorTarget.billingCycle || 'monthly',
+        notes: tutorEditorTarget.notes.trim() || undefined,
+      });
+
+      if (res?.error) {
+        toast(res.error, 'error');
+        return;
+      }
+
+      toast(
+        `Updated tutor assignment for "${tutorEditorTarget.programName}" only.`,
+        'success'
+      );
+      setTutorEditorTarget(null);
+      await loadDetails();
+      onRefreshParent?.();
+    } catch (err: any) {
+      toast(err?.message || 'Unable to save programme tutor assignment.', 'error');
+    } finally {
+      setSavingTutor(false);
+    }
+  };
 
   const loadDetails = useCallback(async () => {
     if (!open || !target) return;
@@ -172,6 +304,7 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
       setDetails(null);
       setManagingChild(null);
       setFeeEditorTarget(null);
+      setTutorEditorTarget(null);
       setManualModalOpen(false);
     }
   }, [open, target, loadDetails]);
@@ -231,7 +364,7 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
 
     setSubmittingPayment(true);
     try {
-      const items = selectedEntries.map(({ child, prog }) => {
+      const allocations = selectedEntries.map(({ child, prog }) => {
         const key = String(prog.id);
         const rawAmt = customAmounts[key];
         const amountReceived =
@@ -244,23 +377,28 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
           programmeEnrollmentId: prog.programmeEnrollmentId || undefined,
           programId: prog.programId,
           programName: prog.programName,
+          amount: amountReceived,
           amountReceived,
           contractAmount: Number(prog.agreedFee ?? prog.feeAmount ?? 0),
+          durationWeeks: Number(prog.durationWeeks || durationWeeks) || 4,
+          cycle: prog.cycle || 'monthly',
+          advanceToNextStage: advanceToNextStageOnPay && Boolean(prog.nextStageProgramId),
         };
       });
 
       const res = await billingPost<any>('billing-admin', {
-        action: 'record_parent_batch_manual_payment',
+        action: 'record_manual_payment_batch',
         parentId: details.account.id,
-        parentName: details.account.name,
-        parentEmail: details.account.email,
+        accountName: details.account.name,
+        email: details.account.email,
         paymentMethod,
         paymentDate,
         durationWeeks: Number(durationWeeks) || 4,
         reference: reference.trim(),
         proofUrl: proofUrl.trim() || undefined,
         notes: notes.trim() || undefined,
-        items,
+        advanceToNextStage: advanceToNextStageOnPay,
+        allocations,
       });
 
       if (res?.error) {
@@ -268,11 +406,18 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
         return;
       }
 
-      toast('Manual payment recorded and applied to selected programmes.', 'success');
+      const advancedCount = Array.isArray(res?.advancedStages) ? res.advancedStages.length : 0;
+      toast(
+        advancedCount > 0
+          ? `Manual payment recorded and billing advanced to the next stage for ${advancedCount} learner(s).`
+          : 'Manual payment recorded and applied to selected programmes.',
+        'success'
+      );
       setManualModalOpen(false);
       setReference('');
       setProofUrl('');
       setNotes('');
+      setAdvanceToNextStageOnPay(false);
       setSelectedProgrammeKeys([]);
       await loadDetails();
       triggerEntitlementRefresh();
@@ -281,6 +426,38 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
       toast(err?.message || 'Unable to record manual payment.', 'error');
     } finally {
       setSubmittingPayment(false);
+    }
+  };
+
+  const handleAdvanceSeriesStage = async (child: any, prog: any) => {
+    if (!details?.account?.id || !child?.childId) return;
+    const key = String(prog.id || child.childId);
+    setAdvancingKey(key);
+    try {
+      const res = await billingPost<any>('billing-admin', {
+        action: 'advance_student_series_stage',
+        parentId: details.account.id,
+        childId: child.childId,
+        completedStageProgramId: prog.programId,
+        programmeEnrollmentId: prog.programmeEnrollmentId || undefined,
+      });
+      if (res?.error) {
+        toast(res.error, 'error');
+        return;
+      }
+      toast(
+        res?.nextStage
+          ? `Marked "${prog.programName}" completed and switched billing to "${res.nextStage.title}" (${formatNaira(Number(res.nextStage.fee || 0))}).`
+          : `Marked "${prog.programName}" completed — series finished.`,
+        'success'
+      );
+      await loadDetails();
+      triggerEntitlementRefresh();
+      onRefreshParent?.();
+    } catch (err: any) {
+      toast(err?.message || 'Unable to advance student stage.', 'error');
+    } finally {
+      setAdvancingKey(null);
     }
   };
 
@@ -448,7 +625,7 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                   onClick={() => setActiveTab(tab.id)}
                   className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                     activeTab === tab.id
-                      ? 'bg-[#14284B] text-white'
+                      ? 'bg-slate-900 text-white dark:bg-white dark:text-zinc-950'
                       : 'text-slate-600 hover:bg-slate-200/70 dark:text-zinc-400 dark:hover:bg-zinc-800'
                   }`}
                 >
@@ -700,7 +877,7 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                                   nextDueDate: firstProg?.nextDueDate,
                                 })
                               }
-                              className="inline-flex items-center gap-1.5 rounded-lg bg-[#14284B] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0f1f3b] cursor-pointer"
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200 cursor-pointer"
                             >
                               <UserCog size={14} /> Manage Student
                             </button>
@@ -708,10 +885,25 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
 
                           <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3 border-t border-slate-100 pt-3 text-xs dark:border-zinc-800/80">
                             <div>
-                              <span className="text-[11px] text-slate-500 dark:text-zinc-400 block">Current Programme</span>
+                              <span className="text-[11px] text-slate-500 dark:text-zinc-400 block">
+                                {child.enrolledSeriesTitle ? 'Enrolled Series & Active Stage' : 'Current Programme'}
+                              </span>
+                              {child.enrolledSeriesTitle && (
+                                <span className="block text-[11px] font-semibold text-[#14284B] dark:text-slate-300">
+                                  {child.enrolledSeriesTitle}
+                                </span>
+                              )}
                               <span className="font-medium text-slate-900 dark:text-white">
                                 {child.currentProgramTitle || 'Not configured'}
                               </span>
+                              {child.nextScheduledStageTitle && (
+                                <span className="block text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                                  Next: {child.nextScheduledStageTitle}
+                                  {typeof child.nextScheduledStageFee === 'number'
+                                    ? ` (${formatNaira(child.nextScheduledStageFee)})`
+                                    : ''}
+                                </span>
+                              )}
                             </div>
                             <div>
                               <span className="text-[11px] text-slate-500 dark:text-zinc-400 block">Billing Payer</span>
@@ -739,6 +931,21 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                               </span>
                             </div>
                           </div>
+
+                          {Array.isArray(child.completedStages) && child.completedStages.length > 0 && (
+                            <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2.5 text-[11px] dark:border-zinc-800/80">
+                              <span className="font-medium text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
+                                <CheckCircle2 size={12} /> Completed Levels ({child.completedStages.length}):
+                              </span>
+                              <span className="text-slate-600 dark:text-zinc-300">
+                                {child.completedStages
+                                  .map((cs: any) =>
+                                    cs.source === 'TUTOR' ? `${cs.title} (Tutor)` : cs.title
+                                  )
+                                  .join(', ')}
+                              </span>
+                            </div>
+                          )}
                         </div>
                       );
                     })
@@ -811,10 +1018,53 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                                   )}
                                 </td>
                                 <td className="px-3 py-2.5">
+                                  {prog.isMultiStageSeries && prog.enrolledSeriesTitle && (
+                                    <div className="text-[10px] font-semibold uppercase tracking-wide text-[#14284B] dark:text-slate-300">
+                                      {prog.enrolledSeriesTitle}
+                                      {prog.currentStageIndex > 0 && prog.totalStages > 0
+                                        ? ` · Stage ${prog.currentStageIndex} of ${prog.totalStages}`
+                                        : ''}
+                                    </div>
+                                  )}
                                   <div className="font-semibold text-slate-900 dark:text-white">{prog.programName}</div>
                                   <div className="text-[11px] text-slate-500 dark:text-zinc-400">
                                     {child.childName} · {prog.cycle || 'monthly'}
+                                    {prog.completedStagesCount > 0
+                                      ? ` · ${prog.completedStagesCount} completed`
+                                      : ''}
                                   </div>
+                                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+                                    <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-medium text-slate-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
+                                      {String(prog.deliveryType || '').toUpperCase() === 'PRIVATE_MENTORSHIP'
+                                        ? 'Private 1-on-1'
+                                        : 'Public Group'}
+                                    </span>
+                                    <span className="text-slate-600 dark:text-zinc-400">
+                                      Tutor: <strong>{prog.tutorName || 'Unassigned'}</strong>
+                                    </span>
+                                    {String(prog.deliveryType || '').toUpperCase() === 'PRIVATE_MENTORSHIP' &&
+                                      Number(prog.tutorPayoutRate || 0) > 0 && (
+                                        <span className="font-mono font-medium text-slate-700 dark:text-zinc-300">
+                                          · Payout {formatNaira(Number(prog.tutorPayoutRate))}/{prog.cycle || 'cycle'}
+                                        </span>
+                                      )}
+                                    {(prog.requiresTutorAssignment ||
+                                      (String(prog.deliveryType || '').toUpperCase() === 'PRIVATE_MENTORSHIP' &&
+                                        (!prog.tutorId || Number(prog.tutorPayoutRate || 0) <= 0))) && (
+                                      <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 font-semibold text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
+                                        Assign Private Tutor
+                                      </span>
+                                    )}
+                                  </div>
+                                  {prog.nextStageTitle && (
+                                    <div className="mt-0.5 text-[10px] text-slate-500 dark:text-zinc-400">
+                                      Next stage: <strong>{prog.nextStageTitle}</strong>
+                                      {typeof prog.nextStageFee === 'number'
+                                        ? ` (${formatNaira(prog.nextStageFee)})`
+                                        : ''}
+                                      {prog.autoAdvanceToNextStage ? ' · Auto-switch on cycle' : ''}
+                                    </div>
+                                  )}
                                   {prog.hasActiveOverride && (
                                     <div className="mt-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-400">
                                       Temp override active until {formatDate(prog.overrideExpiresAt)}
@@ -836,13 +1086,17 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                                 <td className="px-3 py-2.5 text-right tabular-nums text-slate-500 dark:text-zinc-400">
                                   {formatNaira(Number(prog.standardCatalogFee ?? prog.catalogFee ?? 0))}
                                 </td>
-                                <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-[#14284B] dark:text-white">
+                                <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-slate-900 dark:text-white">
                                   {formatNaira(Number(prog.agreedFee ?? prog.feeAmount ?? 0))}
-                                  {prog.isCustomAgreement && (
+                                  {prog.isCustomAgreement ? (
                                     <span className="block text-[10px] font-normal text-slate-500 dark:text-zinc-400">
                                       Custom agreement
                                     </span>
-                                  )}
+                                  ) : prog.billingSource === 'PARENT_FUNDED' && Number(prog.agreedFee ?? prog.feeAmount ?? 0) > 0 ? (
+                                    <span className="block text-[10px] font-normal text-slate-500 dark:text-zinc-400">
+                                      Original fee
+                                    </span>
+                                  ) : null}
                                   {prog.nextPeriodAgreedFee !== null && prog.nextPeriodAgreedFee !== undefined && (
                                     <span className="block text-[10px] font-normal text-slate-500 dark:text-zinc-400">
                                       Next: {formatNaira(Number(prog.nextPeriodAgreedFee))}
@@ -875,31 +1129,57 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                                   />
                                 </td>
                                 <td className="px-3 py-2.5 text-right">
-                                  {isParentFunded && (
+                                  <div className="inline-flex items-center justify-end gap-1.5">
+                                    {prog.nextStageProgramId && (
+                                      <button
+                                        type="button"
+                                        disabled={advancingKey === key}
+                                        onClick={() => void handleAdvanceSeriesStage(child, prog)}
+                                        title={`Mark "${prog.programName}" completed and switch billing to "${prog.nextStageTitle}"`}
+                                        className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300 cursor-pointer"
+                                      >
+                                        {advancingKey === key ? (
+                                          <Loader2 size={11} className="animate-spin" />
+                                        ) : (
+                                          <ArrowRight size={11} />
+                                        )}
+                                        Next Stage
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
-                                      onClick={() =>
-                                        setFeeEditorTarget({
-                                          parentId: account.id,
-                                          childId: child.childId,
-                                          childName: child.childName,
-                                          programmeEnrollmentId: prog.programmeEnrollmentId,
-                                          programId: prog.programId,
-                                          programName: prog.programName,
-                                          currentAgreedFee: Number(prog.agreedFee ?? prog.feeAmount ?? 0),
-                                          standardCatalogFee: Number(prog.standardCatalogFee ?? prog.catalogFee ?? 0),
-                                          amountPaid: Number(prog.amountPaid || 0),
-                                          cycle: prog.cycle,
-                                          nextDueDate: prog.nextDueDate,
-                                          negotiatedNotes: prog.negotiatedNotes,
-                                          agreedFeeHistory: prog.agreedFeeHistory,
-                                        })
-                                      }
-                                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2 py-1 text-[11px] font-medium text-[#14284B] hover:bg-slate-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
+                                      onClick={() => openProgrammeTutorModal(child, prog)}
+                                      title="Assign tutor & private payout rate for this programme only"
+                                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
                                     >
-                                      <Edit3 size={11} /> Edit Fee
+                                      <Users size={11} /> Tutor
                                     </button>
-                                  )}
+                                    {isParentFunded && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setFeeEditorTarget({
+                                            parentId: account.id,
+                                            childId: child.childId,
+                                            childName: child.childName,
+                                            programmeEnrollmentId: prog.programmeEnrollmentId,
+                                            programId: prog.programId,
+                                            programName: prog.programName,
+                                            currentAgreedFee: Number(prog.agreedFee ?? prog.feeAmount ?? 0),
+                                            standardCatalogFee: Number(prog.standardCatalogFee ?? prog.catalogFee ?? 0),
+                                            amountPaid: Number(prog.amountPaid || 0),
+                                            cycle: prog.cycle,
+                                            nextDueDate: prog.nextDueDate,
+                                            negotiatedNotes: prog.negotiatedNotes,
+                                            agreedFeeHistory: prog.agreedFeeHistory,
+                                          })
+                                        }
+                                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2 py-1 text-[11px] font-medium text-[#14284B] hover:bg-slate-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
+                                      >
+                                        <Edit3 size={11} /> Edit Fee
+                                      </button>
+                                    )}
+                                  </div>
                                 </td>
                               </tr>
                             );
@@ -1235,6 +1515,23 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                   className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
                 />
               </div>
+
+              {selectedEntries.some(({ prog }) => Boolean(prog.nextStageProgramId)) && (
+                <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-[#F8FAFC] p-3 text-xs text-slate-700 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={advanceToNextStageOnPay}
+                    onChange={(e) => setAdvanceToNextStageOnPay(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#14284B]"
+                  />
+                  <span>
+                    <strong className="block text-[#14284B] dark:text-white">
+                      Switch billing to the next stage immediately after full payment
+                    </strong>
+                    Marks the paid stage completed and queues the next stage in the series for upcoming billing. Leave unchecked to auto-switch when the paid cycle expires.
+                  </span>
+                </label>
+              )}
             </div>
             <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-5 py-3.5 dark:border-zinc-800">
               <button
@@ -1252,6 +1549,182 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
               >
                 {submittingPayment && <Loader2 size={13} className="animate-spin" />}
                 Confirm Settlement
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Programme-Isolated Tutor & Private Payout Assignment Modal */}
+      {tutorEditorTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-xl dark:border-zinc-800 dark:bg-[#111215]">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-zinc-800">
+              <div>
+                <h3 className="text-sm font-semibold text-[#14284B] dark:text-white">
+                  Programme Tutor &amp; Payout Assignment
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-zinc-400">
+                  {tutorEditorTarget.childName} · {tutorEditorTarget.programName}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTutorEditorTarget(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="px-5 py-4 space-y-3.5 text-xs">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-600 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300">
+                Changes apply strictly to <strong>{tutorEditorTarget.programName}</strong> and will not overwrite tutors assigned to this student&apos;s other programmes.
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-zinc-300 mb-1">
+                  Delivery Mode
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setTutorEditorTarget((prev) =>
+                        prev ? { ...prev, deliveryType: 'PUBLIC_GROUP' } : prev
+                      )
+                    }
+                    className={`rounded-lg border px-3 py-2 text-left font-medium cursor-pointer ${
+                      tutorEditorTarget.deliveryType === 'PUBLIC_GROUP'
+                        ? 'border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-zinc-950'
+                        : 'border-slate-300 text-slate-700 dark:border-zinc-700 dark:text-zinc-300'
+                    }`}
+                  >
+                    Public Group (%)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setTutorEditorTarget((prev) =>
+                        prev ? { ...prev, deliveryType: 'PRIVATE_MENTORSHIP' } : prev
+                      )
+                    }
+                    className={`rounded-lg border px-3 py-2 text-left font-medium cursor-pointer ${
+                      tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP'
+                        ? 'border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-zinc-950'
+                        : 'border-slate-300 text-slate-700 dark:border-zinc-700 dark:text-zinc-300'
+                    }`}
+                  >
+                    Private 1-on-1 (₦/cycle)
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-zinc-300 mb-1">
+                  Assigned Tutor for This Programme
+                </label>
+                <select
+                  value={tutorEditorTarget.tutorId}
+                  onChange={(e) =>
+                    setTutorEditorTarget((prev) =>
+                      prev ? { ...prev, tutorId: e.target.value } : prev
+                    )
+                  }
+                  disabled={loadingTutors}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                >
+                  <option value="">
+                    {loadingTutors ? 'Loading tutors...' : 'Unassigned'}
+                  </option>
+                  {availableTutors.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} {t.email ? `(${t.email})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' ? (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-zinc-300 mb-1">
+                      Private Payout (₦ / cycle) *
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={500}
+                      value={tutorEditorTarget.tutorPayoutRate}
+                      onChange={(e) =>
+                        setTutorEditorTarget((prev) =>
+                          prev ? { ...prev, tutorPayoutRate: e.target.value } : prev
+                        )
+                      }
+                      placeholder="e.g. 25000"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-mono dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-zinc-300 mb-1">
+                      Billing Cycle
+                    </label>
+                    <select
+                      value={tutorEditorTarget.billingCycle}
+                      onChange={(e) =>
+                        setTutorEditorTarget((prev) =>
+                          prev ? { ...prev, billingCycle: e.target.value } : prev
+                        )
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                    >
+                      <option value="monthly">Monthly</option>
+                      <option value="termly">Termly</option>
+                      <option value="quarterly">Quarterly</option>
+                      <option value="annual">Annual</option>
+                    </select>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                  Public Group enrolments automatically distribute tutor earnings using the programme&apos;s configured percentage splits.
+                </p>
+              )}
+
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-zinc-300 mb-1">
+                  Audit Note (optional)
+                </label>
+                <input
+                  type="text"
+                  value={tutorEditorTarget.notes}
+                  onChange={(e) =>
+                    setTutorEditorTarget((prev) =>
+                      prev ? { ...prev, notes: e.target.value } : prev
+                    )
+                  }
+                  placeholder="e.g. Reassigned private mentorship tutor for new term"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-5 py-3.5 dark:border-zinc-800">
+              <button
+                type="button"
+                onClick={() => setTutorEditorTarget(null)}
+                className="rounded-lg border border-slate-300 px-3.5 py-1.5 text-xs font-medium text-slate-700 dark:border-zinc-700 dark:text-zinc-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingTutor}
+                onClick={() => void handleSaveProgrammeTutor()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#B91C1C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#991B1B] disabled:opacity-50 cursor-pointer"
+              >
+                {savingTutor && <Loader2 size={13} className="animate-spin" />}
+                Save Tutor Assignment
               </button>
             </div>
           </div>

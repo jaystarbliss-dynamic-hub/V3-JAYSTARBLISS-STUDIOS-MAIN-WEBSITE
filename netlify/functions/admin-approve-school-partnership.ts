@@ -2,7 +2,7 @@ import type { Handler } from '@netlify/functions';
 import { FieldValue } from 'firebase-admin/firestore';
 import { randomBytes } from 'node:crypto';
 import { adminAuth, adminDb, hasAdminAuth, hasAdminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
-import { createPortalNotification, sendSchoolOnboardingEmail } from '../../api/_lib/email';
+import { buildBrandedPasswordResetUrl, createPortalNotification, RESEND_CONFIG, sendSchoolOnboardingEmail } from '../../api/_lib/email';
 import { getUserRecord, isActiveRecord, isPrivilegedRole, normaliseRole } from '../../api/_lib/billing';
 import { normalizeSchoolProgrammeRecord } from '../../api/_lib/school-programme-entitlement';
 import { buildCanonicalSubscriptionWritePayload } from '../../api/_lib/subscription-service';
@@ -112,6 +112,10 @@ export const handler: Handler = async (event) => {
         await createPortalNotification({
           recipientId: applicantUid || inquiryId,
           email: email || undefined,
+          recipientRole: 'school',
+          category: 'admission',
+          sendEmail: Boolean(email),
+          idempotencyKey: `school_partnership_rejected_${inquiryId}`,
           title: `School Partnership Application Update — ${schoolName}`,
           message: `Thank you for applying to the Jaystarbliss School Partnership Programme. Status: Rejected. Note: ${rejectionReason}`,
           type: 'SCHOOL_PARTNERSHIP_REJECTED',
@@ -202,9 +206,15 @@ export const handler: Handler = async (event) => {
           });
           userUid = created.uid;
           reusedExistingAccount = false;
-          passwordSetupLink = await adminAuth
-            .generatePasswordResetLink(email)
-            .catch(() => 'https://jaystarblissstudios.com/portal/login');
+          const rawSetupLink = await adminAuth
+            .generatePasswordResetLink(email, {
+              url: `${RESEND_CONFIG.publicAppUrl}/reset-password`,
+              handleCodeInApp: false,
+            })
+            .catch(() => '');
+          passwordSetupLink = rawSetupLink
+            ? buildBrandedPasswordResetUrl(rawSetupLink, RESEND_CONFIG.publicAppUrl)
+            : `${RESEND_CONFIG.publicAppUrl}/portal`;
         } else {
           throw err;
         }

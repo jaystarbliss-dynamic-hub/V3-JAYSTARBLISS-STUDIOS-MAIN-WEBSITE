@@ -35,8 +35,12 @@
     "netlify/functions/admin-coding-lab-access.ts",
     "api/_lib/email.ts",
     "api/_lib/email-templates.ts",
+    "api/_lib/email-recipient-resolver.ts",
+    "api/_lib/email-quota.ts",
+    "api/_lib/password-reset-service.ts",
     "api/_lib/notification-policy.ts",
     "api/_lib/resend-webhook-core.ts",
+    "api/_lib/payment-reconciliation.ts",
     "netlify/functions/resend-webhook.ts",
     "netlify/functions/admin-notifications-dispatch.ts",
     "netlify/functions/admin-registration-notification.ts",
@@ -48,7 +52,16 @@
     "netlify/functions/admin-school-onboard.ts",
     "netlify/functions/admin-school-temp-password.ts",
     "netlify/functions/admin-approve-school-partnership.ts",
-    "netlify/functions/programme-enrollment-admin.ts"
+    "netlify/functions/school-partnership-submit.ts",
+    "netlify/functions/programme-enrollment-admin.ts",
+    "netlify/functions/billing-admin.ts",
+    "netlify/functions/billing-data.ts",
+    "netlify/functions/compliance-center.ts",
+    "netlify/functions/paystack-verify.ts",
+    "netlify/functions/paystack-webhook.ts",
+    "netlify/functions/payment-due-reminders.mts",
+    "netlify/functions/tutor-subject-review.ts",
+    "api/_lib/series-billing-progression.ts"
   ],
   "exclude": [
     "node_modules"

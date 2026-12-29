@@ -5,6 +5,7 @@ import {
   type EmailCategory,
   type EmailDeliveryStatus,
   evaluateNotificationDeliveryPolicy,
+  getPriorityForEmailCategory,
   isRetryableResendStatus,
   resolveEmailCategory,
   type UserCommunicationPreferences,
@@ -19,6 +20,23 @@ import {
   resolveJaystarblissLogoUrl,
   SYSTEM_EMAIL_TEMPLATES_BY_ID,
 } from "./email-templates.ts";
+import {
+  validateDeliverableRecipientEmail,
+  resolveDeliverableEmail,
+  isSyntheticOrPlaceholderEmail,
+} from "./email-recipient-resolver.ts";
+import {
+  type EmailPriority,
+  evaluateQuotaForSend,
+  getDayKeyUtc,
+  getMonthKeyUtc,
+  isProviderQuotaExhaustedError,
+  loadEmailQuotaConfig,
+  loadMonthlyEmailUsage,
+  recordMonthlyEmailUsageOutcome,
+} from "./email-quota.ts";
+
+export { resolveDeliverableEmail, isSyntheticOrPlaceholderEmail };
 
 const CANONICAL_APP_URL = "https://jaystarblissstudios.com";
 
@@ -101,31 +119,6 @@ export const RESEND_CONFIG = {
   brandDark: "#0f172a", // Slate 900
 };
 
-const BLOCKED_EMAIL_DOMAINS = new Set([
-  "local",
-  "localhost",
-  "invalid",
-  "example.com",
-  "example.org",
-  "example.net",
-  "test.com",
-  "student.jaystarbliss.local",
-  "jbs-portal.local",
-  "jaystarbliss.local",
-]);
-
-const PLACEHOLDER_LOCAL_PARTS = new Set([
-  "none",
-  "null",
-  "undefined",
-  "n/a",
-  "na",
-  "noemail",
-  "no-email",
-  "placeholder",
-  "fake",
-]);
-
 export interface EmailValidationResult {
   valid: boolean;
   normalized: string | null;
@@ -134,51 +127,51 @@ export interface EmailValidationResult {
 
 /**
  * Strictly validates recipient email addresses and rejects placeholders,
- * `.local` synthetic student identities, and malformed addresses.
+ * `.local` and `*.firebaseapp.com` synthetic student login identities, and malformed addresses.
+ * Delegates to the single canonical validator in `email-recipient-resolver.ts`.
  */
 export function validateRecipientEmail(raw: unknown): EmailValidationResult {
-  const trimmed = String(raw ?? "").trim().toLowerCase();
-  if (!trimmed) {
-    return { valid: false, normalized: null, reason: "Recipient email is missing." };
-  }
-  if (trimmed.length > 254 || /\s/.test(trimmed)) {
-    return { valid: false, normalized: null, reason: "Recipient email format is invalid." };
-  }
-  const parts = trimmed.split("@");
-  if (parts.length !== 2) {
-    return { valid: false, normalized: null, reason: "Recipient email format is invalid." };
-  }
-  const [localPart, domain] = parts;
-  if (!localPart || !domain || !domain.includes(".")) {
-    return { valid: false, normalized: null, reason: "Recipient email domain is invalid." };
-  }
-  if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i.test(localPart)) {
-    return { valid: false, normalized: null, reason: "Recipient email contains invalid characters." };
-  }
-  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(domain)) {
-    return { valid: false, normalized: null, reason: "Recipient email domain contains invalid characters." };
-  }
-  if (
-    domain.endsWith(".local") ||
-    domain.endsWith(".invalid") ||
-    domain.endsWith(".localhost") ||
-    domain.endsWith(".internal") ||
-    BLOCKED_EMAIL_DOMAINS.has(domain)
-  ) {
-    return {
-      valid: false,
-      normalized: null,
-      reason: `Non-deliverable synthetic or reserved domain (${domain}).`,
-    };
-  }
-  if (PLACEHOLDER_LOCAL_PARTS.has(localPart) && domain.includes("jaystarbliss")) {
-    return { valid: false, normalized: null, reason: "Placeholder email address rejected." };
-  }
-  return { valid: true, normalized: trimmed };
+  const checked = validateDeliverableRecipientEmail(raw);
+  return {
+    valid: checked.valid,
+    normalized: checked.normalized,
+    reason: checked.reason,
+  };
 }
 
 export function isDeliverableEmail(raw: unknown): boolean {
   return validateRecipientEmail(raw).valid;
+}
+
+/**
+ * Converts a Firebase Auth `generatePasswordResetLink()` URL into a branded
+ * Jaystarbliss Studios `/reset-password?mode=resetPassword&oobCode=...` URL so
+ * users complete password resets on the branded website while keeping Firebase
+ * Auth `verifyPasswordResetCode` / `confirmPasswordReset` security intact.
+ *
+ * Falls back safely to the original Firebase action link if `oobCode` cannot be extracted.
+ */
+export function buildBrandedPasswordResetUrl(
+  firebaseActionLink: string,
+  publicAppUrl?: string
+): string {
+  const raw = String(firebaseActionLink || "").trim();
+  if (!raw) return raw;
+  try {
+    const parsed = new URL(raw);
+    const oobCode = parsed.searchParams.get("oobCode");
+    if (!oobCode) return raw;
+    const mode = parsed.searchParams.get("mode") || "resetPassword";
+    const lang = parsed.searchParams.get("lang");
+    const base = String(publicAppUrl || resolvePublicAppUrl()).replace(/\/+$/, "");
+    const branded = new URL(`${base}/reset-password`);
+    branded.searchParams.set("mode", mode);
+    branded.searchParams.set("oobCode", oobCode);
+    if (lang) branded.searchParams.set("lang", lang);
+    return branded.toString();
+  } catch {
+    return raw;
+  }
 }
 
 export function escapeHtml(value: unknown): string {
@@ -371,11 +364,18 @@ export interface SendEmailOptions {
   attachments?: EmailAttachmentInput[] | null;
   /** Tracking & policy metadata */
   category?: EmailCategory | string;
+  /** Operational quota priority override (defaults to category's canonical P0-P4 priority) */
+  priority?: EmailPriority;
+  /** Bypass quota checks only for internal quota-warning alerts or explicit operator overrides */
+  bypassQuotaCheck?: boolean;
   recipientUid?: string | null;
   recipientRole?: string | null;
   notificationId?: string | null;
+  eventId?: string | null;
   relatedPaymentId?: string | null;
   relatedSubscriptionId?: string | null;
+  relatedReportId?: string | null;
+  relatedAdmissionId?: string | null;
   idempotencyKey?: string | null;
   templateKey?: string | null;
   templateName?: string | null;
@@ -405,7 +405,10 @@ export interface EmailSendResult {
   status: EmailDeliveryStatus;
   recipient: string;
   category: EmailCategory;
+  priority?: EmailPriority;
   error?: string;
+  quotaDeferReason?: string;
+  quotaExhausted?: boolean;
   retryable?: boolean;
   deduplicated?: boolean;
   attemptCount?: number;
@@ -556,13 +559,17 @@ function buildSafeDeliveryMetadata(params: {
   recipientUid?: string | null;
   recipientRole?: string | null;
   category: EmailCategory;
+  priority?: EmailPriority;
   subject: string;
   status: EmailDeliveryStatus;
   attemptCount: number;
   nowIso: string;
   notificationId?: string | null;
+  eventId?: string | null;
   relatedPaymentId?: string | null;
   relatedSubscriptionId?: string | null;
+  relatedReportId?: string | null;
+  relatedAdmissionId?: string | null;
   idempotencyKey?: string | null;
   templateKey?: string | null;
   templateName?: string | null;
@@ -572,6 +579,7 @@ function buildSafeDeliveryMetadata(params: {
   retryTemplateData?: RetrySafeTemplateData | null;
   resendMessageId?: string | null;
   lastError?: string | null;
+  quotaDeferReason?: string | null;
   acceptedAt?: string | null;
 }) {
   // NEVER store passwords, reset links, temp credentials, API keys, raw attachments, or full raw HTML bodies
@@ -586,6 +594,7 @@ function buildSafeDeliveryMetadata(params: {
     recipientEmail: params.recipientEmail,
     recipientRole: params.recipientRole || null,
     category: params.category,
+    priority: params.priority ?? getPriorityForEmailCategory(params.category),
     subject: String(params.subject || "").slice(0, 240),
     provider: "resend",
     resendMessageId: params.resendMessageId || null,
@@ -597,9 +606,13 @@ function buildSafeDeliveryMetadata(params: {
     bounceInfo: null,
     complaintInfo: null,
     lastError: params.lastError ? String(params.lastError).slice(0, 500) : null,
+    quotaDeferReason: params.quotaDeferReason || null,
     notificationId: params.notificationId || null,
+    eventId: params.eventId || null,
     relatedPaymentId: params.relatedPaymentId || null,
     relatedSubscriptionId: params.relatedSubscriptionId || null,
+    relatedReportId: params.relatedReportId || null,
+    relatedAdmissionId: params.relatedAdmissionId || null,
     idempotencyKey: params.idempotencyKey || null,
     templateKey: params.templateKey || null,
     templateName: params.templateName || null,
@@ -615,6 +628,99 @@ function buildSafeDeliveryMetadata(params: {
 }
 
 /**
+ * Emits a deduplicated portal notification (and optional high-priority alert email)
+ * to platform admins when monthly Resend quota crosses a warning threshold or hits
+ * a hard provider limit. Never loops recursively because `bypassQuotaCheck: true`.
+ */
+async function emitQuotaAdminAlert(params: {
+  db: EmailDeliveryDbLike;
+  monthKey: string;
+  alertKey: string;
+  title: string;
+  message: string;
+  sendAlertEmail: boolean;
+  fetchImpl?: typeof fetch;
+}): Promise<void> {
+  try {
+    const alertDocId = `quota_alert_${params.alertKey.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+    const alertRef = params.db.collection("adminAuditLogs").doc(alertDocId);
+    const existing = await alertRef.get().catch(() => null);
+    if (existing?.exists) return;
+
+    const nowIso = new Date().toISOString();
+    await alertRef
+      .set(
+        {
+          type: "EMAIL_QUOTA_ALERT",
+          monthKey: params.monthKey,
+          alertKey: params.alertKey,
+          title: params.title,
+          message: params.message,
+          createdAt: nowIso,
+        },
+        { merge: true }
+      )
+      .catch(() => undefined);
+
+    // Create portal notification for primary admin audit visibility
+    await params.db
+      .collection("notifications")
+      .doc(`notif_${alertDocId}`)
+      .set(
+        {
+          recipientId: "admin",
+          recipientRole: "admin",
+          title: params.title,
+          message: params.message,
+          type: "EMAIL_QUOTA_ALERT",
+          category: "admin_notice",
+          read: false,
+          actionUrl: "/admin/notifications",
+          createdAt: nowIso,
+        },
+        { merge: true }
+      )
+      .catch(() => undefined);
+
+    if (params.sendAlertEmail && getResendApiKey() && getVerifiedEmailFrom().from) {
+      const primaryAdmin = RESEND_CONFIG.platformAdminEmail;
+      if (isDeliverableEmail(primaryAdmin)) {
+        const templateParams: BrandedEmailTemplateParams = {
+          title: params.title,
+          eyebrow: "EMAIL QUOTA ALERT",
+          layoutVariant: "transactional_minimal",
+          statusTone: "warning",
+          accentColor: "#B91C1C",
+          previewText: params.message.slice(0, 120),
+          greeting: "Hello Platform Administrator,",
+          messageLines: [params.message],
+          cta: {
+            text: "Open Email Quota & Operations",
+            url: sanitizeSafeUrl("/admin/notifications"),
+          },
+          footerNote: "Automated Resend quota safeguard from Jaystarbliss Studios.",
+        };
+        await sendResendEmail({
+          to: primaryAdmin,
+          subject: `[Jaystarbliss Email Quota] ${params.title}`,
+          html: buildBrandedEmailHtml(templateParams),
+          text: buildPlainTextEmail(templateParams),
+          category: "operational",
+          priority: 0,
+          bypassQuotaCheck: true,
+          idempotencyKey: `quota_alert_email_${params.alertKey}`,
+          templateKey: "email_quota_alert",
+          fetchImpl: params.fetchImpl,
+          dbOverride: params.db,
+        }).catch(() => undefined);
+      }
+    }
+  } catch {
+    // Quota alerting must never break primary email flow
+  }
+}
+
+/**
  * Core Resend transactional email dispatcher with:
  *  - Verified sender enforcement (no `onboarding@resend.dev` fallback)
  *  - Strict recipient validation (rejects `.local`, invalid, placeholder emails)
@@ -625,14 +731,16 @@ function buildSafeDeliveryMetadata(params: {
  */
 export async function sendResendEmail(options: SendEmailOptions): Promise<EmailSendResult> {
   const category = resolveEmailCategory(options.category, options.templateKey);
+  const priority: EmailPriority = options.priority ?? getPriorityForEmailCategory(category);
   const rawRecipient = Array.isArray(options.to) ? options.to[0] || "" : options.to || "";
   const validation = validateRecipientEmail(rawRecipient);
   const db = getDbForTracking(options);
-  const nowIso = new Date().toISOString();
+  const nowDate = new Date();
+  const nowIso = nowDate.toISOString();
   const idempotencyKey = options.idempotencyKey ? String(options.idempotencyKey).trim() : null;
   const deliveryId = options.existingDeliveryId || buildDeliveryDocId(idempotencyKey || undefined);
 
-  // 1. Reject invalid / placeholder / synthetic `.local` email addresses
+  // 1. Reject invalid / placeholder / synthetic `.local` & `*.firebaseapp.com` email addresses
   if (!validation.valid || !validation.normalized) {
     const errorMsg = validation.reason || "Recipient has no valid email address.";
     if (db) {
@@ -647,13 +755,17 @@ export async function sendResendEmail(options: SendEmailOptions): Promise<EmailS
               recipientUid: options.recipientUid,
               recipientRole: options.recipientRole,
               category,
+              priority,
               subject: options.subject,
               status: "SKIPPED_NO_EMAIL",
               attemptCount: 0,
               nowIso,
               notificationId: options.notificationId,
+              eventId: options.eventId,
               relatedPaymentId: options.relatedPaymentId,
               relatedSubscriptionId: options.relatedSubscriptionId,
+              relatedReportId: options.relatedReportId,
+              relatedAdmissionId: options.relatedAdmissionId,
               idempotencyKey,
               templateKey: options.templateKey,
               containsSensitiveCredentials: options.containsSensitiveCredentials,
@@ -666,6 +778,13 @@ export async function sendResendEmail(options: SendEmailOptions): Promise<EmailS
           { merge: true }
         )
         .catch(() => undefined);
+      await recordMonthlyEmailUsageOutcome(db, {
+        category,
+        priority,
+        outcome: "SKIPPED_NO_EMAIL",
+        triggerKey: options.templateKey || category,
+        now: nowDate,
+      }).catch(() => undefined);
     }
     return {
       success: false,
@@ -675,6 +794,7 @@ export async function sendResendEmail(options: SendEmailOptions): Promise<EmailS
       status: "SKIPPED_NO_EMAIL",
       recipient: String(rawRecipient || ""),
       category,
+      priority,
       error: errorMsg,
       retryable: false,
       attemptCount: 0,
@@ -757,13 +877,17 @@ export async function sendResendEmail(options: SendEmailOptions): Promise<EmailS
                 recipientUid: options.recipientUid,
                 recipientRole: options.recipientRole,
                 category,
+                priority,
                 subject: options.subject,
                 status: "SUPPRESSED",
                 attemptCount: existingAttemptCount,
                 nowIso,
                 notificationId: options.notificationId,
+                eventId: options.eventId,
                 relatedPaymentId: options.relatedPaymentId,
                 relatedSubscriptionId: options.relatedSubscriptionId,
+                relatedReportId: options.relatedReportId,
+                relatedAdmissionId: options.relatedAdmissionId,
                 idempotencyKey,
                 templateKey: options.templateKey,
                 containsSensitiveCredentials: options.containsSensitiveCredentials,
@@ -776,6 +900,13 @@ export async function sendResendEmail(options: SendEmailOptions): Promise<EmailS
             { merge: true }
           )
           .catch(() => undefined);
+        await recordMonthlyEmailUsageOutcome(db, {
+          category,
+          priority,
+          outcome: "SUPPRESSED",
+          triggerKey: options.templateKey || category,
+          now: nowDate,
+        }).catch(() => undefined);
 
         return {
           success: false,
@@ -785,6 +916,7 @@ export async function sendResendEmail(options: SendEmailOptions): Promise<EmailS
           status: "SUPPRESSED",
           recipient: recipientEmail,
           category,
+          priority,
           error: errorMsg,
           retryable: false,
           attemptCount: existingAttemptCount,
@@ -792,6 +924,107 @@ export async function sendResendEmail(options: SendEmailOptions): Promise<EmailS
       }
     } catch {
       // Ignore suppression read errors so transactional mail is not blocked by transient DB hiccups
+    }
+  }
+
+  // 3b. Quota & Priority Policy Enforcement (protects P0/P1 critical emails under Resend limits)
+  let quotaEvalResult: ReturnType<typeof evaluateQuotaForSend> | null = null;
+  let quotaConfigRef: Awaited<ReturnType<typeof loadEmailQuotaConfig>> | null = null;
+  if (db && !options.bypassQuotaCheck) {
+    try {
+      const monthKeyNow = getMonthKeyUtc(nowDate);
+      const dayKeyNow = getDayKeyUtc(nowDate);
+      const [quotaConfig, usageRecord] = await Promise.all([
+        loadEmailQuotaConfig(db),
+        loadMonthlyEmailUsage(db, monthKeyNow),
+      ]);
+      quotaConfigRef = quotaConfig;
+      quotaEvalResult = evaluateQuotaForSend({
+        config: quotaConfig,
+        usage: usageRecord,
+        priority,
+        category,
+        dayKey: dayKeyNow,
+      });
+
+      if (quotaEvalResult.decision !== "ALLOW") {
+        const deferReason = quotaEvalResult.reason || "Deferred by Resend email quota policy.";
+        await db
+          .collection("emailDeliveries")
+          .doc(deliveryId)
+          .set(
+            {
+              ...buildSafeDeliveryMetadata({
+                deliveryId,
+                recipientEmail,
+                recipientUid: options.recipientUid,
+                recipientRole: options.recipientRole,
+                category,
+                priority,
+                subject: options.subject,
+                status: "DEFERRED_QUOTA",
+                attemptCount: existingAttemptCount,
+                nowIso,
+                notificationId: options.notificationId,
+                eventId: options.eventId,
+                relatedPaymentId: options.relatedPaymentId,
+                relatedSubscriptionId: options.relatedSubscriptionId,
+                relatedReportId: options.relatedReportId,
+                relatedAdmissionId: options.relatedAdmissionId,
+                idempotencyKey,
+                templateKey: options.templateKey,
+                templateName: options.templateName || null,
+                containsSensitiveCredentials: options.containsSensitiveCredentials,
+                retryable: !options.containsSensitiveCredentials && category !== "account_security",
+                retryTemplateData: options.retryTemplateData,
+                lastError: deferReason,
+                quotaDeferReason: quotaEvalResult.decision,
+              }),
+              createdAt: nowIso,
+            },
+            { merge: true }
+          )
+          .catch(() => undefined);
+
+        await recordMonthlyEmailUsageOutcome(db, {
+          category,
+          priority,
+          outcome: "DEFERRED_QUOTA",
+          triggerKey: options.templateKey || category,
+          now: nowDate,
+          markHardLimitAlerted: quotaEvalResult.decision === "BLOCK_HARD_LIMIT",
+        }).catch(() => undefined);
+
+        if (quotaEvalResult.decision === "BLOCK_HARD_LIMIT") {
+          const monthKey = getMonthKeyUtc(nowDate);
+          await emitQuotaAdminAlert({
+            db,
+            monthKey,
+            alertKey: `quota_hard_limit_${monthKey}`,
+            title: "Email Sending Quota Limit Reached",
+            message: `${deferReason} Optional emails are deferred. Review your Resend quota configuration in Admin Email Operations.`,
+            sendAlertEmail: false,
+            fetchImpl: options.fetchImpl,
+          });
+        }
+
+        return {
+          success: false,
+          accepted: false,
+          deliveryId,
+          resendMessageId: null,
+          status: "DEFERRED_QUOTA",
+          recipient: recipientEmail,
+          category,
+          priority,
+          error: deferReason,
+          quotaDeferReason: quotaEvalResult.decision,
+          retryable: !options.containsSensitiveCredentials && category !== "account_security",
+          attemptCount: existingAttemptCount,
+        };
+      }
+    } catch {
+      // Never block P0/P1 transactional emails due to transient quota-doc read hiccups
     }
   }
 
@@ -995,6 +1228,7 @@ export async function sendResendEmail(options: SendEmailOptions): Promise<EmailS
   let attempts = existingAttemptCount;
   let lastError = "Email delivery failed.";
   let lastRetryable = false;
+  let providerQuotaExhausted = false;
 
   for (let retryIdx = 0; retryIdx <= maxRetries; retryIdx++) {
     attempts += 1;
@@ -1022,14 +1256,18 @@ export async function sendResendEmail(options: SendEmailOptions): Promise<EmailS
                   recipientUid: options.recipientUid,
                   recipientRole: options.recipientRole,
                   category,
+                  priority,
                   subject: options.subject,
                   status: "ACCEPTED",
                   attemptCount: attempts,
                   nowIso: attemptIso,
                   acceptedAt: attemptIso,
                   notificationId: options.notificationId,
+                  eventId: options.eventId,
                   relatedPaymentId: options.relatedPaymentId,
                   relatedSubscriptionId: options.relatedSubscriptionId,
+                  relatedReportId: options.relatedReportId,
+                  relatedAdmissionId: options.relatedAdmissionId,
                   idempotencyKey,
                   templateKey: options.templateKey,
                   templateName: options.templateName || null,
@@ -1045,6 +1283,34 @@ export async function sendResendEmail(options: SendEmailOptions): Promise<EmailS
               { merge: true }
             )
             .catch(() => undefined);
+
+          await recordMonthlyEmailUsageOutcome(db, {
+            category,
+            priority,
+            outcome: "ACCEPTED",
+            triggerKey: options.templateKey || category,
+            now: nowDate,
+            triggeredWarningThresholds: quotaEvalResult?.triggeredWarningThresholds,
+          }).catch(() => undefined);
+
+          if (
+            quotaEvalResult &&
+            quotaEvalResult.triggeredWarningThresholds.length > 0 &&
+            (quotaConfigRef?.warningThresholds?.length || 0) > 0
+          ) {
+            const monthKey = getMonthKeyUtc(nowDate);
+            const highestThreshold = Math.max(...quotaEvalResult.triggeredWarningThresholds);
+            const pctDisplay = quotaEvalResult.usagePercent ?? highestThreshold;
+            await emitQuotaAdminAlert({
+              db,
+              monthKey,
+              alertKey: `quota_warning_${monthKey}_${highestThreshold}`,
+              title: `Email Usage Reached ${highestThreshold}% of Configured Monthly Allowance`,
+              message: `Monthly Resend email usage has reached ${pctDisplay}% (${quotaEvalResult.monthlyUsed + 1} / ${quotaEvalResult.monthlyLimit}) in ${monthKey}. Optional broadcasts and non-critical alerts will automatically defer at higher thresholds to protect password resets, payments, and academic reports.`,
+              sendAlertEmail: true,
+              fetchImpl: options.fetchImpl,
+            });
+          }
         }
 
         return {
@@ -1056,6 +1322,7 @@ export async function sendResendEmail(options: SendEmailOptions): Promise<EmailS
           status: "ACCEPTED",
           recipient: recipientEmail,
           category,
+          priority,
           retryable: false,
           attemptCount: attempts,
         };
@@ -1064,6 +1331,14 @@ export async function sendResendEmail(options: SendEmailOptions): Promise<EmailS
       lastError =
         String(responseData?.message || responseData?.error || "").trim() ||
         `Resend API rejected request (HTTP ${response.status}).`;
+
+      // Detect provider monthly/daily quota exhaustion immediately — do NOT burn retries
+      if (isProviderQuotaExhaustedError(response.status, lastError)) {
+        providerQuotaExhausted = true;
+        lastRetryable = true;
+        break;
+      }
+
       lastRetryable = isRetryableResendStatus(response.status, lastError);
 
       // Permanent provider 4xx error — do NOT retry
@@ -1083,11 +1358,14 @@ export async function sendResendEmail(options: SendEmailOptions): Promise<EmailS
   }
 
   const finalIso = new Date().toISOString();
+  const finalStatus: EmailDeliveryStatus = providerQuotaExhausted ? "DEFERRED_QUOTA" : "FAILED";
   console.error("[Email] Resend delivery failed:", {
     deliveryId,
     category,
+    priority,
     recipientDomain: recipientEmail.split("@")[1] || "unknown",
     retryable: lastRetryable,
+    quotaExhausted: providerQuotaExhausted,
     attempts,
     error: lastError,
   });
@@ -1104,13 +1382,17 @@ export async function sendResendEmail(options: SendEmailOptions): Promise<EmailS
             recipientUid: options.recipientUid,
             recipientRole: options.recipientRole,
             category,
+            priority,
             subject: options.subject,
-            status: "FAILED",
+            status: finalStatus,
             attemptCount: attempts,
             nowIso: finalIso,
             notificationId: options.notificationId,
+            eventId: options.eventId,
             relatedPaymentId: options.relatedPaymentId,
             relatedSubscriptionId: options.relatedSubscriptionId,
+            relatedReportId: options.relatedReportId,
+            relatedAdmissionId: options.relatedAdmissionId,
             idempotencyKey,
             templateKey: options.templateKey,
             templateName: options.templateName || null,
@@ -1120,12 +1402,35 @@ export async function sendResendEmail(options: SendEmailOptions): Promise<EmailS
             retryTemplateData: options.retryTemplateData,
             resendMessageId: null,
             lastError,
+            quotaDeferReason: providerQuotaExhausted ? "PROVIDER_QUOTA_EXHAUSTED" : null,
           }),
           ...(existingAttemptCount === 0 ? { createdAt: nowIso } : {}),
         },
         { merge: true }
       )
       .catch(() => undefined);
+
+    await recordMonthlyEmailUsageOutcome(db, {
+      category,
+      priority,
+      outcome: providerQuotaExhausted ? "DEFERRED_QUOTA" : "FAILED",
+      triggerKey: options.templateKey || category,
+      now: nowDate,
+      markHardLimitAlerted: providerQuotaExhausted,
+    }).catch(() => undefined);
+
+    if (providerQuotaExhausted) {
+      const monthKey = getMonthKeyUtc(nowDate);
+      await emitQuotaAdminAlert({
+        db,
+        monthKey,
+        alertKey: `provider_quota_exhausted_${monthKey}`,
+        title: "Resend Provider Quota Exhausted",
+        message: `Resend rejected an outgoing email due to provider quota exhaustion: ${lastError}. Further optional emails should be paused or your Resend plan upgraded.`,
+        sendAlertEmail: false,
+        fetchImpl: options.fetchImpl,
+      });
+    }
   }
 
   return {
@@ -1133,10 +1438,13 @@ export async function sendResendEmail(options: SendEmailOptions): Promise<EmailS
     accepted: false,
     deliveryId,
     resendMessageId: null,
-    status: "FAILED",
+    status: finalStatus,
     recipient: recipientEmail,
     category,
+    priority,
     error: lastError,
+    quotaExhausted: providerQuotaExhausted || undefined,
+    quotaDeferReason: providerQuotaExhausted ? "PROVIDER_QUOTA_EXHAUSTED" : undefined,
     retryable: lastRetryable,
     attemptCount: attempts,
   };
@@ -1424,6 +1732,8 @@ export async function sendDirectClientEmail(params: {
 
 /**
  * Branded Password Reset Email delivered via Resend.
+ * Reads safe admin-editable wording from the `account_security` template while
+ * strictly locking the one-time reset CTA link, expiry notice, and security disclaimer.
  * NEVER persists the reset link or sensitive token into `emailDeliveries`.
  */
 export async function sendPasswordResetEmailResend(params: {
@@ -1435,36 +1745,65 @@ export async function sendPasswordResetEmailResend(params: {
   dbOverride?: EmailDeliveryDbLike | null;
 }) {
   const { to, resetLink, recipientName, recipientUid } = params;
+  const resolvedTpl = await resolveAdminConfiguredTemplate("account_security", params.dbOverride);
+
+  const safeCustomIntro =
+    Array.isArray(resolvedTpl.bodyParagraphs) &&
+    resolvedTpl.bodyParagraphs[0] &&
+    !resolvedTpl.bodyParagraphs[0].includes("{{")
+      ? String(resolvedTpl.bodyParagraphs[0]).trim()
+      : "We received a request to reset the password for your Jaystarbliss Studios Portal account.";
+
+  // Security-critical paragraphs and reset link URL are ALWAYS system-locked
+  const lockedSecurityLines = [
+    safeCustomIntro,
+    "Click the button below to choose a new password. For your security, this password reset link is single-use and will expire automatically after 1 hour.",
+    "If you did not request a password reset, you can safely ignore this email — your password will remain unchanged and your account stays secure.",
+  ];
+
+  const safeHeading =
+    resolvedTpl.heading && !resolvedTpl.heading.includes("{{")
+      ? resolvedTpl.heading
+      : "Reset Your Portal Password";
+
+  const safeSubject =
+    resolvedTpl.subject && !resolvedTpl.subject.includes("{{")
+      ? resolvedTpl.subject
+      : "Reset Your Password — Jaystarbliss Studios Portal";
 
   const templateParams: BrandedEmailTemplateParams = {
-    title: "Reset Your Portal Password",
-    eyebrow: "ACCOUNT SECURITY",
+    title: safeHeading,
+    eyebrow: resolvedTpl.eyebrow || "ACCOUNT SECURITY",
     layoutVariant: "transactional_minimal",
     statusTone: "neutral",
-    accentColor: "#0F172A",
-    previewText: "You requested a password reset for your Jaystarbliss Studios portal account.",
+    accentColor: resolvedTpl.accentColor || "#0F172A",
+    previewText:
+      resolvedTpl.previewText && !resolvedTpl.previewText.includes("{{")
+        ? resolvedTpl.previewText
+        : "You requested a password reset for your Jaystarbliss Studios portal account.",
     greeting: recipientName ? `Hello ${recipientName},` : "Hello,",
-    messageLines: [
-      "We received a request to reset the password for your Jaystarbliss Studios Portal account.",
-      "Click the button below to choose a new password. For your security, this password reset link will expire automatically after use or after 1 hour.",
-      "If you did not request a password reset, you can safely ignore this email — your account remains secure.",
-    ],
+    messageLines: lockedSecurityLines,
     cta: {
-      text: "Set New Password",
+      text: resolvedTpl.ctaText && !resolvedTpl.ctaText.includes("{{") ? resolvedTpl.ctaText : "Set New Password",
+      // ALWAYS locked to the live generated reset URL
       url: resetLink,
     },
-    footerNote: `If you need assistance accessing your account, please reply to this email or contact ${getReplyToEmail()}.`,
+    footerNote:
+      resolvedTpl.footerNote && !resolvedTpl.footerNote.includes("{{")
+        ? resolvedTpl.footerNote
+        : `If you need assistance accessing your account, please reply to this email or contact ${getReplyToEmail()}.`,
   };
 
   return sendResendEmail({
     to,
-    subject: "Reset Your Password — Jaystarbliss Studios Portal",
+    subject: safeSubject,
     html: buildBrandedEmailHtml(templateParams),
     text: buildPlainTextEmail(templateParams),
     category: "account_security",
+    priority: 0,
     recipientUid: recipientUid || null,
     templateKey: "account_security",
-    templateName: "Account Security & Password Reset",
+    templateName: resolvedTpl.name || "Account Security & Password Reset",
     containsSensitiveCredentials: true,
     retryTemplateData: null,
     fetchImpl: params.fetchImpl,
@@ -2337,7 +2676,9 @@ export type SubscriptionReminderAccountType =
   | "SCHOOL"
   | "PARENT"
   | "STUDENT_SELF_FUNDED"
-  | "INDIVIDUAL_STUDENT";
+  | "INDIVIDUAL_STUDENT"
+  | "SCHOOL_STUDENT_LOCKDOWN"
+  | "PARENT_CHILD_LOCKDOWN";
 
 export type SubscriptionReminderStage =
   | "PRE_DUE_7D"
@@ -2365,45 +2706,69 @@ export async function sendSubscriptionReminderEmail(params: {
   graceEndsAtFormatted: string;
   billingPath: string;
   relatedSubscriptionId?: string | null;
+  notificationId?: string;
   idempotencyKey?: string;
   fetchImpl?: typeof fetch;
   dbOverride?: EmailDeliveryDbLike | null;
 }) {
+  const isSchoolStudentLockdown = params.accountType === "SCHOOL_STUDENT_LOCKDOWN";
+  const isParentChildLockdown = params.accountType === "PARENT_CHILD_LOCKDOWN";
+  const isNonPayerStudentLockdown = isSchoolStudentLockdown || isParentChildLockdown;
+
   const symbol = params.currency === "USD" ? "$" : params.currency === "GBP" ? "£" : "₦";
   const amountFormatted = `${symbol}${Number(params.amountDue || 0).toLocaleString()}`;
   const billingUrl = sanitizeSafeUrl(params.billingPath || "/portal");
 
-  const stageTitle =
-    params.stage === "PRE_DUE_7D"
-      ? `Upcoming Renewal Reminder (7 Days) — ${params.planOrProgrammeName}`
-      : params.stage === "DUE_TODAY"
-      ? `Payment Due Today (7-Day Grace Period Active) — ${params.planOrProgrammeName}`
-      : `Portal Access Restricted — Payment Overdue (${params.planOrProgrammeName})`;
+  const stageTitle = isSchoolStudentLockdown
+    ? `School Portal Access Temporarily Restricted — ${params.planOrProgrammeName}`
+    : isParentChildLockdown
+    ? `Learning Portal Access Temporarily Restricted — ${params.planOrProgrammeName}`
+    : params.stage === "PRE_DUE_7D"
+    ? `Upcoming Renewal Reminder (7 Days) — ${params.planOrProgrammeName}`
+    : params.stage === "DUE_TODAY"
+    ? `Payment Due Today (7-Day Grace Period Active) — ${params.planOrProgrammeName}`
+    : `Portal Access Restricted — Payment Overdue (${params.planOrProgrammeName})`;
 
-  const messageLines: string[] =
-    params.stage === "PRE_DUE_7D"
-      ? [
-          `This is a friendly reminder that your subscription for ${params.planOrProgrammeName} (${params.accountLabel}) is due in 7 days on ${params.dueDateFormatted} (Africa/Lagos).`,
-          `Amount Due: ${amountFormatted}. Renewing on or before the due date ensures uninterrupted access to classes, assessments, and Coding Lab.`,
-        ]
-      : params.stage === "DUE_TODAY"
-      ? [
-          `Your subscription payment of ${amountFormatted} for ${params.planOrProgrammeName} (${params.accountLabel}) is due today (${params.dueDateFormatted}).`,
-          `A 7-day grace period is now active through ${params.graceEndsAtFormatted}. Please complete payment before the grace period expires to prevent automatic portal restriction.`,
-        ]
-      : [
-          `The 7-day grace period for ${params.planOrProgrammeName} (${params.accountLabel}) expired on ${params.graceEndsAtFormatted}, and portal access has been temporarily restricted.`,
-          `Please settle the outstanding balance of ${amountFormatted} in your Billing Center to restore full learning access immediately.`,
-        ];
+  const messageLines: string[] = isSchoolStudentLockdown
+    ? [
+        `Access to your school-sponsored classes and assessments for ${params.planOrProgrammeName} (${params.accountLabel}) has been temporarily restricted.`,
+        `Please contact your school administrator for further information regarding institutional access.`,
+      ]
+    : isParentChildLockdown
+    ? [
+        `Access to ${params.planOrProgrammeName} (${params.accountLabel}) has been temporarily restricted.`,
+        `Please contact your parent or guardian for more information about restoring your programme access.`,
+      ]
+    : params.stage === "PRE_DUE_7D"
+    ? [
+        `This is a friendly reminder that your subscription for ${params.planOrProgrammeName} (${params.accountLabel}) is due in 7 days on ${params.dueDateFormatted} (Africa/Lagos).`,
+        `Amount Due: ${amountFormatted}. Renewing on or before the due date ensures uninterrupted access to classes, assessments, and Coding Lab.`,
+      ]
+    : params.stage === "DUE_TODAY"
+    ? [
+        `Your subscription payment of ${amountFormatted} for ${params.planOrProgrammeName} (${params.accountLabel}) is due today (${params.dueDateFormatted}).`,
+        `A 7-day grace period is now active through ${params.graceEndsAtFormatted}. Please complete payment before the grace period expires to prevent automatic portal restriction.`,
+      ]
+    : [
+        `The 7-day grace period for ${params.planOrProgrammeName} (${params.accountLabel}) expired on ${params.graceEndsAtFormatted}, and portal access has been temporarily restricted.`,
+        `Please settle the outstanding balance of ${amountFormatted} in your Billing Center to restore full learning access immediately.`,
+      ];
 
-  const highlightItems: Array<{ label: string; value: string }> = [
-    { label: "Account", value: params.accountLabel },
-    ...(params.childName ? [{ label: "Learner", value: params.childName }] : []),
-    { label: "Programme / Plan", value: params.planOrProgrammeName },
-    { label: "Amount Due", value: amountFormatted },
-    { label: "Due Date", value: params.dueDateFormatted },
-    { label: "Grace Period Ends", value: params.graceEndsAtFormatted },
-  ];
+  const highlightItems: Array<{ label: string; value: string }> = isNonPayerStudentLockdown
+    ? [
+        { label: "Account", value: params.accountLabel },
+        ...(params.childName ? [{ label: "Learner", value: params.childName }] : []),
+        { label: "Programme", value: params.planOrProgrammeName },
+        { label: "Access Status", value: "Temporarily Restricted" },
+      ]
+    : [
+        { label: "Account", value: params.accountLabel },
+        ...(params.childName ? [{ label: "Learner", value: params.childName }] : []),
+        { label: "Programme / Plan", value: params.planOrProgrammeName },
+        { label: "Amount Due", value: amountFormatted },
+        { label: "Due Date", value: params.dueDateFormatted },
+        { label: "Grace Period Ends", value: params.graceEndsAtFormatted },
+      ];
 
   const recipientRole =
     params.accountType === "SCHOOL"
@@ -2438,18 +2803,28 @@ export async function sendSubscriptionReminderEmail(params: {
         : params.stage === "DUE_TODAY"
         ? "warning"
         : "info",
-    previewText: `${params.planOrProgrammeName} — ${amountFormatted} due ${params.dueDateFormatted}`,
+    previewText: isNonPayerStudentLockdown
+      ? `${params.planOrProgrammeName} — Portal access temporarily restricted`
+      : `${params.planOrProgrammeName} — ${amountFormatted} due ${params.dueDateFormatted}`,
     greeting: `Dear ${params.recipientName || "Valued Member"},`,
     messageLines,
     highlightBox: {
-      title: "Subscription Billing Summary",
+      title: isNonPayerStudentLockdown ? "Portal Access Summary" : "Subscription Billing Summary",
       items: highlightItems,
     },
-    cta: {
-      text: params.stage === "LOCKDOWN_ACTIVATED" ? "Pay Now & Restore Access" : "Open Billing Center",
-      url: billingUrl,
-    },
-    footerNote: `Need assistance or have already paid via bank transfer? Reply to this email or contact ${getReplyToEmail()}.`,
+    ...(isNonPayerStudentLockdown
+      ? {}
+      : {
+          cta: {
+            text: params.stage === "LOCKDOWN_ACTIVATED" ? "Pay Now & Restore Access" : "Open Billing Center",
+            url: billingUrl,
+          },
+        }),
+    footerNote: isSchoolStudentLockdown
+      ? `Please reach out to your school administrator or contact ${getReplyToEmail()} for general support.`
+      : isParentChildLockdown
+      ? `Please contact your parent or guardian for account updates.`
+      : `Need assistance or have already paid via bank transfer? Reply to this email or contact ${getReplyToEmail()}.`,
   };
 
   return sendResendEmail({
@@ -2457,7 +2832,8 @@ export async function sendSubscriptionReminderEmail(params: {
     subject: `[Jaystarbliss Studios] ${stageTitle}`,
     html: buildBrandedEmailHtml(templateParams),
     text: buildPlainTextEmail(templateParams),
-    category: "billing",
+    category: params.stage === "LOCKDOWN_ACTIVATED" ? "account_restriction" : "payment_reminder",
+    priority: 1,
     recipientUid: params.recipientUid || null,
     recipientRole,
     relatedSubscriptionId: params.relatedSubscriptionId || null,
@@ -2629,7 +3005,8 @@ export async function sendWelcomeSignupEmail(params: {
         : `Welcome to Jaystarbliss Studios — Thank You for Signing Up`,
     html: buildBrandedEmailHtml(templateParams),
     text: buildPlainTextEmail(templateParams),
-    category: "admission",
+    category: "welcome_signup",
+    priority: 2,
     recipientUid: params.uid,
     recipientRole: normRole,
     idempotencyKey: params.idempotencyKey || `welcome_signup_${params.uid}`,
@@ -2655,6 +3032,7 @@ export async function sendAcademicReportEmail(params: {
   reportType: "performance_report" | "school_report";
   reportId: string;
   reportRef: string;
+  reportVersion?: number;
   studentName: string;
   periodLabel: string;
   programName?: string;
@@ -2665,6 +3043,9 @@ export async function sendAcademicReportEmail(params: {
   attendanceRate?: number | null;
   tutorRemarks?: string | null;
   portalPath: string;
+  /** Optional verified restricted Google Drive URL (only included if explicitly verified & non-public-guess) */
+  driveUrl?: string | null;
+  /** Optional PDF attachment — opt-in only; link-first delivery is the default to conserve bandwidth and reliability */
   attachment?: EmailAttachmentInput | null;
   idempotencyKey?: string;
   fetchImpl?: typeof fetch;
@@ -2679,8 +3060,18 @@ export async function sendAcademicReportEmail(params: {
       ? `${Number(params.overallPercentage).toFixed(1)}%${params.overallGrade ? ` (Grade ${params.overallGrade})` : ""}`
       : "Recorded in Portal";
 
+  const versionTag =
+    typeof params.reportVersion === "number" && params.reportVersion > 1
+      ? ` (Revised v${params.reportVersion})`
+      : "";
+
+  const safeDriveUrl =
+    params.driveUrl && /^https:\/\/(drive|docs)\.google\.com\//i.test(String(params.driveUrl).trim())
+      ? String(params.driveUrl).trim()
+      : null;
+
   const highlightItems: Array<{ label: string; value: string }> = [
-    { label: "Report Reference", value: params.reportRef },
+    { label: "Report Reference", value: `${params.reportRef}${versionTag}` },
     { label: "Learner", value: params.studentName },
     { label: "Academic Period", value: params.periodLabel },
     ...(params.programName ? [{ label: "Programme", value: params.programName }] : []),
@@ -2693,10 +3084,13 @@ export async function sendAcademicReportEmail(params: {
   ];
 
   const messageLines: string[] = [
-    `An official academic performance report (${params.reportRef}) for ${params.studentName} covering ${params.periodLabel} has been issued by Jaystarbliss Dynamic Institute.`,
+    `An official academic performance report (${params.reportRef}${versionTag}) for ${params.studentName} covering ${params.periodLabel} has been officially published by Jaystarbliss Dynamic Institute.`,
     params.attachment
       ? "A copy of the official PDF report is attached to this email, and you can also inspect the verified digital record anytime inside your authenticated portal."
-      : "Please sign in to your authenticated Jaystarbliss Studios portal using the secure button below to inspect the complete category breakdown and download the official PDF.",
+      : "Please sign in to your authenticated Jaystarbliss Studios portal using the secure link below to review the full performance breakdown, tutor remarks, and download the official PDF.",
+    ...(safeDriveUrl
+      ? [`You may also open the authorized report copy via your assigned archive link: ${safeDriveUrl}`]
+      : []),
   ];
 
   const title =
@@ -2730,18 +3124,23 @@ export async function sendAcademicReportEmail(params: {
       "This academic record is confidential and shared only with authorized learners, parents/guardians, or partner school administrators.",
   };
 
+  const versionSuffix = `v${Math.max(1, Number(params.reportVersion || 1))}`;
+  const roleSlug = String(params.recipientRole || "recipient").toLowerCase().replace(/[^a-z0-9_-]/g, "");
+
   return sendResendEmail({
     to: params.to,
-    subject: `${title} — Jaystarbliss Studios`,
+    subject: `${title}${versionTag} — Jaystarbliss Studios`,
     html: buildBrandedEmailHtml(templateParams),
     text: buildPlainTextEmail(templateParams),
     attachments: params.attachment ? [params.attachment] : undefined,
-    category: "academic",
+    category: "academic_report",
+    priority: 1,
     recipientUid: params.recipientUid || null,
     recipientRole: params.recipientRole,
+    relatedReportId: params.reportId,
     idempotencyKey:
       params.idempotencyKey ||
-      `academic_report_${params.reportId}_${normalizeSuppressionKey(params.to).slice(0, 12)}`,
+      `academic_report_${params.reportId}_${versionSuffix}_${roleSlug}_${normalizeSuppressionKey(params.to).slice(0, 12)}`,
     templateKey: resolvedTpl.id || eventKey,
     templateName: resolvedTpl.name || "Academic Performance Report",
     retryTemplateData: {

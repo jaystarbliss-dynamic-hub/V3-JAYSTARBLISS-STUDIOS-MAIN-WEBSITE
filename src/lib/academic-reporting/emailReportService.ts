@@ -17,15 +17,19 @@ function uint8ArrayToBase64(bytes: Uint8Array): string {
 export interface AcademicReportEmailResult {
   success: boolean;
   acceptedCount: number;
+  deferredCount?: number;
   totalRecipients: number;
   attachedPdf: boolean;
+  skippedNoEmail?: boolean;
   message: string;
 }
 
 /**
  * Emails an officially ISSUED academic performance report via Resend
- * (`/.netlify/functions/send-academic-report-email`), optionally attaching
- * the verified official PDF when within safe email attachment size limits.
+ * (`/.netlify/functions/send-academic-report-email`).
+ *
+ * Link-first delivery is the default (no inline PDF attachment unless explicitly opted in),
+ * conserving Resend bandwidth and ensuring fast, reliable inbox delivery.
  */
 export async function emailOfficialAcademicReport(
   snapshot: AcademicPerformanceReportSnapshot,
@@ -43,7 +47,7 @@ export async function emailOfficialAcademicReport(
   }
 
   let pdfAttachment: { filename: string; content: string; contentType: string } | undefined;
-  if (options.includePdfAttachment !== false) {
+  if (options.includePdfAttachment === true) {
     try {
       const pdfBytes = await createOfficialPerformanceReportPdfBytes(snapshot);
       if (pdfBytes.byteLength > 0 && pdfBytes.byteLength <= MAX_INLINE_PDF_BYTES) {
@@ -73,6 +77,7 @@ export async function emailOfficialAcademicReport(
     },
     body: JSON.stringify({
       reportId: snapshot.id,
+      sourceCollection: 'academicPerformanceReports',
       recipientMode: options.recipientMode || 'auto',
       ...(pdfAttachment ? { pdfAttachment } : {}),
     }),
@@ -86,8 +91,59 @@ export async function emailOfficialAcademicReport(
   return {
     success: true,
     acceptedCount: Number(data.acceptedCount || 0),
+    deferredCount: Number(data.deferredCount || 0),
     totalRecipients: Number(data.totalRecipients || 0),
     attachedPdf: Boolean(data.attachedPdf),
     message: data.message || 'Official report email accepted by Resend.',
   };
+}
+
+/**
+ * Automatically dispatches the official branded academic report email on publication
+ * (`ISSUED` for `academicPerformanceReports`, `SENT` for `tutorProgressReports`).
+ *
+ * - Never sends on draft saves or auto-saves (enforced both here and server-side).
+ * - Link-first delivery (never attaches inline PDFs by default).
+ * - Versioned idempotency prevents duplicate sends for the same report version.
+ * - Non-blocking: report publication succeeds even if email is deferred or unavailable.
+ */
+export async function triggerAutomaticAcademicReportEmail(params: {
+  reportId: string;
+  sourceCollection?: 'academicPerformanceReports' | 'tutorProgressReports';
+  recipientMode?: 'auto' | 'parent' | 'student' | 'school' | 'all';
+  recipientScope?: string;
+}): Promise<AcademicReportEmailResult | null> {
+  try {
+    const user = auth.currentUser;
+    if (!user || !params.reportId) return null;
+    const token = await user.getIdToken();
+    const res = await fetch('/.netlify/functions/send-academic-report-email', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        reportId: params.reportId,
+        sourceCollection: params.sourceCollection || 'academicPerformanceReports',
+        recipientMode: params.recipientMode || 'auto',
+        recipientScope: params.recipientScope || undefined,
+        automatic: true,
+      }),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    return {
+      success: Boolean(res.ok && data.success),
+      acceptedCount: Number(data.acceptedCount || 0),
+      deferredCount: Number(data.deferredCount || 0),
+      totalRecipients: Number(data.totalRecipients || 0),
+      attachedPdf: false,
+      skippedNoEmail: Boolean(data.skippedNoEmail),
+      message: data.message || data.error || '',
+    };
+  } catch (err) {
+    console.warn('[triggerAutomaticAcademicReportEmail] Non-blocking email dispatch failed:', err);
+    return null;
+  }
 }

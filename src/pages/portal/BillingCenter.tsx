@@ -2743,6 +2743,7 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
           <TutorProgrammeEarningsPanel
             programmeTutorEarnings={Array.isArray(data.programmeTutorEarnings) ? data.programmeTutorEarnings : []}
             assignedProgrammeSplits={Array.isArray(data.assignedProgrammeSplits) ? data.assignedProgrammeSplits : []}
+            assignedPrivateMentorships={Array.isArray(data.assignedPrivateMentorships) ? data.assignedPrivateMentorships : []}
             programmeEarningsSummary={data.programmeEarningsSummary || null}
             legacyPayments={payments}
           />

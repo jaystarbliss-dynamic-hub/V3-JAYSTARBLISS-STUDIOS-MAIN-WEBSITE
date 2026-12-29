@@ -146,9 +146,19 @@ export async function resolveTrustedStudentFeeAndTutor(params: {
     }
   }
 
+  const isMultiProgrammeStudent =
+    enrolledList.length > 1 ||
+    (Array.isArray(student.selectedProgramIds) && student.selectedProgramIds.length > 1);
+  const studentPid = String(student.programId || student.currentBillableProgramId || "").trim();
+  const studentPName = String(student.programName || student.programTitle || student.plan || "").trim().toLowerCase();
+  const legacyTutorUnambiguous =
+    !isMultiProgrammeStudent &&
+    (!targetPid || !studentPid || targetPid === studentPid) &&
+    (!targetPName || !studentPName || targetPName === studentPName);
+
   let resolvedAmount = 0;
-  let resolvedTutorId = studentTutorId;
-  let resolvedTutorName = studentTutorName;
+  let resolvedTutorId = legacyTutorUnambiguous ? studentTutorId : "";
+  let resolvedTutorName = legacyTutorUnambiguous ? studentTutorName : "";
   let resolvedProgramId = targetPid || String(student.programId || student.planId || "assigned_student_plan").trim();
   let resolvedProgramName =
     String(programName || student.programName || student.programTitle || student.course || student.track || student.plan || "Assigned Tuition Plan").trim();
@@ -158,6 +168,9 @@ export async function resolveTrustedStudentFeeAndTutor(params: {
     if (Number.isFinite(progFee) && progFee > 0) resolvedAmount = progFee;
     if (matchedProg.tutorId || matchedProg.assignedTutorId) {
       resolvedTutorId = String(matchedProg.tutorId || matchedProg.assignedTutorId).trim();
+    } else if (matchedProg.tutorExplicitlyUnassigned === true) {
+      resolvedTutorId = "";
+      resolvedTutorName = "";
     }
     if (matchedProg.tutorName || matchedProg.assignedTutorName) {
       resolvedTutorName = String(matchedProg.tutorName || matchedProg.assignedTutorName).trim();
@@ -176,7 +189,7 @@ export async function resolveTrustedStudentFeeAndTutor(params: {
     if (progSnap && progSnap.exists) {
       const pData = progSnap.data() || {};
       const prefersPrivate =
-        String(student.deliveryType || student.billingModel || "").toUpperCase() === "PRIVATE_MENTORSHIP";
+        String(matchedProg?.deliveryType || student.deliveryType || student.billingModel || "").toUpperCase() === "PRIVATE_MENTORSHIP";
       const structuredProgFee = prefersPrivate
         ? (pData.privateMentorshipPricing?.amount ?? pData.publicGroupPricing?.amount)
         : (pData.publicGroupPricing?.amount ?? pData.privateMentorshipPricing?.amount);
@@ -184,9 +197,6 @@ export async function resolveTrustedStudentFeeAndTutor(params: {
         pData.tuitionFee ?? structuredProgFee ?? pData.price ?? pData.fee ?? pData.amount ?? 0
       );
       if (Number.isFinite(dbProgFee) && dbProgFee > 0) resolvedAmount = dbProgFee;
-      if (!resolvedTutorId && (pData.tutorId || pData.leadTutorId)) {
-        resolvedTutorId = String(pData.tutorId || pData.leadTutorId).trim();
-      }
       if (pData.title || pData.name) {
         resolvedProgramName = String(pData.title || pData.name).trim();
       }

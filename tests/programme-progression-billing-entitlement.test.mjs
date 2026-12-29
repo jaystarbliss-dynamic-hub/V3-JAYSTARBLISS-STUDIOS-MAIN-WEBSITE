@@ -9,7 +9,7 @@ registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "./firebase" || specifier.endsWith("/lib/firebase")) {
       return {
-        url: "data:text/javascript,export const db = {}; export const auth = {}; export const getAllClientDatabases = () => []; export const getStandbyFirestore = () => ({});",
+        url: "data:text/javascript,export const db = {}; export const auth = {}; export const getAllClientDatabases = () => []; export const getStandbyFirestore = () => ({}); export const getDatabaseHeaders = () => ({}); export const withDatabaseHeaders = (h = {}) => h;",
         shortCircuit: true,
       };
     }

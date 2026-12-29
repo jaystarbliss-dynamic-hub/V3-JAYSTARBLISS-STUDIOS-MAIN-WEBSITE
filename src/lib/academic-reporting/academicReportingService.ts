@@ -43,6 +43,7 @@ import {
   validateCategoryWeights,
   validateGradeBoundaries,
 } from './gradingEngine';
+import { triggerAutomaticAcademicReportEmail } from './emailReportService';
 import type {
   AcademicAuditActionType,
   AcademicAuditLogEntry,
@@ -2415,6 +2416,14 @@ export async function saveReportSnapshot(
       updated.reportType
     )} for ${updated.studentName} [Ref: ${updated.reportRef}, v${updated.version}].`,
   });
+
+  if (targetStatus === 'ISSUED') {
+    void triggerAutomaticAcademicReportEmail({
+      reportId: updated.id,
+      sourceCollection: 'academicPerformanceReports',
+      recipientMode: 'auto',
+    });
+  }
 
   return updated;
 }

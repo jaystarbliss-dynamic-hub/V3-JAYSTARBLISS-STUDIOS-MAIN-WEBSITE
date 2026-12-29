@@ -267,23 +267,8 @@ async function notifyStaff(a: any, exam: any, attemptId: string) {
 
   await batch.commit();
 
-  await sendActionableNotificationEmail({
-    title: `Assessment attempt submitted: ${examTitle}`,
-    message,
-    category: isSchoolAssessment ? "School Assessment Submission" : "Targeted Assessment Submission",
-    priority: "normal",
-    details: [
-      { label: "Student", value: studentName || "Student" },
-      { label: "Assessment", value: examTitle },
-      { label: "Submissions", value: `${submittedCount} of ${totalExpected} submitted` },
-      ...(schoolName ? [{ label: "School", value: schoolName }] : []),
-    ],
-    actionPath: creatorUid ? staffLink : adminLink,
-    actionText: "Open Assessment History",
-    notifyPlatformAdmins: true,
-    schoolId: isSchoolAssessment ? schoolId : null,
-    recipientUids: creatorUid ? [creatorUid] : [],
-  }).catch((err) => console.warn("Assessment submit email alert warning:", err));
+  // Individual student exam submissions are recorded via in-app notifications (tutor, school, parent, admin)
+  // to conserve Resend email quota. Consolidated submission summaries are emailed once at deadline by jdi-expire-exams.
 }
 
 export const handler: Handler = async event => {

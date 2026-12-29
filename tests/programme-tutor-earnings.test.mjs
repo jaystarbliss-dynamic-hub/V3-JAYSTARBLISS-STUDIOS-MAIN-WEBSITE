@@ -1,221 +1,1211 @@
-import test from 'node:test';
-import assert from 'node:assert/strict';
+import test from "node:test";
+import assert from "node:assert/strict";
 
 import {
-  buildProgrammeTutorEarningId,
-  buildProgrammeTutorEarningRecords,
-  calculateProgrammeTutorEarningsSplit,
-  computeProgrammeTutorReversalDelta,
-  summarizeProgrammeTutorEarnings,
   validateProgrammeTutorAssignments,
-} from '../api/_lib/programme-tutor-earnings-core.ts';
+  calculateProgrammeTutorEarningsSplit,
+  calculatePrivateMentorshipTutorPayout,
+  resolveAuthoritativeDeliveryMode,
+  resolvePrivateEnrolmentTutorAssignment,
+  resolveAuthoritativeTutorAllocation,
+  buildBillingCycleKey,
+  computeWalletReversalAdjustment,
+  summarizeProgrammeTutorEarnings,
+} from "../api/_lib/programme-tutor-earnings-core.ts";
 
-test('calculates exact multi-tutor percentage split matching ₦10,000 example (50% / 30% / 20%)', () => {
-  const split = calculateProgrammeTutorEarningsSplit({
-    paidAmount: 10000,
-    assignments: [
-      { tutorId: 'tutor_a', tutorName: 'Tutor A', percentage: 50 },
-      { tutorId: 'tutor_b', tutorName: 'Tutor B', percentage: 30 },
-      { tutorId: 'tutor_c', tutorName: 'Tutor C', percentage: 20 },
-    ],
+import {
+  allocateProgrammeTutorEarningsForPayment,
+  reverseProgrammeTutorEarningsForPayment,
+  reallocatePaymentTutorEarnings,
+  updateProgrammeEnrollmentTutorAssignment,
+} from "../api/_lib/programme-tutor-earnings-service.ts";
+
+/**
+ * Lightweight, faithful in-memory Firestore mock supporting:
+ *  - collection().doc().get / set({ merge }) / create / update
+ *  - collection().add()
+ *  - collection().where(field, '==' | 'in', value).limit(n).get()
+ *  - runTransaction(async (tx) => ...)
+ *  - firebase-admin FieldValue.arrayUnion sentinels
+ */
+function createMockFirestore(initialData = {}) {
+  const store = new Map();
+  let autoIdSeq = 1;
+
+  const deepClone = (val) => {
+    if (val === null || val === undefined || typeof val !== "object") return val;
+    if (val instanceof Date) return new Date(val.getTime());
+    if (Array.isArray(val)) return val.map(deepClone);
+    const out = {};
+    for (const [k, v] of Object.entries(val)) {
+      out[k] = deepClone(v);
+    }
+    return out;
+  };
+
+  const applyFieldValues = (existingObj, incomingObj) => {
+    const base = existingObj ? deepClone(existingObj) : {};
+    for (const [key, value] of Object.entries(incomingObj || {})) {
+      if (value && typeof value === "object" && Array.isArray(value.elements)) {
+        // FieldValue.arrayUnion sentinel in firebase-admin
+        const current = Array.isArray(base[key]) ? [...base[key]] : [];
+        for (const el of value.elements) {
+          current.push(deepClone(el));
+        }
+        base[key] = current;
+      } else {
+        base[key] = deepClone(value);
+      }
+    }
+    return base;
+  };
+
+  const ensureCollection = (name) => {
+    if (!store.has(name)) store.set(name, new Map());
+    return store.get(name);
+  };
+
+  for (const [colName, docs] of Object.entries(initialData)) {
+    const colMap = ensureCollection(colName);
+    for (const [docId, docData] of Object.entries(docs || {})) {
+      colMap.set(docId, deepClone(docData));
+    }
+  }
+
+  const makeDocRef = (colName, docId) => ({
+    id: docId,
+    path: `${colName}/${docId}`,
+    async get() {
+      const colMap = ensureCollection(colName);
+      const exists = colMap.has(docId);
+      return {
+        id: docId,
+        exists,
+        ref: makeDocRef(colName, docId),
+        data: () => (exists ? deepClone(colMap.get(docId)) : undefined),
+      };
+    },
+    async set(data, options = {}) {
+      const colMap = ensureCollection(colName);
+      if (options?.merge && colMap.has(docId)) {
+        colMap.set(docId, applyFieldValues(colMap.get(docId), data));
+      } else {
+        colMap.set(docId, applyFieldValues({}, data));
+      }
+    },
+    async create(data) {
+      const colMap = ensureCollection(colName);
+      if (colMap.has(docId)) {
+        throw new Error(`ALREADY_EXISTS: ${colName}/${docId}`);
+      }
+      colMap.set(docId, applyFieldValues({}, data));
+    },
+    async update(data) {
+      const colMap = ensureCollection(colName);
+      if (!colMap.has(docId)) {
+        throw new Error(`NOT_FOUND: ${colName}/${docId}`);
+      }
+      colMap.set(docId, applyFieldValues(colMap.get(docId), data));
+    },
   });
 
-  assert.equal(split.totalAllocatedPercentage, 100);
-  assert.equal(split.remainingPlatformPercentage, 0);
-  assert.equal(split.totalTutorPayout, 10000);
-  assert.equal(split.platformRetainedAmount, 0);
+  const makeQuery = (colName, filters = [], limitCount = null) => ({
+    where(field, op, value) {
+      return makeQuery(colName, [...filters, { field, op, value }], limitCount);
+    },
+    limit(n) {
+      return makeQuery(colName, filters, n);
+    },
+    async get() {
+      const colMap = ensureCollection(colName);
+      const docs = [];
+      for (const [id, raw] of colMap.entries()) {
+        let match = true;
+        for (const f of filters) {
+          const actual = raw?.[f.field];
+          if (f.op === "==") {
+            if (actual !== f.value) {
+              match = false;
+              break;
+            }
+          } else if (f.op === "in") {
+            if (!Array.isArray(f.value) || !f.value.includes(actual)) {
+              match = false;
+              break;
+            }
+          }
+        }
+        if (match) {
+          docs.push({
+            id,
+            exists: true,
+            ref: makeDocRef(colName, id),
+            data: () => deepClone(raw),
+          });
+        }
+      }
+      const sliced = typeof limitCount === "number" ? docs.slice(0, limitCount) : docs;
+      return {
+        empty: sliced.length === 0,
+        size: sliced.length,
+        docs: sliced,
+      };
+    },
+  });
+
+  const db = {
+    collection(colName) {
+      const q = makeQuery(colName);
+      return {
+        ...q,
+        doc(docId) {
+          const id = docId || `auto_${autoIdSeq++}`;
+          return makeDocRef(colName, id);
+        },
+        async add(data) {
+          const id = `auto_${autoIdSeq++}`;
+          const ref = makeDocRef(colName, id);
+          await ref.set(data);
+          return ref;
+        },
+      };
+    },
+    async runTransaction(fn) {
+      const pendingOps = [];
+      const tx = {
+        async get(ref) {
+          return ref.get();
+        },
+        set(ref, data, options) {
+          pendingOps.push(() => ref.set(data, options));
+        },
+        create(ref, data) {
+          pendingOps.push(() => ref.create(data));
+        },
+        update(ref, data) {
+          pendingOps.push(() => ref.update(data));
+        },
+      };
+      const result = await fn(tx);
+      for (const op of pendingOps) {
+        await op();
+      }
+      return result;
+    },
+    // Test helpers to inspect store state
+    _getDoc(colName, docId) {
+      return store.get(colName)?.get(docId) || null;
+    },
+    _getAll(colName) {
+      const col = store.get(colName);
+      if (!col) return [];
+      return Array.from(col.entries()).map(([id, data]) => ({ id, ...deepClone(data) }));
+    },
+  };
+
+  return db;
+}
+
+// ---------------------------------------------------------------------------
+// TEST 1: Public Group Programme Allocation (50% / 30% / 20% + Platform Retention + Rounding)
+// ---------------------------------------------------------------------------
+test("Test 1: Public group allocation distributes exact percentages and retains remainder", async () => {
+  const splitExact = calculateProgrammeTutorEarningsSplit(100_000, [
+    { tutorId: "tutor_a", tutorName: "Tutor A", percentage: 50 },
+    { tutorId: "tutor_b", tutorName: "Tutor B", percentage: 30 },
+    { tutorId: "tutor_c", tutorName: "Tutor C", percentage: 20 },
+  ]);
+
+  assert.equal(splitExact.totalTutorPercentage, 100);
+  assert.equal(splitExact.platformRetainedPercentage, 0);
+  assert.equal(splitExact.totalTutorAmount, 100_000);
+  assert.equal(splitExact.platformRetainedAmount, 0);
   assert.deepEqual(
-    split.items.map((i) => ({ id: i.tutorId, amount: i.earningAmount })),
+    splitExact.allocations.map((a) => [a.tutorId, a.earningAmount]),
     [
-      { id: 'tutor_a', amount: 5000 },
-      { id: 'tutor_b', amount: 3000 },
-      { id: 'tutor_c', amount: 2000 },
+      ["tutor_a", 50_000],
+      ["tutor_b", 30_000],
+      ["tutor_c", 20_000],
     ]
   );
-});
 
-test('handles single-tutor and partial allocation (< 100%) with platform remainder', () => {
-  const split = calculateProgrammeTutorEarningsSplit({
-    paidAmount: 35000,
-    assignments: [{ tutorId: 'tutor_solo', tutorName: 'Ada Lovelace', percentage: 40 }],
-  });
+  // Sum < 100%: platform retains remainder (40% + 30% + 20% = 90%, platform = 10%)
+  const splitPartial = calculateProgrammeTutorEarningsSplit(100_000, [
+    { tutorId: "tutor_a", tutorName: "Tutor A", percentage: 40 },
+    { tutorId: "tutor_b", tutorName: "Tutor B", percentage: 30 },
+    { tutorId: "tutor_c", tutorName: "Tutor C", percentage: 20 },
+  ]);
+  assert.equal(splitPartial.totalTutorAmount, 90_000);
+  assert.equal(splitPartial.platformRetainedAmount, 10_000);
 
-  assert.equal(split.totalAllocatedPercentage, 40);
-  assert.equal(split.remainingPlatformPercentage, 60);
-  assert.equal(split.totalTutorPayout, 14000);
-  assert.equal(split.platformRetainedAmount, 21000);
-  assert.equal(split.items[0].earningAmount, 14000);
-});
-
-test('never exceeds paid programme fee under repeating decimal splits (33.34 / 33.33 / 33.33)', () => {
-  const split = calculateProgrammeTutorEarningsSplit({
-    paidAmount: 10001,
-    assignments: [
-      { tutorId: 't1', tutorName: 'T1', percentage: 33.34 },
-      { tutorId: 't2', tutorName: 'T2', percentage: 33.33 },
-      { tutorId: 't3', tutorName: 'T3', percentage: 33.33 },
-    ],
-  });
-
-  assert.ok(split.totalTutorPayout <= 10001);
+  // Validation rejects >100%, duplicate tutors, and <=0%
   assert.equal(
-    Math.round((split.totalTutorPayout + split.platformRetainedAmount) * 100),
-    1000100
+    validateProgrammeTutorAssignments([
+      { tutorId: "tutor_a", tutorName: "A", percentage: 60 },
+      { tutorId: "tutor_b", tutorName: "B", percentage: 45 },
+    ]).valid,
+    false
   );
-});
+  assert.equal(
+    validateProgrammeTutorAssignments([
+      { tutorId: "tutor_a", tutorName: "A", percentage: 30 },
+      { tutorId: "tutor_a", tutorName: "A", percentage: 20 },
+    ]).valid,
+    false
+  );
 
-test('validation rejects total > 100%, percentage <= 0, percentage > 100, and duplicate tutors', () => {
-  const over100 = validateProgrammeTutorAssignments([
-    { tutorId: 't1', tutorName: 'Tutor 1', percentage: 60 },
-    { tutorId: 't2', tutorName: 'Tutor 2', percentage: 50 },
+  // Repeating decimals never exceed gross paid amount
+  const splitThirds = calculateProgrammeTutorEarningsSplit(100, [
+    { tutorId: "t1", tutorName: "T1", percentage: 33.34 },
+    { tutorId: "t2", tutorName: "T2", percentage: 33.33 },
+    { tutorId: "t3", tutorName: "T3", percentage: 33.33 },
   ]);
-  assert.equal(over100.valid, false);
-  assert.ok(over100.errors.some((e) => e.includes('exceeds the 100%')));
+  assert.ok(splitThirds.totalTutorAmount <= 100);
+  assert.equal(
+    Math.round((splitThirds.totalTutorAmount + splitThirds.platformRetainedAmount) * 100),
+    10_000
+  );
 
-  const zeroOrNeg = validateProgrammeTutorAssignments([
-    { tutorId: 't1', tutorName: 'Tutor 1', percentage: 0 },
-    { tutorId: 't2', tutorName: 'Tutor 2', percentage: -10 },
-  ]);
-  assert.equal(zeroOrNeg.valid, false);
-  assert.equal(zeroOrNeg.errors.length, 2);
-
-  const duplicate = validateProgrammeTutorAssignments([
-    { tutorId: 't1', tutorName: 'Tutor 1', percentage: 30 },
-    { tutorId: 't1', tutorName: 'Tutor 1', percentage: 20 },
-  ]);
-  assert.equal(duplicate.valid, false);
-  assert.ok(duplicate.errors.some((e) => e.includes('Duplicate tutor')));
-});
-
-test('deterministic idempotency IDs and immutable snapshot records preserve original split', () => {
-  const assignments = [
-    { tutorId: 'tutor_a', tutorName: 'Tutor A', percentage: 50 },
-    { tutorId: 'tutor_b', tutorName: 'Tutor B', percentage: 25 },
-  ];
-
-  const { records } = buildProgrammeTutorEarningRecords({
-    paymentReference: 'PAY-REF-991',
-    programId: 'prog-python',
-    programTitle: 'Python Programming',
-    studentId: 'stu-1',
-    studentName: 'Tobi Ade',
-    payerId: 'parent-1',
-    payerRole: 'parent',
-    paidAmount: 20000,
-    paymentSource: 'PAYSTACK_ONLINE',
-    assignments,
-    paidAt: '2026-05-01T10:00:00.000Z',
-    nowIso: '2026-05-01T10:00:01.000Z',
-  });
-
-  assert.equal(records.length, 2);
-  assert.equal(records[0].id, buildProgrammeTutorEarningId('PAY-REF-991', 'tutor_a'));
-  assert.equal(records[0].earningSource, 'PROGRAMME_ENROLMENT');
-  assert.equal(records[0].earningAmount, 10000);
-  assert.equal(records[1].earningAmount, 5000);
-
-  // Mutating original assignment configuration afterward does NOT alter snapshot records
-  assignments[0].percentage = 10;
-  assert.equal(records[0].percentage, 50);
-  assert.equal(records[0].earningAmount, 10000);
-});
-
-test('reversal delta deducts available balance cleanly and flags clawback deficit when already withdrawn', () => {
-  const sufficient = computeProgrammeTutorReversalDelta({
-    earningAmount: 5000,
-    currentAvailableBalance: 12000,
-    currentLifetimeEarned: 25000,
-    currentProgrammeEarnedTotal: 15000,
-  });
-  assert.equal(sufficient.newAvailableBalance, 7000);
-  assert.equal(sufficient.deductedFromWallet, 5000);
-  assert.equal(sufficient.clawbackDeficit, 0);
-  assert.equal(sufficient.requiresFinancialReview, false);
-
-  const alreadyWithdrawn = computeProgrammeTutorReversalDelta({
-    earningAmount: 5000,
-    currentAvailableBalance: 1500,
-    currentLifetimeEarned: 25000,
-    currentProgrammeEarnedTotal: 15000,
-  });
-  assert.equal(alreadyWithdrawn.newAvailableBalance, 0);
-  assert.equal(alreadyWithdrawn.deductedFromWallet, 1500);
-  assert.equal(alreadyWithdrawn.clawbackDeficit, 3500);
-  assert.equal(alreadyWithdrawn.requiresFinancialReview, true);
-});
-
-test('summarizes programme-based earnings separately from school-based/direct payments without double counting', () => {
-  const summary = summarizeProgrammeTutorEarnings({
-    programs: [
-      {
-        id: 'prog-web',
-        title: 'Web Dev Track',
-        price: 10000,
+  // Full service execution reads private programInternalStaff splits
+  const db = createMockFirestore({
+    programs: {
+      prog_web: { title: "Web Development Group", publicGroupPricing: { enabled: true, amount: 100_000 } },
+    },
+    programInternalStaff: {
+      prog_web: {
         tutorAssignments: [
-          { tutorId: 'tutor_a', tutorName: 'Tutor A', percentage: 50 },
-          { tutorId: 'tutor_b', tutorName: 'Tutor B', percentage: 30 },
+          { tutorId: "tutor_a", tutorName: "Tutor A", percentage: 50 },
+          { tutorId: "tutor_b", tutorName: "Tutor B", percentage: 30 },
+          { tutorId: "tutor_c", tutorName: "Tutor C", percentage: 20 },
         ],
       },
+    },
+    programme_enrollments: {
+      enr_pub_1: {
+        studentDocId: "stu_pub_1",
+        studentName: "Amara Obi",
+        programId: "prog_web",
+        programTitle: "Web Development Group",
+        deliveryType: "PUBLIC_GROUP",
+        billingSource: "PARENT_FUNDED",
+      },
+    },
+    payments: {
+      PAY_PUB_001: { amount: 100_000, baseAmount: 100_000, status: "PAID" },
+    },
+  });
+
+  const res = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_PUB_001",
+    programmeEnrollmentId: "enr_pub_1",
+    programId: "prog_web",
+    studentId: "stu_pub_1",
+    studentName: "Amara Obi",
+    paidAmount: 100_000,
+    paymentSource: "PAYSTACK_VERIFY",
+  });
+
+  assert.equal(res.allocated, true);
+  assert.equal(res.decision, "PUBLIC_GROUP");
+  assert.equal(res.allocationModel, "PUBLIC_GROUP_PERCENTAGE");
+  assert.equal(res.totalAllocatedAmount, 100_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_a")?.availableBalance, 50_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_b")?.availableBalance, 30_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_c")?.availableBalance, 20_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_a")?.publicGroupEarnedTotal, 50_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_a")?.privateMentorshipEarnedTotal, 0);
+});
+
+// ---------------------------------------------------------------------------
+// TEST 2: Private Mentorship Student Overrides Programme-Level Public Team
+// ---------------------------------------------------------------------------
+test("Test 2: Private student payment credits ONLY assigned private tutor and NEVER public group team", async () => {
+  const db = createMockFirestore({
+    programs: {
+      prog_web: {
+        title: "Web Development",
+        publicGroupPricing: { enabled: true, amount: 50_000 },
+        privateMentorshipPricing: { enabled: true, amount: 100_000 },
+      },
+    },
+    programInternalStaff: {
+      prog_web: {
+        tutorAssignments: [
+          { tutorId: "tutor_a", tutorName: "Tutor A (Public)", percentage: 50 },
+          { tutorId: "tutor_b", tutorName: "Tutor B (Public)", percentage: 30 },
+        ],
+      },
+    },
+    programme_enrollments: {
+      enr_priv_1: {
+        studentDocId: "stu_priv_1",
+        studentName: "Chidi Nwosu",
+        programId: "prog_web",
+        programTitle: "Web Development",
+        deliveryType: "PRIVATE_MENTORSHIP",
+        tutorId: "tutor_c",
+        tutorName: "Tutor C (Private Mentor)",
+        tutorPayoutRate: 25_000,
+        billingCycle: "monthly",
+        agreedFee: 100_000,
+        billingSource: "PARENT_FUNDED",
+      },
+    },
+    payments: {
+      PAY_PRIV_001: { amount: 100_000, baseAmount: 100_000, status: "PAID" },
+    },
+  });
+
+  const res = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_PRIV_001",
+    programmeEnrollmentId: "enr_priv_1",
+    programId: "prog_web",
+    studentId: "stu_priv_1",
+    studentName: "Chidi Nwosu",
+    paidAmount: 100_000,
+    contractAmount: 100_000,
+    paymentSource: "PAYSTACK_VERIFY",
+    paidAt: "2026-05-01T10:00:00.000Z",
+  });
+
+  assert.equal(res.allocated, true);
+  assert.equal(res.decision, "PRIVATE_MENTORSHIP");
+  assert.equal(res.allocationModel, "PRIVATE_FIXED_CYCLE");
+  assert.equal(res.payoutMethod, "FIXED_PER_CYCLE");
+  assert.equal(res.totalAllocatedAmount, 25_000);
+  assert.equal(res.platformRetainedAmount, 75_000);
+
+  // Tutor C receives ₦25,000; public group Tutors A and B receive ₦0
+  assert.equal(db._getDoc("staffWallets", "tutor_c")?.availableBalance, 25_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_c")?.privateMentorshipEarnedTotal, 25_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_c")?.publicGroupEarnedTotal, 0);
+  assert.equal(db._getDoc("staffWallets", "tutor_a"), null);
+  assert.equal(db._getDoc("staffWallets", "tutor_b"), null);
+});
+
+// ---------------------------------------------------------------------------
+// TEST 3: Different Tutors for Different Programmes (Zero Cross-Programme Leakage)
+// ---------------------------------------------------------------------------
+test("Test 3: Student with different private tutors across two programmes credits each tutor strictly for their own programme", async () => {
+  const db = createMockFirestore({
+    programs: {
+      prog_python: { title: "Python Engineering" },
+      prog_design: { title: "UI/UX Design" },
+    },
+    individualStudents: {
+      stu_multi: {
+        fullName: "Zoe Udofia",
+        tutorId: "tutor_a", // Legacy top-level tutor must NEVER leak into prog_design!
+        enrolledPrograms: [
+          {
+            programId: "prog_python",
+            programTitle: "Python Engineering",
+            deliveryType: "PRIVATE_MENTORSHIP",
+            tutorId: "tutor_a",
+            tutorName: "Tutor A",
+            tutorPayoutRate: 20_000,
+            billingCycle: "monthly",
+          },
+          {
+            programId: "prog_design",
+            programTitle: "UI/UX Design",
+            deliveryType: "PRIVATE_MENTORSHIP",
+            tutorId: "tutor_b",
+            tutorName: "Tutor B",
+            tutorPayoutRate: 30_000,
+            billingCycle: "monthly",
+          },
+        ],
+      },
+    },
+    programme_enrollments: {
+      enr_multi_py: {
+        studentDocId: "stu_multi",
+        programId: "prog_python",
+        programTitle: "Python Engineering",
+        deliveryType: "PRIVATE_MENTORSHIP",
+        tutorId: "tutor_a",
+        tutorName: "Tutor A",
+        tutorPayoutRate: 20_000,
+        billingCycle: "monthly",
+        agreedFee: 80_000,
+      },
+      enr_multi_des: {
+        studentDocId: "stu_multi",
+        programId: "prog_design",
+        programTitle: "UI/UX Design",
+        deliveryType: "PRIVATE_MENTORSHIP",
+        tutorId: "tutor_b",
+        tutorName: "Tutor B",
+        tutorPayoutRate: 30_000,
+        billingCycle: "monthly",
+        agreedFee: 90_000,
+      },
+    },
+    payments: {
+      PAY_PY_1: { amount: 80_000, baseAmount: 80_000, status: "PAID" },
+      PAY_DES_1: { amount: 90_000, baseAmount: 90_000, status: "PAID" },
+    },
+  });
+
+  // Payment for Programme 1 credits ONLY Tutor A (₦20,000)
+  const r1 = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_PY_1",
+    programmeEnrollmentId: "enr_multi_py",
+    programId: "prog_python",
+    studentId: "stu_multi",
+    studentName: "Zoe Udofia",
+    paidAmount: 80_000,
+    contractAmount: 80_000,
+    paymentSource: "PAYSTACK_VERIFY",
+    paidAt: "2026-05-02T10:00:00.000Z",
+  });
+  assert.equal(r1.totalAllocatedAmount, 20_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_a")?.availableBalance, 20_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_b"), null);
+
+  // Payment for Programme 2 credits ONLY Tutor B (₦30,000)
+  const r2 = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_DES_1",
+    programmeEnrollmentId: "enr_multi_des",
+    programId: "prog_design",
+    studentId: "stu_multi",
+    studentName: "Zoe Udofia",
+    paidAmount: 90_000,
+    contractAmount: 90_000,
+    paymentSource: "PAYSTACK_VERIFY",
+    paidAt: "2026-05-02T10:05:00.000Z",
+  });
+  assert.equal(r2.totalAllocatedAmount, 30_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_a")?.availableBalance, 20_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_b")?.availableBalance, 30_000);
+});
+
+// ---------------------------------------------------------------------------
+// TEST 4: No Private Tutor Assignment / Unconfigured Rate / Ambiguous Delivery Mode
+// ---------------------------------------------------------------------------
+test("Test 4: Missing private tutor, zero payout rate, or ambiguous delivery mode credits ₦0 and flags for admin review", async () => {
+  const db = createMockFirestore({
+    programs: {
+      prog_ai: {
+        title: "AI Engineering",
+        publicGroupPricing: { enabled: true, amount: 50_000 },
+        privateMentorshipPricing: { enabled: true, amount: 120_000 },
+      },
+    },
+    programInternalStaff: {
+      prog_ai: {
+        tutorAssignments: [{ tutorId: "tutor_public", tutorName: "Public Tutor", percentage: 50 }],
+      },
+    },
+    programme_enrollments: {
+      enr_no_tutor: {
+        studentDocId: "stu_no_tutor",
+        programId: "prog_ai",
+        programTitle: "AI Engineering",
+        deliveryType: "PRIVATE_MENTORSHIP",
+        tutorId: null,
+        tutorPayoutRate: 0,
+      },
+      enr_zero_rate: {
+        studentDocId: "stu_zero_rate",
+        programId: "prog_ai",
+        programTitle: "AI Engineering",
+        deliveryType: "PRIVATE_MENTORSHIP",
+        tutorId: "tutor_priv_x",
+        tutorName: "Tutor X",
+        tutorPayoutRate: 0,
+      },
+      enr_ambiguous: {
+        studentDocId: "stu_ambig",
+        programId: "prog_ai",
+        programTitle: "AI Engineering",
+        teachingMode: "Online", // Bare session format — must NOT guess PUBLIC_GROUP!
+      },
+    },
+    payments: {
+      PAY_NO_TUTOR: { amount: 120_000, baseAmount: 120_000, status: "PAID" },
+      PAY_ZERO_RATE: { amount: 120_000, baseAmount: 120_000, status: "PAID" },
+      PAY_AMBIG: { amount: 80_000, baseAmount: 80_000, status: "PAID" },
+    },
+  });
+
+  // 4A. Private student with no tutor assigned
+  const resNoTutor = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_NO_TUTOR",
+    programmeEnrollmentId: "enr_no_tutor",
+    programId: "prog_ai",
+    studentId: "stu_no_tutor",
+    paidAmount: 120_000,
+    paymentSource: "PAYSTACK_VERIFY",
+  });
+  assert.equal(resNoTutor.allocated, false);
+  assert.equal(resNoTutor.decision, "NO_VALID_PRIVATE_TUTOR");
+  assert.equal(resNoTutor.requiresAdminReview, true);
+  assert.equal(resNoTutor.totalAllocatedAmount, 0);
+  assert.equal(resNoTutor.platformRetainedAmount, 120_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_public"), null);
+  assert.equal(db._getDoc("payments", "PAY_NO_TUTOR")?.tutorAllocationStatus, "REQUIRES_ADMIN_REVIEW");
+  assert.equal(db._getDoc("payments", "PAY_NO_TUTOR")?.unallocatedTutorFundsHeld, true);
+  assert.equal(db._getDoc("programme_enrollments", "enr_no_tutor")?.requiresTutorAssignment, true);
+
+  // 4B. Private tutor assigned but payout rate is ₦0
+  const resZeroRate = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_ZERO_RATE",
+    programmeEnrollmentId: "enr_zero_rate",
+    programId: "prog_ai",
+    studentId: "stu_zero_rate",
+    paidAmount: 120_000,
+    paymentSource: "PAYSTACK_VERIFY",
+  });
+  assert.equal(resZeroRate.allocated, false);
+  assert.equal(resZeroRate.decision, "UNCONFIGURED_PRIVATE_PAYOUT");
+  assert.equal(resZeroRate.requiresAdminReview, true);
+  assert.equal(db._getDoc("staffWallets", "tutor_priv_x"), null);
+  assert.equal(db._getDoc("payments", "PAY_ZERO_RATE")?.unallocatedTutorFundsHeld, true);
+
+  // 4C. Ambiguous bare "Online" delivery mode flags for review without guessing
+  const resAmbig = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_AMBIG",
+    programmeEnrollmentId: "enr_ambiguous",
+    programId: "prog_ai",
+    studentId: "stu_ambig",
+    paidAmount: 80_000,
+    paymentSource: "PAYSTACK_VERIFY",
+  });
+  assert.equal(resAmbig.allocated, false);
+  assert.equal(resAmbig.decision, "AMBIGUOUS_DELIVERY_MODE");
+  assert.equal(resAmbig.requiresAdminReview, true);
+  assert.equal(db._getDoc("staffWallets", "tutor_public"), null);
+  assert.equal(db._getDoc("payments", "PAY_AMBIG")?.tutorAllocationStatus, "REQUIRES_ADMIN_REVIEW");
+});
+
+// ---------------------------------------------------------------------------
+// TEST 5: Multiple Programmes in One Checkout (Mixed Public Group + Private Mentorship)
+// ---------------------------------------------------------------------------
+test("Test 5: Single multi-programme checkout resolves Public Group and Private Mentorship items independently", async () => {
+  const db = createMockFirestore({
+    programs: {
+      prog_group: { title: "Scratch Coding Group" },
+      prog_priv: { title: "Fullstack Private Mentorship" },
+    },
+    programInternalStaff: {
+      prog_group: {
+        tutorAssignments: [
+          { tutorId: "tutor_g1", tutorName: "Group Tutor 1", percentage: 40 },
+          { tutorId: "tutor_g2", tutorName: "Group Tutor 2", percentage: 20 },
+        ],
+      },
+      prog_priv: {
+        tutorAssignments: [
+          { tutorId: "tutor_g1", tutorName: "Group Tutor 1", percentage: 50 },
+        ],
+      },
+    },
+    programme_enrollments: {
+      enr_mix_1: {
+        studentDocId: "child_1",
+        programId: "prog_group",
+        programTitle: "Scratch Coding Group",
+        deliveryType: "PUBLIC_GROUP",
+      },
+      enr_mix_2: {
+        studentDocId: "child_2",
+        programId: "prog_priv",
+        programTitle: "Fullstack Private Mentorship",
+        deliveryType: "PRIVATE_MENTORSHIP",
+        tutorId: "tutor_p1",
+        tutorName: "Private Mentor 1",
+        tutorPayoutRate: 35_000,
+        billingCycle: "monthly",
+        agreedFee: 100_000,
+      },
+    },
+    payments: {
+      PAY_BATCH_001: { amount: 150_000, baseAmount: 150_000, status: "PAID" },
+    },
+  });
+
+  // Item 1: Public Group (₦50,000 → 40% = ₦20k to tutor_g1, 20% = ₦10k to tutor_g2)
+  const item1 = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_BATCH_001",
+    itemKey: "enr_mix_1",
+    programmeEnrollmentId: "enr_mix_1",
+    programId: "prog_group",
+    studentId: "child_1",
+    studentName: "Child One",
+    paidAmount: 50_000,
+    paymentSource: "PAYSTACK_PARENT_MULTI_ITEM",
+  });
+
+  // Item 2: Private Mentorship (₦100,000 → fixed ₦35,000 ONLY to tutor_p1, NOT tutor_g1!)
+  const item2 = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_BATCH_001",
+    itemKey: "enr_mix_2",
+    programmeEnrollmentId: "enr_mix_2",
+    programId: "prog_priv",
+    studentId: "child_2",
+    studentName: "Child Two",
+    paidAmount: 100_000,
+    contractAmount: 100_000,
+    paymentSource: "PAYSTACK_PARENT_MULTI_ITEM",
+    paidAt: "2026-05-03T10:00:00.000Z",
+  });
+
+  assert.equal(item1.decision, "PUBLIC_GROUP");
+  assert.equal(item2.decision, "PRIVATE_MENTORSHIP");
+  assert.equal(db._getDoc("staffWallets", "tutor_g1")?.availableBalance, 20_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_g2")?.availableBalance, 10_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_p1")?.availableBalance, 35_000);
+  // Total allocated across both items = ₦65,000; platform retains ₦85,000
+  assert.equal(db._getDoc("payments", "PAY_BATCH_001")?.programmeTutorAllocatedTotal, 65_000);
+  assert.equal(db._getDoc("payments", "PAY_BATCH_001")?.platformRetainedAmount, 85_000);
+});
+
+// ---------------------------------------------------------------------------
+// TEST 6: Partial Private Payments Capped Per Cycle + Renewals Earn Anew
+// ---------------------------------------------------------------------------
+test("Test 6: Partial private instalments are proportional, strictly capped per billing cycle, and renewals earn fresh payout", async () => {
+  const db = createMockFirestore({
+    programs: { prog_ml: { title: "Machine Learning 1-on-1" } },
+    programme_enrollments: {
+      enr_ml: {
+        studentDocId: "stu_ml",
+        programId: "prog_ml",
+        programTitle: "Machine Learning 1-on-1",
+        deliveryType: "PRIVATE_MENTORSHIP",
+        tutorId: "tutor_ml",
+        tutorName: "Dr. Ada",
+        tutorPayoutRate: 25_000,
+        billingCycle: "monthly",
+        agreedFee: 100_000,
+      },
+    },
+    payments: {
+      PAY_INST_1: { amount: 50_000, baseAmount: 50_000, status: "PAID" },
+      PAY_INST_2: { amount: 50_000, baseAmount: 50_000, status: "PAID" },
+      PAY_INST_3_OVER: { amount: 20_000, baseAmount: 20_000, status: "PAID" },
+      PAY_RENEWAL_JUNE: { amount: 100_000, baseAmount: 100_000, status: "PAID" },
+    },
+  });
+
+  // Instalment 1 (₦50,000 of ₦100,000 in May 2026) → ₦12,500
+  const p1 = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_INST_1",
+    programmeEnrollmentId: "enr_ml",
+    programId: "prog_ml",
+    studentId: "stu_ml",
+    paidAmount: 50_000,
+    contractAmount: 100_000,
+    paidAt: "2026-05-05T09:00:00.000Z",
+    paymentSource: "ADMIN_MANUAL",
+  });
+  assert.equal(p1.totalAllocatedAmount, 12_500);
+
+  // Instalment 2 (remaining ₦50,000 in May 2026) → ₦12,500 (cumulative = ₦25,000 exact cap)
+  const p2 = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_INST_2",
+    programmeEnrollmentId: "enr_ml",
+    programId: "prog_ml",
+    studentId: "stu_ml",
+    paidAmount: 50_000,
+    contractAmount: 100_000,
+    paidAt: "2026-05-15T09:00:00.000Z",
+    paymentSource: "ADMIN_MANUAL",
+  });
+  assert.equal(p2.totalAllocatedAmount, 12_500);
+  assert.equal(db._getDoc("staffWallets", "tutor_ml")?.availableBalance, 25_000);
+
+  // Extra 3rd payment in the SAME cycle (May 2026) → strictly ₦0 extra (cycle cap reached)
+  const p3 = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_INST_3_OVER",
+    programmeEnrollmentId: "enr_ml",
+    programId: "prog_ml",
+    studentId: "stu_ml",
+    paidAmount: 20_000,
+    contractAmount: 100_000,
+    paidAt: "2026-05-20T09:00:00.000Z",
+    paymentSource: "ADMIN_MANUAL",
+  });
+  assert.equal(p3.allocated, false);
+  assert.equal(p3.totalAllocatedAmount, 0);
+  assert.equal(db._getDoc("payments", "PAY_INST_3_OVER")?.tutorAllocationStatus, "CYCLE_CAP_REACHED");
+  assert.equal(db._getDoc("staffWallets", "tutor_ml")?.availableBalance, 25_000);
+
+  // Next billing cycle renewal (June 2026) → fresh ₦25,000 payout (wallet reaches ₦50,000)
+  const pRenewal = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_RENEWAL_JUNE",
+    programmeEnrollmentId: "enr_ml",
+    programId: "prog_ml",
+    studentId: "stu_ml",
+    paidAmount: 100_000,
+    contractAmount: 100_000,
+    paidAt: "2026-06-05T09:00:00.000Z",
+    isRenewal: true,
+    paymentSource: "PAYSTACK_WEBHOOK_RENEWAL",
+  });
+  assert.equal(pRenewal.allocated, true);
+  assert.equal(pRenewal.totalAllocatedAmount, 25_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_ml")?.availableBalance, 50_000);
+
+  // Also verify pure helper directly on odd-splitting instalments (3 x ₦33,333.33 / ₦33,333.34)
+  const c1 = calculatePrivateMentorshipTutorPayout({
+    paidAmount: 33_333.33,
+    configuredPayoutRate: 25_000,
+    contractAmount: 100_000,
+    priorCycleCreditedAmount: 0,
+    priorCyclePaidAmount: 0,
+  });
+  const c2 = calculatePrivateMentorshipTutorPayout({
+    paidAmount: 33_333.33,
+    configuredPayoutRate: 25_000,
+    contractAmount: 100_000,
+    priorCycleCreditedAmount: c1.earningAmount,
+    priorCyclePaidAmount: 33_333.33,
+  });
+  const c3 = calculatePrivateMentorshipTutorPayout({
+    paidAmount: 33_333.34,
+    configuredPayoutRate: 25_000,
+    contractAmount: 100_000,
+    priorCycleCreditedAmount: c1.earningAmount + c2.earningAmount,
+    priorCyclePaidAmount: 66_666.66,
+  });
+  assert.equal(Math.round((c1.earningAmount + c2.earningAmount + c3.earningAmount) * 100), 2_500_000);
+});
+
+// ---------------------------------------------------------------------------
+// TEST 7: Duplicate Payment Verification / Webhook Retry Idempotency
+// ---------------------------------------------------------------------------
+test("Test 7: Duplicate verification and webhook retries never double-credit wallets", async () => {
+  const db = createMockFirestore({
+    programs: { prog_ro: { title: "Robotics" } },
+    programme_enrollments: {
+      enr_ro: {
+        studentDocId: "stu_ro",
+        programId: "prog_ro",
+        deliveryType: "PRIVATE_MENTORSHIP",
+        tutorId: "tutor_ro",
+        tutorName: "Tutor Robo",
+        tutorPayoutRate: 40_000,
+        agreedFee: 120_000,
+      },
+    },
+    payments: {
+      PAY_DUP_001: { amount: 120_000, baseAmount: 120_000, status: "PAID" },
+    },
+  });
+
+  const first = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_DUP_001",
+    programmeEnrollmentId: "enr_ro",
+    programId: "prog_ro",
+    studentId: "stu_ro",
+    paidAmount: 120_000,
+    contractAmount: 120_000,
+    paymentSource: "PAYSTACK_VERIFY",
+  });
+
+  const second = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_DUP_001",
+    programmeEnrollmentId: "enr_ro",
+    programId: "prog_ro",
+    studentId: "stu_ro",
+    paidAmount: 120_000,
+    contractAmount: 120_000,
+    paymentSource: "PAYSTACK_WEBHOOK",
+  });
+
+  assert.equal(first.allocated, true);
+  assert.equal(first.alreadyAllocated, false);
+  assert.equal(second.allocated, false);
+  assert.equal(second.alreadyAllocated, true);
+  assert.equal(db._getDoc("staffWallets", "tutor_ro")?.availableBalance, 40_000);
+  assert.equal(db._getAll("programmeTutorEarnings").length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// TEST 8: Refunds and Reversals (Both Public Group & Private Mentorship + Clawback Deficit)
+// ---------------------------------------------------------------------------
+test("Test 8: Reversals deduct public group and private mentorship wallet balances and flag clawback deficits", async () => {
+  const db = createMockFirestore({
+    programs: {
+      prog_pub: { title: "Public Coding" },
+      prog_priv: { title: "Private Coding" },
+    },
+    programInternalStaff: {
+      prog_pub: {
+        tutorAssignments: [
+          { tutorId: "tutor_a", tutorName: "Tutor A", percentage: 60 },
+          { tutorId: "tutor_b", tutorName: "Tutor B", percentage: 20 },
+        ],
+      },
+    },
+    programme_enrollments: {
+      enr_pub: { studentDocId: "s1", programId: "prog_pub", deliveryType: "PUBLIC_GROUP" },
+      enr_priv: {
+        studentDocId: "s2",
+        programId: "prog_priv",
+        deliveryType: "PRIVATE_MENTORSHIP",
+        tutorId: "tutor_c",
+        tutorName: "Tutor C",
+        tutorPayoutRate: 30_000,
+        agreedFee: 100_000,
+      },
+    },
+    payments: {
+      PAY_REV_PUB: { amount: 50_000, baseAmount: 50_000, status: "PAID" },
+      PAY_REV_PRIV: { amount: 100_000, baseAmount: 100_000, status: "PAID" },
+    },
+  });
+
+  await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_REV_PUB",
+    programmeEnrollmentId: "enr_pub",
+    programId: "prog_pub",
+    studentId: "s1",
+    paidAmount: 50_000,
+    paymentSource: "PAYSTACK_VERIFY",
+  });
+  await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_REV_PRIV",
+    programmeEnrollmentId: "enr_priv",
+    programId: "prog_priv",
+    studentId: "s2",
+    paidAmount: 100_000,
+    contractAmount: 100_000,
+    paymentSource: "PAYSTACK_VERIFY",
+  });
+
+  // Simulate Tutor C already withdrew ₦20,000 of their ₦30,000 (leaving ₦10,000 available)
+  await db.collection("staffWallets").doc("tutor_c").set({ availableBalance: 10_000 }, { merge: true });
+
+  // Reverse Public Group payment
+  const revPub = await reverseProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_REV_PUB",
+    reason: "Paystack chargeback",
+    actorUid: "admin_1",
+  });
+  assert.equal(revPub.reversedCount, 2);
+  assert.equal(revPub.totalReversedAmount, 40_000);
+  assert.equal(revPub.totalClawbackDeficit, 0);
+  assert.equal(db._getDoc("staffWallets", "tutor_a")?.availableBalance, 0);
+  assert.equal(db._getDoc("staffWallets", "tutor_a")?.publicGroupEarnedTotal, 0);
+  assert.equal(db._getDoc("staffWallets", "tutor_b")?.availableBalance, 0);
+
+  // Reverse Private Mentorship payment → ₦20,000 clawback deficit flagged
+  const revPriv = await reverseProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_REV_PRIV",
+    reason: "Parent refund",
+    actorUid: "admin_1",
+  });
+  assert.equal(revPriv.reversedCount, 1);
+  assert.equal(revPriv.totalReversedAmount, 30_000);
+  assert.equal(revPriv.totalClawbackDeficit, 20_000);
+  assert.equal(revPriv.flaggedTutors.length, 1);
+  assert.equal(revPriv.flaggedTutors[0].tutorId, "tutor_c");
+  assert.equal(db._getDoc("staffWallets", "tutor_c")?.availableBalance, 0);
+  assert.equal(db._getDoc("staffWallets", "tutor_c")?.privateMentorshipEarnedTotal, 0);
+  assert.equal(db._getDoc("staffWallets", "tutor_c")?.clawbackDeficit, 20_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_c")?.requiresFinancialReview, true);
+
+  // Pure wallet reversal adjustment sanity check
+  const adj = computeWalletReversalAdjustment({
+    currentAvailableBalance: 5_000,
+    currentLifetimeEarned: 30_000,
+    currentProgrammeEarnedTotal: 30_000,
+    currentPublicGroupEarnedTotal: 0,
+    currentPrivateMentorshipEarnedTotal: 30_000,
+    allocationModel: "PRIVATE_FIXED_CYCLE",
+    reversalAmount: 20_000,
+  });
+  assert.equal(adj.nextAvailableBalance, 0);
+  assert.equal(adj.clawbackDeficit, 15_000);
+  assert.equal(adj.requiresFinancialReview, true);
+});
+
+// ---------------------------------------------------------------------------
+// TEST 9: Programme-Isolated Tutor Reassignment + Audited Reallocation
+// ---------------------------------------------------------------------------
+test("Test 9: Reassigning tutor on Programme 1 preserves Programme 2 and audited reallocation preserves immutable ledger history", async () => {
+  const db = createMockFirestore({
+    users: {
+      tutor_old: { name: "Tutor Old", email: "old@jaystarbliss.com" },
+      tutor_new: { name: "Tutor New", email: "new@jaystarbliss.com" },
+      tutor_other: { name: "Tutor Other", email: "other@jaystarbliss.com" },
+    },
+    programs: {
+      prog_1: { title: "Web Development" },
+      prog_2: { title: "Data Science" },
+    },
+    individualStudents: {
+      stu_re: {
+        fullName: "Tolu Ade",
+        currentBillableProgramId: "prog_1",
+        enrolledPrograms: [
+          {
+            programId: "prog_1",
+            programTitle: "Web Development",
+            programmeEnrollmentId: "enr_re_1",
+            deliveryType: "PRIVATE_MENTORSHIP",
+            tutorId: "tutor_old",
+            tutorName: "Tutor Old",
+            tutorPayoutRate: 25_000,
+          },
+          {
+            programId: "prog_2",
+            programTitle: "Data Science",
+            programmeEnrollmentId: "enr_re_2",
+            deliveryType: "PRIVATE_MENTORSHIP",
+            tutorId: "tutor_other",
+            tutorName: "Tutor Other",
+            tutorPayoutRate: 30_000,
+          },
+        ],
+      },
+    },
+    programme_enrollments: {
+      enr_re_1: {
+        studentDocId: "stu_re",
+        programId: "prog_1",
+        programTitle: "Web Development",
+        deliveryType: "PRIVATE_MENTORSHIP",
+        tutorId: "tutor_old",
+        tutorName: "Tutor Old",
+        tutorPayoutRate: 25_000,
+        agreedFee: 100_000,
+      },
+      enr_re_2: {
+        studentDocId: "stu_re",
+        programId: "prog_2",
+        programTitle: "Data Science",
+        deliveryType: "PRIVATE_MENTORSHIP",
+        tutorId: "tutor_other",
+        tutorName: "Tutor Other",
+        tutorPayoutRate: 30_000,
+        agreedFee: 110_000,
+      },
+    },
+    payments: {
+      PAY_REALLOC_1: {
+        amount: 100_000,
+        baseAmount: 100_000,
+        programmeEnrollmentId: "enr_re_1",
+        programId: "prog_1",
+        studentId: "stu_re",
+        studentName: "Tolu Ade",
+        status: "PAID",
+      },
+    },
+  });
+
+  // Initial allocation credits Tutor Old (₦25,000)
+  await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_REALLOC_1",
+    programmeEnrollmentId: "enr_re_1",
+    programId: "prog_1",
+    studentId: "stu_re",
+    studentName: "Tolu Ade",
+    paidAmount: 100_000,
+    contractAmount: 100_000,
+    paymentSource: "PAYSTACK_VERIFY",
+  });
+  assert.equal(db._getDoc("staffWallets", "tutor_old")?.availableBalance, 25_000);
+
+  // Reassign Programme 1 to Tutor New @ ₦28,000/cycle
+  const upd = await updateProgrammeEnrollmentTutorAssignment(db, {
+    studentId: "stu_re",
+    programmeEnrollmentId: "enr_re_1",
+    programId: "prog_1",
+    deliveryType: "PRIVATE_MENTORSHIP",
+    tutorId: "tutor_new",
+    tutorPayoutRate: 28_000,
+    notes: "Switched primary web mentor",
+    actorUid: "admin_1",
+    actorName: "Super Admin",
+  });
+  assert.equal(upd.updated, true);
+  assert.equal(upd.otherProgrammesPreserved, true);
+
+  // Programme 2 MUST remain completely untouched!
+  assert.equal(db._getDoc("programme_enrollments", "enr_re_2")?.tutorId, "tutor_other");
+  assert.equal(db._getDoc("programme_enrollments", "enr_re_2")?.tutorPayoutRate, 30_000);
+  const stuAfter = db._getDoc("individualStudents", "stu_re");
+  const prog2Entry = stuAfter.enrolledPrograms.find((p) => p.programId === "prog_2");
+  assert.equal(prog2Entry.tutorId, "tutor_other");
+  assert.equal(prog2Entry.tutorPayoutRate, 30_000);
+
+  // Audited reallocation reverses old row (keeping it as REVERSED) and creates a fresh row for Tutor New
+  const realloc = await reallocatePaymentTutorEarnings(db, {
+    paymentReference: "PAY_REALLOC_1",
+    reason: "Correct tutor assignment on May invoice",
+    actorUid: "admin_1",
+    actorName: "Super Admin",
+  });
+
+  assert.equal(realloc.reversal.reversedCount, 1);
+  assert.equal(realloc.allocation.allocated, true);
+  assert.equal(realloc.allocation.totalAllocatedAmount, 28_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_old")?.availableBalance, 0);
+  assert.equal(db._getDoc("staffWallets", "tutor_new")?.availableBalance, 28_000);
+
+  // Ledger history retains BOTH the REVERSED original record and the new APPROVED record
+  const ledgerRows = db._getAll("programmeTutorEarnings");
+  assert.equal(ledgerRows.length, 2);
+  assert.equal(ledgerRows.filter((r) => r.status === "REVERSED" && r.tutorId === "tutor_old").length, 1);
+  assert.equal(
+    ledgerRows.filter(
+      (r) =>
+        r.status === "APPROVED" &&
+        r.tutorId === "tutor_new" &&
+        r.reallocationGroupId === realloc.reallocationGroupId
+    ).length,
+    1
+  );
+
+  // Admin audit log recorded
+  const auditLogs = db._getAll("adminAuditLogs");
+  assert.ok(auditLogs.some((l) => l.action === "UPDATE_PROGRAMME_TUTOR_ASSIGNMENT"));
+  assert.ok(auditLogs.some((l) => l.action === "REALLOCATE_PAYMENT_TUTOR_EARNINGS"));
+});
+
+// ---------------------------------------------------------------------------
+// TEST 10: Legacy Single-Programme Fallback vs Multi-Programme Blocking + School Isolation
+// ---------------------------------------------------------------------------
+test("Test 10: Legacy single-programme records resolve cleanly, multi-programme legacy tutorId is blocked from leaking, and school payments stay isolated", () => {
+  // 10A. Single-programme unambiguous legacy student resolves cleanly
+  const legacySingleStudent = {
+    fullName: "Legacy Single Scholar",
+    programId: "prog_legacy_1",
+    programTitle: "Frontend Mastery",
+    deliveryType: "PRIVATE_MENTORSHIP",
+    tutorId: "tutor_legacy",
+    tutorName: "Legacy Mentor",
+    tutorPayoutRate: 18_000,
+    billingCycle: "monthly",
+  };
+  const singleDecision = resolveAuthoritativeTutorAllocation({
+    programId: "prog_legacy_1",
+    programTitle: "Frontend Mastery",
+    paidAmount: 60_000,
+    contractAmount: 60_000,
+    studentDoc: legacySingleStudent,
+    knownEnrolmentCount: 1,
+  });
+  assert.equal(singleDecision.decision, "PRIVATE_MENTORSHIP");
+  assert.equal(singleDecision.totalAllocatedAmount, 18_000);
+  assert.equal(singleDecision.allocations[0].tutorId, "tutor_legacy");
+  assert.equal(singleDecision.privateAssignment?.source, "LEGACY_SINGLE_PROGRAMME_STUDENT");
+
+  // 10B. Multi-programme student with ONLY top-level generic tutorId must NOT leak across programmes!
+  const legacyMultiStudent = {
+    fullName: "Multi Programme Scholar",
+    tutorId: "tutor_from_prog_1",
+    tutorName: "Tutor From Programme 1",
+    tutorPayoutRate: 20_000,
+    selectedProgramIds: ["prog_1", "prog_2"],
+    enrolledPrograms: [
+      { programId: "prog_1", deliveryType: "PRIVATE_MENTORSHIP", tutorId: "tutor_from_prog_1", tutorPayoutRate: 20_000 },
+      { programId: "prog_2", deliveryType: "PRIVATE_MENTORSHIP" }, // No programme-specific tutor!
     ],
-    staff: [
-      { id: 'tutor_a', name: 'Tutor A', email: 'a@example.com' },
-      { id: 'tutor_b', name: 'Tutor B', email: 'b@example.com' },
+  };
+  const multiDecision = resolveAuthoritativeTutorAllocation({
+    programId: "prog_2",
+    paidAmount: 80_000,
+    studentDoc: legacyMultiStudent,
+    knownEnrolmentCount: 2,
+  });
+  assert.equal(multiDecision.decision, "NO_VALID_PRIVATE_TUTOR");
+  assert.equal(multiDecision.requiresAdminReview, true);
+  assert.equal(multiDecision.totalAllocatedAmount, 0);
+  assert.equal(multiDecision.allocations.length, 0);
+
+  // 10C. School-funded payments are completely excluded from programme/private splits
+  const schoolDecision = resolveAuthoritativeTutorAllocation({
+    isSchoolPayment: true,
+    billingSource: "SCHOOL_FUNDED",
+    programId: "prog_legacy_1",
+    paidAmount: 250_000,
+    studentDoc: legacySingleStudent,
+    publicGroupTutorAssignments: [{ tutorId: "tutor_a", tutorName: "Tutor A", percentage: 50 }],
+  });
+  assert.equal(schoolDecision.decision, "SCHOOL_EXCLUDED");
+  assert.equal(schoolDecision.requiresAdminReview, false);
+  assert.equal(schoolDecision.totalAllocatedAmount, 0);
+  assert.equal(schoolDecision.allocations.length, 0);
+
+  // 10D. Summary report cleanly separates public group, private mentorship, and school/direct totals
+  const report = summarizeProgrammeTutorEarnings({
+    programs: [
+      {
+        id: "prog_1",
+        title: "Web Dev",
+        fee: 100_000,
+        tutorAssignments: [{ tutorId: "t1", tutorName: "T1", percentage: 40 }],
+      },
     ],
     earnings: [
       {
-        id: 'prog_earn_REF1_tutor_a',
-        paymentReference: 'REF1',
-        programId: 'prog-web',
-        programTitle: 'Web Dev Track',
-        tutorId: 'tutor_a',
-        tutorName: 'Tutor A',
-        percentage: 50,
-        earningAmount: 5000,
-        grossPaymentAmount: 10000,
-        status: 'APPROVED',
+        id: "e1",
+        paymentReference: "REF1",
+        programId: "prog_1",
+        programTitle: "Web Dev",
+        tutorId: "t1",
+        tutorName: "T1",
+        grossPaymentAmount: 100_000,
+        percentage: 40,
+        earningAmount: 40_000,
+        allocationModel: "PUBLIC_GROUP_PERCENTAGE",
+        payoutMethod: "PERCENTAGE",
+        deliveryMode: "PUBLIC_GROUP",
+        status: "APPROVED",
       },
       {
-        id: 'prog_earn_REF1_tutor_b',
-        paymentReference: 'REF1',
-        programId: 'prog-web',
-        programTitle: 'Web Dev Track',
-        tutorId: 'tutor_b',
-        tutorName: 'Tutor B',
-        percentage: 30,
-        earningAmount: 3000,
-        grossPaymentAmount: 10000,
-        status: 'APPROVED',
-      },
-      {
-        id: 'prog_earn_REF2_tutor_a',
-        paymentReference: 'REF2',
-        programId: 'prog-web',
-        programTitle: 'Web Dev Track',
-        tutorId: 'tutor_a',
-        tutorName: 'Tutor A',
-        percentage: 50,
-        earningAmount: 5000,
-        grossPaymentAmount: 10000,
-        status: 'REVERSED',
+        id: "e2",
+        paymentReference: "REF2",
+        programId: "prog_1",
+        programTitle: "Web Dev",
+        studentId: "s9",
+        studentName: "Private Student",
+        tutorId: "t2",
+        tutorName: "T2",
+        grossPaymentAmount: 100_000,
+        percentage: 0,
+        configuredPayoutRate: 25_000,
+        earningAmount: 25_000,
+        allocationModel: "PRIVATE_FIXED_CYCLE",
+        payoutMethod: "FIXED_PER_CYCLE",
+        deliveryMode: "PRIVATE_MENTORSHIP",
+        billingCycle: "monthly",
+        status: "APPROVED",
       },
     ],
     legacyPayments: [
-      // This payment was already allocated via programme split -> must NOT be counted as school/direct
-      { id: 'REF1', reference: 'REF1', status: 'PAID', tutorId: 'tutor_a', baseAmount: 10000, programmeTutorEarningsAllocated: true },
-      // Separate school/direct payment -> MUST be counted under schoolBasedAndDirectTotal
-      { id: 'SCH1', reference: 'SCH1', status: 'PAID', tutorId: 'tutor_a', baseAmount: 40000 },
+      { id: "REF1", reference: "REF1", status: "PAID", amount: 100_000, programmeTutorEarningsAllocated: true },
+      { id: "REF2", reference: "REF2", status: "PAID", amount: 100_000, programmeTutorEarningsAllocated: true },
+      { id: "SCH1", reference: "SCH1", status: "PAID", amount: 150_000, tutorId: "t3", tutorName: "School Tutor" },
+      { id: "HOLD1", reference: "HOLD1", status: "PAID", amount: 90_000, tutorAllocationStatus: "REQUIRES_ADMIN_REVIEW", unallocatedTutorFundsHeld: true },
     ],
   });
 
-  assert.equal(summary.programmeBasedTotal, 8000);
-  assert.equal(summary.programmeReversedTotal, 5000);
-  assert.equal(summary.schoolBasedAndDirectTotal, 40000);
-  assert.equal(summary.configuredProgrammesCount, 1);
-  assert.equal(summary.activeProgrammeEnrolmentCount, 1);
+  assert.equal(report.publicGroupProgrammeTotal, 40_000);
+  assert.equal(report.privateMentorshipTotal, 25_000);
+  assert.equal(report.programmeBasedTotal, 65_000);
+  assert.equal(report.schoolBasedAndDirectTotal, 150_000);
+  assert.equal(report.pendingReviewPaymentsCount, 1);
 
-  const tutorA = summary.perTutor.find((t) => t.tutorId === 'tutor_a');
-  assert.ok(tutorA);
-  assert.equal(tutorA.programmeTotalGenerated, 5000);
-  assert.equal(tutorA.programmeReversedAmount, 5000);
-  assert.equal(tutorA.schoolAndDirectTotal, 40000);
+  // Verify billing cycle key helper & explicit delivery mode helper behave deterministically
+  assert.equal(
+    buildBillingCycleKey({ billingCycle: "monthly", paidAt: "2026-05-12T00:00:00Z" }),
+    "monthly_2026-05"
+  );
+  assert.equal(
+    resolveAuthoritativeDeliveryMode({ explicitDeliveryMode: "Online" }),
+    "AMBIGUOUS"
+  );
+  assert.equal(
+    resolvePrivateEnrolmentTutorAssignment({
+      programmeEnrollment: { tutorId: "t1", tutorExplicitlyUnassigned: false, tutorAssignmentStatus: "INACTIVE" },
+    }),
+    null
+  );
 });

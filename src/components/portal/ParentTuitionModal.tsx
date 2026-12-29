@@ -17,7 +17,11 @@ export interface UnifiedParentStudent {
   parentEmail: string;
   parentPhone: string;
   plan: string;
+  programId?: string;
   amount: number;
+  standardCatalogFee?: number;
+  feeSource?: string;
+  isCustomAgreement?: boolean;
   cycle: 'monthly' | 'termly' | 'annual';
   teachingMode: string;
   tutorId?: string;
@@ -148,6 +152,20 @@ export const ParentTuitionModal: React.FC<ParentTuitionModalProps> = ({
       const effectivePlanName = plan.trim();
       const accountResult = await provisionParentAndChild();
 
+      const matchedProgram = programs.find(
+        (p) =>
+          (student.programId && p.id === student.programId) ||
+          p.name.trim().toLowerCase() === effectivePlanName.toLowerCase()
+      );
+      const resolvedProgramId = matchedProgram?.id || student.programId || '';
+      const resolvedDeliveryType = teachingMode.toLowerCase().includes('private')
+        ? 'PRIVATE_MENTORSHIP'
+        : teachingMode.toLowerCase().includes('school')
+          ? 'SCHOOL_COHORT'
+          : 'PUBLIC_GROUP';
+      const existingPaid = Math.max(0, Number(student.amountPaid || 0));
+      const newRemainingBalance = Math.max(0, parsedAmount - existingPaid);
+
       const updatePayload: Record<string, any> = {
         fullName: studentName.trim(),
         studentName: studentName.trim(),
@@ -158,9 +176,23 @@ export const ParentTuitionModal: React.FC<ParentTuitionModalProps> = ({
         plan: effectivePlanName,
         track: effectivePlanName,
         courseName: effectivePlanName,
+        programTitle: effectivePlanName,
+        programName: effectivePlanName,
+        ...(resolvedProgramId ? { programId: resolvedProgramId, currentBillableProgramId: resolvedProgramId } : {}),
+        currentBillableProgramTitle: effectivePlanName,
         amount: parsedAmount,
         tuitionFee: parsedAmount,
+        agreedFee: parsedAmount,
+        approvedFee: parsedAmount,
+        fee: parsedAmount,
+        parentAgreedFee: parsedAmount,
+        agreedFeeSetByAdmin: true,
+        agreedFeeConfigured: true,
+        feeAgreementSource: 'ADMIN_CUSTOM',
+        remainingBalance: newRemainingBalance,
         cycle,
+        billingCycle: cycle,
+        deliveryType: resolvedDeliveryType,
         teachingMode,
         mode: teachingMode,
         status,
@@ -170,21 +202,78 @@ export const ParentTuitionModal: React.FC<ParentTuitionModalProps> = ({
 
       if (tutorId) {
         updatePayload.tutorId = tutorId;
+        updatePayload.assignedTutorId = tutorId;
         updatePayload.tutorName = assignedTutor?.name || '';
+        updatePayload.assignedTutorName = assignedTutor?.name || '';
         updatePayload.tutorPayoutRate = Number.isFinite(parsedPayout) ? parsedPayout : 0;
       } else {
         updatePayload.tutorId = null;
+        updatePayload.assignedTutorId = null;
         updatePayload.tutorName = null;
+        updatePayload.assignedTutorName = null;
         updatePayload.tutorPayoutRate = 0;
       }
 
-      // The admin endpoint establishes the parent/auth relationship. These writes only
-      // persist the actual programme, fee and tutor configuration, and failures are surfaced.
-      await Promise.all([
-        setDoc(doc(db, 'individualStudents', student.id), updatePayload, { merge: true }),
-        setDoc(doc(db, 'students', student.id), updatePayload, { merge: true }),
-        setDoc(doc(db, 'enrollment_requests', student.id), updatePayload, { merge: true })
-      ]);
+      // Only update collections where this student already has a document (never create ghost docs in other collections!)
+      const targetCollections: Array<'individualStudents' | 'students' | 'enrollment_requests'> = [
+        'individualStudents',
+        'students',
+        'enrollment_requests',
+      ];
+      const existingSnaps = await Promise.all(
+        targetCollections.map(async (colName) => ({
+          colName,
+          snap: await getDoc(doc(db, colName, student.id)).catch(() => null),
+        }))
+      );
+      const existingTargets = existingSnaps.filter((entry) => entry.snap?.exists());
+      if (existingTargets.length > 0) {
+        await Promise.all(
+          existingTargets.map(({ colName }) =>
+            setDoc(doc(db, colName, student.id), updatePayload, { merge: true })
+          )
+        );
+      } else {
+        const primaryCollection =
+          student.source === 'students' || student.source === 'individualStudents'
+            ? student.source
+            : 'individualStudents';
+        await setDoc(doc(db, primaryCollection, student.id), updatePayload, { merge: true });
+      }
+
+      // Synchronize canonical programme_enrollments, embedded enrolledPrograms & billingSubscriptions
+      await billingPost<any>('billing-admin', {
+        action: 'update_programme_fee_agreement',
+        parentId: student.parentId || student.parentUid || accountResult?.parentUid || undefined,
+        childId: student.id,
+        programId: resolvedProgramId || undefined,
+        programName: effectivePlanName,
+        newAgreedFee: parsedAmount,
+        useCatalogDefault: false,
+        effectiveScope: 'CURRENT_PERIOD',
+        deliveryType: resolvedDeliveryType,
+        teachingMode,
+        tutorId: tutorId || undefined,
+        tutorName: assignedTutor?.name || undefined,
+        cycle,
+      }).catch((syncErr) => {
+        console.warn('[ParentTuitionModal] Fee agreement sync warning:', syncErr);
+      });
+
+      await billingPost<any>('billing-admin', {
+        action: 'update_programme_tutor_assignment',
+        studentId: student.id,
+        programId: resolvedProgramId || undefined,
+        programTitle: effectivePlanName,
+        deliveryType: resolvedDeliveryType === 'PRIVATE_MENTORSHIP' ? 'PRIVATE_MENTORSHIP' : 'PUBLIC_GROUP',
+        tutorId: tutorId || null,
+        tutorName: assignedTutor?.name || null,
+        tutorPayoutRate: Number.isFinite(parsedPayout) && parsedPayout > 0 ? parsedPayout : 0,
+        billingCycle: cycle,
+        notes: 'Updated via Parent Tuition Modal',
+      }).catch((assignErr) => {
+        console.warn('[ParentTuitionModal] Programme tutor assignment sync warning:', assignErr);
+      });
 
       await onSaved();
       if (accountResult.temporaryPassword) {
@@ -303,11 +392,23 @@ export const ParentTuitionModal: React.FC<ParentTuitionModalProps> = ({
           updatedAt: serverTimestamp()
         };
 
-        await Promise.all([
-          setDoc(doc(db, 'individualStudents', student.id), studentUpdate, { merge: true }),
-          setDoc(doc(db, 'students', student.id), studentUpdate, { merge: true }),
-          setDoc(doc(db, 'enrollment_requests', student.id), studentUpdate, { merge: true })
-        ]);
+        const paymentTargetCols: Array<'individualStudents' | 'students' | 'enrollment_requests'> = [
+          'individualStudents',
+          'students',
+          'enrollment_requests',
+        ];
+        const paymentSnaps = await Promise.all(
+          paymentTargetCols.map(async (colName) => ({
+            colName,
+            snap: await getDoc(doc(db, colName, student.id)).catch(() => null),
+          }))
+        );
+        const existingPayCols = paymentSnaps.filter((entry) => entry.snap?.exists());
+        await Promise.all(
+          existingPayCols.map(({ colName }) =>
+            setDoc(doc(db, colName, student.id), studentUpdate, { merge: true })
+          )
+        );
       }
 
       await generatePdfReceipt({

@@ -61,7 +61,7 @@ test('Test 1: Promotional Banner CTA resolves catalog, individual program, inter
   const catalogDest = resolvePromotionCtaDestination(catalogPromo);
   assert.ok(catalogDest);
   assert.equal(catalogDest.isExternal, false);
-  assert.equal(catalogDest.href, '/programs?tab=catalog');
+  assert.equal(catalogDest.href, '/programs?tab=catalog#catalog-section');
 
   const programPromo = normalizePromotionRecord('promo-prog', {
     title: 'Robotics Bootcamp',

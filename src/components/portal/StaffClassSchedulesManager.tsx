@@ -64,11 +64,13 @@ import {
   canTutorManageSchedule,
   deleteScheduleWithScope,
   formatDateKeyFriendly,
+  getDateKeyInTimeZone,
   getLagosDateKey,
   getLagosDayOfWeek,
   getLagosNowParts,
   getMondayDateKey,
   isHistoricalOccurrence,
+  isScheduleVisibleToNonAdmin,
   loadSchedulingDirectory,
   normalizeScheduleWithAuthoritativeStatus,
   planScheduleDeletion,
@@ -76,6 +78,7 @@ import {
   updateScheduleMeetingLinkWithScope,
   validateMeetingLink,
 } from '../../lib/scheduleEngine';
+import { useTimeZone } from '../../contexts/TimeZoneContext';
 
 export type Schedule = CalendarScheduleItem & {
   id: string;
@@ -192,6 +195,7 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
   onBroadcastLiveLink,
 }) => {
   const { toast } = useToast();
+  const { effectiveTimeZone } = useTimeZone();
   const effective = getEffectiveAuth();
   const [rows, setRows] = useState<Schedule[]>([]);
   const [loading, setLoading] = useState(true);
@@ -204,7 +208,9 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
 
   // View & Filter State
   const [viewMode, setViewMode] = useState<'CALENDAR' | 'LIST'>('CALENDAR');
-  const [selectedDateKey, setSelectedDateKey] = useState<string>(() => getLagosNowParts().dateKey);
+  const [selectedDateKey, setSelectedDateKey] = useState<string>(() =>
+    getDateKeyInTimeZone(new Date(), effectiveTimeZone)
+  );
   const [selectedSchoolTab, setSelectedSchoolTab] = useState<string>(initialSchoolFilter);
   const [selectedPrivateStudentId, setSelectedPrivateStudentId] = useState<string>('ALL');
   const [selectedProgramFilter, setSelectedProgramFilter] = useState<string>('ALL');
@@ -401,9 +407,12 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
       let apiOk = false;
       if (token) {
         try {
-          const r = await fetch('/.netlify/functions/class-schedules', {
-            headers: { Authorization: `Bearer ${token}` },
-          });
+          const r = await fetch(
+            `/.netlify/functions/class-schedules?viewerTimeZone=${encodeURIComponent(effectiveTimeZone)}`,
+            {
+              headers: { Authorization: `Bearer ${token}` },
+            }
+          );
           if (r.ok) {
             const data = await r.json();
             if (Array.isArray(data?.schedules)) {
@@ -469,15 +478,17 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
         authorizedSchools: resolvedSchools,
       };
 
+      const lagosNow = getLagosNowParts();
       const nameLower = rawName.toLowerCase().trim();
       const authorizedRows = Array.from(mergedMap.values())
         .filter((s) => {
+          if (!isScheduleVisibleToNonAdmin(s)) return false;
           if (uid && (s.tutorId === uid || s.createdByUid === uid)) return true;
           if (nameLower && s.tutorName && s.tutorName.toLowerCase().trim() === nameLower) return true;
           return canTutorManageSchedule(s, enhancedScope);
         })
         .map((s) => ({
-          ...normalizeScheduleWithAuthoritativeStatus(s),
+          ...normalizeScheduleWithAuthoritativeStatus(s, lagosNow, effectiveTimeZone),
           attendanceRecorded: recordedScheduleIds.has(s.id),
         }));
 
@@ -492,7 +503,7 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
 
   useEffect(() => {
     void load();
-  }, [tutorId, tutorName, effective.effectiveUid, effective.effectiveName]);
+  }, [tutorId, tutorName, effective.effectiveUid, effective.effectiveName, effectiveTimeZone]);
 
   // Available programmes across loaded rows
   const availableProgramFilterOptions = useMemo(() => {

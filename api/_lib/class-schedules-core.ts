@@ -1,12 +1,15 @@
 import {
   addDaysToDateKey,
   getLagosNowParts,
+  isConflictedSchedule,
+  isScheduleVisibleToNonAdmin,
   isValidDateKey,
   isValidScheduleStatus,
   normalizeScheduleForViewer,
   type NormalizedScheduleRecord,
   type ScheduleViewerScope,
 } from "./schedule-link-planner.ts";
+import { ORG_DEFAULT_TIME_ZONE, normalizeIanaTimeZone } from "./timezone-core.ts";
 
 export interface StudentMatchIdentity {
   ids: Set<string>;
@@ -101,6 +104,18 @@ export function canTutorAccessScheduleRecord(
   if (record.tutorId && identity.ids.has(String(record.tutorId))) return true;
   if (record.staffId && identity.ids.has(String(record.staffId))) return true;
   if (record.assignedTutorId && identity.ids.has(String(record.assignedTutorId))) return true;
+  if (
+    Array.isArray(record.tutorIds) &&
+    record.tutorIds.some((tid: unknown) => identity.ids.has(String(tid || "")))
+  ) {
+    return true;
+  }
+  if (
+    Array.isArray(record.coTutorIds) &&
+    record.coTutorIds.some((tid: unknown) => identity.ids.has(String(tid || "")))
+  ) {
+    return true;
+  }
   if (record.createdByUid && identity.ids.has(String(record.createdByUid))) return true;
   if (record.createdBy && identity.ids.has(String(record.createdBy))) return true;
   if (record.tutorName && identity.names.has(normStr(record.tutorName))) return true;
@@ -183,6 +198,8 @@ export function matchesStudentIdentityRecord(
 
 export interface ViewerFilterInput {
   viewerRole: ScheduleViewerScope;
+  viewerTimeZone?: string;
+  includeConflicted?: boolean;
   uid: string;
   userEmail?: string;
   rawRecords: Array<Record<string, any>>;
@@ -207,7 +224,9 @@ export interface ViewerFilterInput {
 
 export interface ViewerFilterResult {
   schedules: NormalizedScheduleRecord[];
+  conflictedSchedules: NormalizedScheduleRecord[];
   allMatchedNormalized: NormalizedScheduleRecord[];
+  effectiveTimeZone: string;
   pagination: {
     limit: number;
     hasMore: boolean;
@@ -218,16 +237,24 @@ export interface ViewerFilterResult {
 }
 
 /**
- * Pure filtering, parent/child matching, authoritative Lagos normalization, deduplication,
- * deterministic sorting, and cursor pagination across ALL authorized portal roles.
+ * Pure filtering, parent/child matching, authoritative absolute-instant normalization,
+ * viewer time-zone projection, conflict isolation, deduplication, deterministic sorting,
+ * and cursor pagination across ALL authorized portal roles.
+ *
+ * Conflict-safety guarantee:
+ * - Non-admin viewers (STUDENT, INDIVIDUAL_STUDENT, PARENT, SCHOOL, TUTOR active calendar)
+ *   NEVER receive CONFLICTED, DRAFT, or PENDING_CONFIRMATION records in `schedules`.
+ * - Admins receive `conflictedSchedules` separately for the Conflict Resolution Centre,
+ *   and may optionally include them in `schedules` via `includeConflicted: true`.
  */
 export function filterAndNormalizeSchedulesForViewer(
   input: ViewerFilterInput
 ): ViewerFilterResult {
   const now = input.now || new Date();
-  const lagosNow = getLagosNowParts(now);
+  const viewerTimeZone = normalizeIanaTimeZone(input.viewerTimeZone, ORG_DEFAULT_TIME_ZONE);
   const lockedChildSet = input.lockedChildIds || new Set<string>();
   const dedupMap = new Map<string, NormalizedScheduleRecord>();
+  const conflictedMap = new Map<string, NormalizedScheduleRecord>();
 
   const fromDate =
     input.fromDate && isValidDateKey(input.fromDate) ? String(input.fromDate).trim() : "";
@@ -259,7 +286,11 @@ export function filterAndNormalizeSchedulesForViewer(
       if (
         allowed &&
         input.adminFilters?.tutorId &&
-        String(r.tutorId || "") !== input.adminFilters.tutorId
+        String(r.tutorId || "") !== input.adminFilters.tutorId &&
+        !(
+          Array.isArray(r.tutorIds) &&
+          r.tutorIds.map(String).includes(input.adminFilters.tutorId)
+        )
       ) {
         allowed = false;
       }
@@ -308,25 +339,61 @@ export function filterAndNormalizeSchedulesForViewer(
 
     const normalized = normalizeScheduleForViewer(r, {
       viewerScope: input.viewerRole,
-      nowOrLagos: lagosNow,
+      viewerTimeZone,
+      nowOrLagos: now,
       matchedChildIds,
       matchedChildNames,
     });
 
-    if (fromDate && (!normalized.date || normalized.date < fromDate)) continue;
-    if (toDate && (!normalized.date || normalized.date > toDate)) continue;
+    const isConflictedOrPending =
+      isConflictedSchedule(normalized) || Boolean(normalized.hasPendingConflict);
+
+    // Collect admin conflict queue records before active filtering
+    if (input.viewerRole === "ADMIN" && isConflictedOrPending) {
+      conflictedMap.set(normalized.id, normalized);
+    }
+
+    // Strict conflict isolation: non-admin viewers NEVER see CONFLICTED/DRAFT/PENDING_CONFIRMATION in active calendars
+    if (input.viewerRole !== "ADMIN" && !isScheduleVisibleToNonAdmin(normalized)) {
+      continue;
+    }
+
+    // For admins, exclude CONFLICTED/DRAFT from active schedule list unless explicitly requested or filtered
+    if (
+      input.viewerRole === "ADMIN" &&
+      !input.includeConflicted &&
+      statusFilter !== "CONFLICTED" &&
+      statusFilter !== "DRAFT" &&
+      statusFilter !== "PENDING_CONFIRMATION" &&
+      !isScheduleVisibleToNonAdmin(normalized)
+    ) {
+      continue;
+    }
+
+    // Filter date bounds using viewer-local displayDate so cross-midnight sessions appear on the right viewer date
+    const effectiveFilterDate = normalized.displayDate || normalized.date;
+    if (fromDate && (!effectiveFilterDate || effectiveFilterDate < fromDate)) continue;
+    if (toDate && (!effectiveFilterDate || effectiveFilterDate > toDate)) continue;
     if (statusFilter && normalized.status !== statusFilter) continue;
 
     dedupMap.set(normalized.id, normalized);
   }
 
-  const allMatchedNormalized = Array.from(dedupMap.values()).sort((a, b) => {
-    const cmpDate = (a.date || "").localeCompare(b.date || "");
+  const sortChronologically = (a: NormalizedScheduleRecord, b: NormalizedScheduleRecord) => {
+    if (a.startAtIso && b.startAtIso && a.startAtIso !== b.startAtIso) {
+      return a.startAtIso.localeCompare(b.startAtIso);
+    }
+    const cmpDate = (a.displayDate || a.date || "").localeCompare(b.displayDate || b.date || "");
     if (cmpDate !== 0) return cmpDate;
-    const cmpTime = (a.startTime || "").localeCompare(b.startTime || "");
+    const cmpTime = (a.displayStartTime || a.startTime || "").localeCompare(
+      b.displayStartTime || b.startTime || ""
+    );
     if (cmpTime !== 0) return cmpTime;
     return a.id.localeCompare(b.id);
-  });
+  };
+
+  const allMatchedNormalized = Array.from(dedupMap.values()).sort(sortChronologically);
+  const conflictedSchedules = Array.from(conflictedMap.values()).sort(sortChronologically);
 
   const clampedLimit = Math.max(1, Math.min(500, Number(input.limit || 250)));
   let startIndex = 0;
@@ -341,7 +408,9 @@ export function filterAndNormalizeSchedulesForViewer(
 
   return {
     schedules: page,
+    conflictedSchedules,
     allMatchedNormalized,
+    effectiveTimeZone: viewerTimeZone,
     pagination: {
       limit: clampedLimit,
       hasMore,

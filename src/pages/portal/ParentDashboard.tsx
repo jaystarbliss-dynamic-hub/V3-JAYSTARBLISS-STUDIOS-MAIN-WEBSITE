@@ -75,10 +75,12 @@ import {
   addDaysToDateKey,
   doesScheduleMatchStudent,
   getLagosNowParts,
+  isScheduleVisibleToNonAdmin,
   normalizeScheduleWithAuthoritativeStatus,
   resolveAuthoritativeScheduleStatus,
   validateMeetingLink,
 } from '../../lib/scheduleEngine';
+import { useTimeZone } from '../../contexts/TimeZoneContext';
 import { ParentLearningTracks } from '../../components/portal/ParentLearningTracks';
 import ProgramHierarchySelector from '../../components/admin/ProgramHierarchySelector';
 import {
@@ -202,6 +204,7 @@ const ParentDashboard: React.FC<ParentDashboardProps> = ({ viewMode = 'overview'
   const isChildrenView = viewMode === 'children';
   const navigate = useNavigate();
   const { toast } = useToast();
+  const { effectiveTimeZone } = useTimeZone();
   const { entitlement, loading: entitlementLoading } = useSubscriptionEntitlement();
 
   const [children, setChildren] = useState<ChildRecord[]>([]);
@@ -579,9 +582,12 @@ const ParentDashboard: React.FC<ParentDashboardProps> = ({ viewMode = 'overview'
             try {
               const token = await currentUser.getIdToken();
               if (token) {
-                const res = await fetch('/.netlify/functions/class-schedules', {
-                  headers: { Authorization: `Bearer ${token}` },
-                });
+                const res = await fetch(
+                  `/.netlify/functions/class-schedules?viewerTimeZone=${encodeURIComponent(effectiveTimeZone)}`,
+                  {
+                    headers: { Authorization: `Bearer ${token}` },
+                  }
+                );
                 if (res.ok) {
                   const data = await res.json();
                   if (Array.isArray(data?.schedules)) {
@@ -747,7 +753,9 @@ const ParentDashboard: React.FC<ParentDashboardProps> = ({ viewMode = 'overview'
               },
             };
           });
+          const lagosNow = getLagosNowParts();
           resolvedSchedules = allScheds
+            .filter((s: any) => isScheduleVisibleToNonAdmin(s))
             .map((s: any) => {
               const targetSid = String(s.studentId || s.childId || '').trim();
               if (targetSid && lockedChildSet.has(targetSid)) return null;
@@ -759,11 +767,15 @@ const ParentDashboard: React.FC<ParentDashboardProps> = ({ viewMode = 'overview'
               const existingMatchedNames = Array.isArray(s.matchedChildNames) && s.matchedChildNames.length > 0
                 ? s.matchedChildNames
                 : matched.map((m) => m.childName).filter(Boolean);
-              return normalizeScheduleWithAuthoritativeStatus({
-                ...s,
-                matchedChildIds: existingMatchedIds,
-                matchedChildNames: existingMatchedNames,
-              });
+              return normalizeScheduleWithAuthoritativeStatus(
+                {
+                  ...s,
+                  matchedChildIds: existingMatchedIds,
+                  matchedChildNames: existingMatchedNames,
+                },
+                lagosNow,
+                effectiveTimeZone
+              );
             })
             .filter(Boolean);
           setSchedules(resolvedSchedules);

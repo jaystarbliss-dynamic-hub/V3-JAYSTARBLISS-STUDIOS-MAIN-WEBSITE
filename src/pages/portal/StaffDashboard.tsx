@@ -70,9 +70,11 @@ import {
 import {
   getLagosNowParts,
   getMondayDateKey,
+  isScheduleVisibleToNonAdmin,
   normalizeScheduleWithAuthoritativeStatus,
   resolveAuthoritativeScheduleStatus,
 } from '../../lib/scheduleEngine';
+import { useTimeZone } from '../../contexts/TimeZoneContext';
 import PortalHeroBanner, {
   PORTAL_BANNER_BTN_GLASS,
   PORTAL_BANNER_BTN_LIGHT,
@@ -102,6 +104,7 @@ export interface StaffDashboardProps {
 
 const StaffDashboard: React.FC<StaffDashboardProps> = ({ viewMode }) => {
   const { toast } = useToast();
+  const { effectiveTimeZone } = useTimeZone();
   const location = useLocation();
   const isStudentsDirectoryRoute = viewMode
     ? viewMode === 'students'
@@ -326,9 +329,12 @@ const StaffDashboard: React.FC<StaffDashboardProps> = ({ viewMode }) => {
             let apiSucceeded = false;
             if (currentUser && !effective.isMasquerading) {
               const token = await currentUser.getIdToken();
-              const res = await fetch('/.netlify/functions/class-schedules', {
-                headers: { Authorization: `Bearer ${token}` },
-              }).catch(() => null);
+              const res = await fetch(
+                `/.netlify/functions/class-schedules?viewerTimeZone=${encodeURIComponent(effectiveTimeZone)}`,
+                {
+                  headers: { Authorization: `Bearer ${token}` },
+                }
+              ).catch(() => null);
               if (res?.ok) {
                 const data = await res.json().catch(() => ({}));
                 if (Array.isArray(data.schedules)) {
@@ -383,8 +389,10 @@ const StaffDashboard: React.FC<StaffDashboardProps> = ({ viewMode }) => {
               loadedSchedules = Array.from(schedMap.values());
             }
 
+            const lagosNow = getLagosNowParts();
             tutorSchedules = loadedSchedules
               .filter((s: any) => {
+                if (!isScheduleVisibleToNonAdmin(s)) return false;
                 if (tutorCtx?.isAdmin) return true;
                 const sTutorId = String(s.tutorId || '').trim();
                 const sTutorEmail = String(s.tutorEmail || '').trim().toLowerCase();
@@ -399,7 +407,7 @@ const StaffDashboard: React.FC<StaffDashboardProps> = ({ viewMode }) => {
                   (sStudentId && assignedStudentIdSet.has(sStudentId))
                 );
               })
-              .map((s: any) => normalizeScheduleWithAuthoritativeStatus(s));
+              .map((s: any) => normalizeScheduleWithAuthoritativeStatus(s, lagosNow, effectiveTimeZone));
 
             // Fetch Attendance Records strictly scoped to assigned schools & private students (eliminates full-collection scan)
             const attQueries: Promise<any>[] = [];

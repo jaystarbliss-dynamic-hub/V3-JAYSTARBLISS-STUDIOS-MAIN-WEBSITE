@@ -2,6 +2,7 @@ import type { Handler } from '@netlify/functions';
 import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/firebase-admin';
 import { enforceEntitlementOrLock } from '../../api/_lib/subscription-service';
 import { buildAttendanceRecordKey } from '../../api/_lib/jdi-assessment';
+import { isScheduleActiveEligible } from '../../api/_lib/schedule-link-planner';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
   statusCode,
@@ -181,9 +182,23 @@ export const handler: Handler = async (event) => {
 
     const body = JSON.parse(event.body || '{}');
 
+    const validateAttendanceSchedule = async (scheduleId: string) => {
+      if (!scheduleId) return null;
+      const schedSnap = await adminDb.collection('classSchedules').doc(scheduleId).get().catch(() => null);
+      if (schedSnap?.exists) {
+        const schedData = schedSnap.data() || {};
+        if (!isScheduleActiveEligible({ id: schedSnap.id, ...schedData })) {
+          return 'Attendance cannot be recorded for a conflicted, unconfirmed, cancelled, or rescheduled class schedule.';
+        }
+      }
+      return null;
+    };
+
     // Batch session-aware attendance save
     if (body.action === 'batch' && Array.isArray(body.entries)) {
       const scheduleId = text(body.scheduleId, 200);
+      const schedErr = await validateAttendanceSchedule(scheduleId);
+      if (schedErr) return json(409, { error: schedErr });
       const dateValue = new Date(String(body.date || new Date().toISOString()));
       if (Number.isNaN(dateValue.getTime())) {
         return json(400, { error: 'Choose a valid class date.' });
@@ -233,6 +248,8 @@ export const handler: Handler = async (event) => {
     // Single student attendance save
     const studentId = text(body.studentId, 200);
     const scheduleId = text(body.scheduleId, 200);
+    const singleSchedErr = await validateAttendanceSchedule(scheduleId);
+    if (singleSchedErr) return json(409, { error: singleSchedErr });
     const student = await findStudent(studentId);
     if (
       !student ||

@@ -33,10 +33,15 @@ export interface ProgramHierarchySelectorProps {
   onChangeOptionalProgramIds?: (ids: string[]) => void;
   priorRecognisedProgramIds?: string[];
   onChangePriorRecognisedProgramIds?: (ids: string[]) => void;
+  tutorCompletedProgramIds?: string[];
+  completedProgramIds?: string[];
+  onChangeCompletedProgramIds?: (ids: string[]) => void;
+  completionLabelsByProgramId?: Record<string, string>;
   deliveryType?: ProgramDeliveryOption;
   onChangeDeliveryType?: (delivery: ProgramDeliveryOption, suggestedAmount: number) => void;
   allowPriorLearningToggle?: boolean;
   allowOptionalToggle?: boolean;
+  allowCompletedToggle?: boolean;
   compact?: boolean;
   defaultCollapsed?: boolean;
   label?: string;
@@ -50,10 +55,15 @@ export const ProgramHierarchySelector: React.FC<ProgramHierarchySelectorProps> =
   onChangeOptionalProgramIds,
   priorRecognisedProgramIds = [],
   onChangePriorRecognisedProgramIds,
+  tutorCompletedProgramIds = [],
+  completedProgramIds = [],
+  onChangeCompletedProgramIds,
+  completionLabelsByProgramId = {},
   deliveryType = 'PUBLIC_GROUP',
   onChangeDeliveryType,
   allowPriorLearningToggle = false,
   allowOptionalToggle = false,
+  allowCompletedToggle = false,
   compact = false,
   defaultCollapsed = false,
   label = 'Select Programme Pathway (Root, Branch, or Specific Nested Sub-Programmes)',
@@ -87,6 +97,8 @@ export const ProgramHierarchySelector: React.FC<ProgramHierarchySelectorProps> =
   );
   const optionalSet = useMemo(() => new Set(optionalProgramIds), [optionalProgramIds]);
   const priorSet = useMemo(() => new Set(priorRecognisedProgramIds), [priorRecognisedProgramIds]);
+  const tutorCompletedSet = useMemo(() => new Set(tutorCompletedProgramIds), [tutorCompletedProgramIds]);
+  const adminCompletedSet = useMemo(() => new Set(completedProgramIds), [completedProgramIds]);
 
   const suggestedTotalAmount = useMemo(() => {
     if (selectedProgramIds.length === 0) return 0;
@@ -152,6 +164,14 @@ export const ProgramHierarchySelector: React.FC<ProgramHierarchySelectorProps> =
     onChangePriorRecognisedProgramIds(Array.from(next));
   };
 
+  const toggleAdminCompleted = (progId: string) => {
+    if (!onChangeCompletedProgramIds) return;
+    const next = new Set(completedProgramIds);
+    if (next.has(progId)) next.delete(progId);
+    else next.add(progId);
+    onChangeCompletedProgramIds(Array.from(next));
+  };
+
   const filterTree = (nodes: ProgramTreeNode[]): ProgramTreeNode[] => {
     const q = searchTerm.trim().toLowerCase();
     if (!q) return nodes;
@@ -183,6 +203,10 @@ export const ProgramHierarchySelector: React.FC<ProgramHierarchySelectorProps> =
     const isDirectlySelected = selectedSet.has(p.id);
     const isInheritedInScope = !isDirectlySelected && inScopeUnitsSet.has(p.id);
     const isPriorRecognised = priorSet.has(p.id);
+    const isTutorCompleted = tutorCompletedSet.has(p.id);
+    const isAdminCompleted = adminCompletedSet.has(p.id);
+    const isAnyCompleted = isTutorCompleted || isAdminCompleted || isPriorRecognised;
+    const completionLabel = completionLabelsByProgramId[p.id] || (isTutorCompleted ? 'Completed on portal' : isAdminCompleted ? 'Completed' : '');
     const isOptional = !p.isRequired || optionalSet.has(p.id);
 
     const priceDisplay =
@@ -275,7 +299,17 @@ export const ProgramHierarchySelector: React.FC<ProgramHierarchySelectorProps> =
                       · Included via parent
                     </span>
                   )}
-                  {isPriorRecognised && (
+                  {isTutorCompleted && (
+                    <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-0.5">
+                      · <CheckCircle2 size={10} /> {completionLabel || 'Completed (Tutor)'}
+                    </span>
+                  )}
+                  {!isTutorCompleted && isAdminCompleted && (
+                    <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-0.5">
+                      · <CheckCircle2 size={10} /> Completed (Excluded from billing)
+                    </span>
+                  )}
+                  {isPriorRecognised && !isTutorCompleted && (
                     <span className="text-[10px] font-bold text-[#14284B] dark:text-zinc-200 inline-flex items-center gap-0.5">
                       · <Award size={10} /> Prior Credit
                     </span>
@@ -314,13 +348,39 @@ export const ProgramHierarchySelector: React.FC<ProgramHierarchySelectorProps> =
                 </button>
               )}
 
+            {allowCompletedToggle &&
+              (isDirectlySelected || isInheritedInScope || isAnyCompleted) &&
+              p.nodeType !== 'CONTAINER' && (
+                isTutorCompleted ? (
+                  <span
+                    className="px-2 py-0.5 rounded text-[10px] font-bold border bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900/50"
+                    title="Already marked completed on the portal by tutor"
+                  >
+                    ✓ Tutor Completed
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => toggleAdminCompleted(p.id)}
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
+                      isAdminCompleted
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200 dark:bg-zinc-900 dark:text-zinc-300 dark:border-zinc-700'
+                    }`}
+                    title="Mark this level as already completed so billing skips it and charges the current/next active level"
+                  >
+                    {isAdminCompleted ? '✓ Completed' : 'Mark Completed'}
+                  </button>
+                )
+              )}
+
             {allowPriorLearningToggle &&
               (isDirectlySelected || isInheritedInScope) &&
               p.nodeType !== 'CONTAINER' && (
                 <button
                   type="button"
                   onClick={() => togglePriorLearning(p.id)}
-                  className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors ${
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors cursor-pointer ${
                     isPriorRecognised
                       ? 'bg-emerald-600 text-white border-emerald-600'
                       : 'bg-white text-emerald-700 border-emerald-200 hover:bg-emerald-50'

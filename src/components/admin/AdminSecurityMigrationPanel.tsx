@@ -709,8 +709,7 @@ export const AdminSecurityMigrationPanel: React.FC = () => {
           <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 px-3.5 py-2.5 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
             <span className="font-semibold text-slate-800 dark:text-white">Post-migration checklist:</span>{' '}
             1) Rotate the previously exposed Cloudinary API key &amp; secret in your Cloudinary Dashboard
-            and set <span className="font-mono">CLOUDINARY_API_KEY</span> /{' '}
-            <span className="font-mono">CLOUDINARY_API_SECRET</span> in Netlify environment variables.{' '}
+            and set your Cloudinary API key and secret environment variables in Netlify.{' '}
             2) Deploy the locked <span className="font-mono">firestore.rules</span>.{' '}
             3) Re-run <span className="font-mono">npm run generate:ai-knowledge</span> to publish the cleaned slugs.
           </div>

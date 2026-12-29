@@ -264,8 +264,9 @@ test('student login, server database sync, admin UI, and exam delivery prevent q
   assert.ok(!portalLoginFn.includes('Step 5:'), 'portal-access-login must not run unbounded Step 5 full collection scans');
 
   const secureLoginPage = readFileSync(new URL('../src/pages/SecurePortalLogin.tsx', import.meta.url), 'utf8');
+  const unifiedAuthService = readFileSync(new URL('../src/lib/unifiedAuthService.ts', import.meta.url), 'utf8');
   assert.ok(secureLoginPage.includes('getDatabaseHeaders'), 'SecurePortalLogin must pass X-Firebase-Database-Id');
-  assert.ok(secureLoginPage.includes('getStandbyFirestore'), 'SecurePortalLogin must fail over to standby DB on index lookup');
+  assert.ok(unifiedAuthService.includes('getStandbyFirestore'), 'unifiedAuthService must fail over to standby DB on index lookup');
   assert.ok(!secureLoginPage.includes('limit(300)'), 'SecurePortalLogin must not fall back to 300-doc client broad scans');
 
   const adminSyncFn = readFileSync(new URL('../netlify/functions/admin-database-sync.ts', import.meta.url), 'utf8');

@@ -9,17 +9,25 @@
  * Netlify functions, frontend types, and unit tests.
  */
 
+import type { EmailPriority } from "./email-quota.ts";
+
 export type EmailCategory =
   | "billing"
   | "payment_confirmation"
   | "payment_failed"
+  | "payment_reminder"
+  | "account_restriction"
   | "admission"
   | "enrollment_status"
+  | "academic_report"
   | "academic"
+  | "operational"
+  | "welcome_signup"
   | "admin_notice"
   | "school_admin"
   | "account_security"
   | "general_broadcast"
+  | "marketing"
   | "support_inquiry"
   | "test";
 
@@ -31,6 +39,8 @@ export type EmailDeliveryStatus =
   | "DELIVERED"
   | "DELAYED"
   | "FAILED"
+  | "DEFERRED_QUOTA"
+  | "RATE_LIMITED"
   | "BOUNCED"
   | "COMPLAINED"
   | "SUPPRESSED"
@@ -40,6 +50,8 @@ export type DeliveryChannelPreference = "portal_and_email" | "portal_only";
 
 export interface NotificationPolicyRule {
   category: EmailCategory;
+  /** Operational quota priority tier: 0=Security, 1=Core Business, 2=Operational, 3=Optional Info/Admin, 4=Broadcast/Marketing. */
+  priority: EmailPriority;
   defaultChannel: DeliveryChannelPreference;
   /** Mandatory transactional/security/billing notifications cannot be opted out by marketing/announcement toggles. */
   mandatory: boolean;
@@ -52,8 +64,18 @@ export interface NotificationPolicyRule {
 }
 
 export const NOTIFICATION_DELIVERY_POLICIES: Record<EmailCategory, NotificationPolicyRule> = {
+  account_security: {
+    category: "account_security",
+    priority: 0,
+    defaultChannel: "portal_and_email",
+    mandatory: true,
+    respectsOptionalOptOut: false,
+    maxAttempts: 2,
+    containsSensitiveCredentials: true,
+  },
   billing: {
     category: "billing",
+    priority: 1,
     defaultChannel: "portal_and_email",
     mandatory: true,
     respectsOptionalOptOut: false,
@@ -61,6 +83,7 @@ export const NOTIFICATION_DELIVERY_POLICIES: Record<EmailCategory, NotificationP
   },
   payment_confirmation: {
     category: "payment_confirmation",
+    priority: 1,
     defaultChannel: "portal_and_email",
     mandatory: true,
     respectsOptionalOptOut: false,
@@ -68,6 +91,23 @@ export const NOTIFICATION_DELIVERY_POLICIES: Record<EmailCategory, NotificationP
   },
   payment_failed: {
     category: "payment_failed",
+    priority: 1,
+    defaultChannel: "portal_and_email",
+    mandatory: true,
+    respectsOptionalOptOut: false,
+    maxAttempts: 3,
+  },
+  payment_reminder: {
+    category: "payment_reminder",
+    priority: 1,
+    defaultChannel: "portal_and_email",
+    mandatory: true,
+    respectsOptionalOptOut: false,
+    maxAttempts: 3,
+  },
+  account_restriction: {
+    category: "account_restriction",
+    priority: 1,
     defaultChannel: "portal_and_email",
     mandatory: true,
     respectsOptionalOptOut: false,
@@ -75,6 +115,7 @@ export const NOTIFICATION_DELIVERY_POLICIES: Record<EmailCategory, NotificationP
   },
   admission: {
     category: "admission",
+    priority: 1,
     defaultChannel: "portal_and_email",
     mandatory: true,
     respectsOptionalOptOut: false,
@@ -82,6 +123,15 @@ export const NOTIFICATION_DELIVERY_POLICIES: Record<EmailCategory, NotificationP
   },
   enrollment_status: {
     category: "enrollment_status",
+    priority: 1,
+    defaultChannel: "portal_and_email",
+    mandatory: true,
+    respectsOptionalOptOut: false,
+    maxAttempts: 3,
+  },
+  academic_report: {
+    category: "academic_report",
+    priority: 1,
     defaultChannel: "portal_and_email",
     mandatory: true,
     respectsOptionalOptOut: false,
@@ -89,21 +139,39 @@ export const NOTIFICATION_DELIVERY_POLICIES: Record<EmailCategory, NotificationP
   },
   school_admin: {
     category: "school_admin",
+    priority: 1,
     defaultChannel: "portal_and_email",
     mandatory: true,
     respectsOptionalOptOut: false,
     maxAttempts: 3,
   },
-  account_security: {
-    category: "account_security",
+  welcome_signup: {
+    category: "welcome_signup",
+    priority: 2,
     defaultChannel: "portal_and_email",
     mandatory: true,
     respectsOptionalOptOut: false,
-    maxAttempts: 2,
-    containsSensitiveCredentials: true,
+    maxAttempts: 3,
+  },
+  operational: {
+    category: "operational",
+    priority: 2,
+    defaultChannel: "portal_and_email",
+    mandatory: true,
+    respectsOptionalOptOut: false,
+    maxAttempts: 3,
+  },
+  support_inquiry: {
+    category: "support_inquiry",
+    priority: 2,
+    defaultChannel: "portal_and_email",
+    mandatory: true,
+    respectsOptionalOptOut: false,
+    maxAttempts: 3,
   },
   academic: {
     category: "academic",
+    priority: 3,
     defaultChannel: "portal_and_email",
     mandatory: false,
     respectsOptionalOptOut: true,
@@ -111,6 +179,7 @@ export const NOTIFICATION_DELIVERY_POLICIES: Record<EmailCategory, NotificationP
   },
   admin_notice: {
     category: "admin_notice",
+    priority: 3,
     defaultChannel: "portal_and_email",
     mandatory: false,
     respectsOptionalOptOut: true,
@@ -118,26 +187,34 @@ export const NOTIFICATION_DELIVERY_POLICIES: Record<EmailCategory, NotificationP
   },
   general_broadcast: {
     category: "general_broadcast",
+    priority: 4,
     defaultChannel: "portal_and_email",
     mandatory: false,
     respectsOptionalOptOut: true,
     maxAttempts: 3,
   },
-  support_inquiry: {
-    category: "support_inquiry",
-    defaultChannel: "portal_and_email",
-    mandatory: true,
-    respectsOptionalOptOut: false,
-    maxAttempts: 3,
+  marketing: {
+    category: "marketing",
+    priority: 4,
+    defaultChannel: "portal_only",
+    mandatory: false,
+    respectsOptionalOptOut: true,
+    maxAttempts: 2,
   },
   test: {
     category: "test",
+    priority: 2,
     defaultChannel: "portal_and_email",
     mandatory: true,
     respectsOptionalOptOut: false,
     maxAttempts: 1,
   },
 };
+
+export function getPriorityForEmailCategory(category: EmailCategory | string | null | undefined): EmailPriority {
+  const resolved = resolveEmailCategory(category);
+  return NOTIFICATION_DELIVERY_POLICIES[resolved]?.priority ?? 3;
+}
 
 export interface UserCommunicationPreferences {
   emailAnnouncements?: boolean;
@@ -157,6 +234,7 @@ export interface UserCommunicationPreferences {
 
 export interface PolicyEvaluationResult {
   category: EmailCategory;
+  priority: EmailPriority;
   rule: NotificationPolicyRule;
   createPortalNotification: boolean;
   sendEmail: boolean;
@@ -204,19 +282,46 @@ export function resolveEmailCategory(
   ) {
     return "payment_confirmation";
   }
+  if (token.includes("lockdown") || token.includes("restriction") || token.includes("access_restriction")) {
+    return "account_restriction";
+  }
+  if (
+    token.includes("payment_reminder") ||
+    token.includes("due_reminder") ||
+    token.includes("due_today") ||
+    token.includes("pre_due") ||
+    token.includes("grace")
+  ) {
+    return "payment_reminder";
+  }
+  if (
+    token.includes("withdrawal") ||
+    token.includes("wallet") ||
+    token.includes("tutor_subject") ||
+    token.includes("deadline_summary") ||
+    token.includes("payment_query") ||
+    token.includes("billing_query")
+  ) {
+    return "operational";
+  }
   if (
     token.includes("billing") ||
     token.includes("payment") ||
     token.includes("subscription") ||
-    token.includes("lockdown") ||
-    token.includes("grace") ||
-    token.includes("restriction") ||
-    token.includes("due_reminder") ||
-    token.includes("invoice") ||
-    token.includes("withdrawal") ||
-    token.includes("wallet")
+    token.includes("invoice")
   ) {
     return "billing";
+  }
+  if (
+    token.includes("academic_report") ||
+    token.includes("performance_report") ||
+    token.includes("progress_report") ||
+    token.includes("school_report")
+  ) {
+    return "academic_report";
+  }
+  if (token.includes("welcome_signup")) {
+    return "welcome_signup";
   }
   if (
     token.includes("admission") ||
@@ -248,6 +353,9 @@ export function resolveEmailCategory(
   if (token.includes("inquiry") || token.includes("support") || token.includes("contact")) {
     return "support_inquiry";
   }
+  if (token.includes("marketing") || token.includes("newsletter") || token.includes("promo")) {
+    return "marketing";
+  }
   if (token.includes("test")) {
     return "test";
   }
@@ -259,8 +367,8 @@ export function resolveEmailCategory(
 
 /**
  * Checks whether a user has opted out of optional announcement/marketing emails.
- * Mandatory emails (billing, payment confirmation, security, admission) are NEVER
- * suppressed by optional communication preferences.
+ * Mandatory emails (billing, payment confirmation, security, admission, official academic reports)
+ * are NEVER suppressed by optional communication preferences.
  */
 export function hasUserOptedOutOfOptionalEmails(
   prefs?: UserCommunicationPreferences | Record<string, any> | null
@@ -302,6 +410,7 @@ export function evaluateNotificationDeliveryPolicy(params: {
   if (effectiveChannel === "portal_only") {
     return {
       category,
+      priority: rule.priority,
       rule,
       createPortalNotification: true,
       sendEmail: false,
@@ -313,6 +422,7 @@ export function evaluateNotificationDeliveryPolicy(params: {
   if (!rule.mandatory && rule.respectsOptionalOptOut && hasUserOptedOutOfOptionalEmails(params.userPreferences)) {
     return {
       category,
+      priority: rule.priority,
       rule,
       createPortalNotification: true,
       sendEmail: false,
@@ -322,6 +432,7 @@ export function evaluateNotificationDeliveryPolicy(params: {
 
   return {
     category,
+    priority: rule.priority,
     rule,
     createPortalNotification: true,
     sendEmail: true,
@@ -375,7 +486,8 @@ export interface RetryEligibilityResult {
  * Determines whether a persisted `emailDeliveries` record is eligible for manual
  * administrator retry. Blocks retries for bounces, complaints, suppressed addresses,
  * invalid emails, already-accepted/delivered emails, sensitive credential emails,
- * or records that exhausted retry limits.
+ * or records that exhausted retry limits. Permits retrying FAILED, DEFERRED_QUOTA,
+ * and RATE_LIMITED records with safe retry metadata.
  */
 export function canRetryDeliveryRecord(
   record: Record<string, any> | null | undefined,
@@ -403,7 +515,7 @@ export function canRetryDeliveryRecord(
   if (status === "PROCESSING" || status === "QUEUED") {
     return { eligible: false, reason: "Email is already queued or currently processing." };
   }
-  if (status !== "FAILED") {
+  if (status !== "FAILED" && status !== "DEFERRED_QUOTA" && status !== "RATE_LIMITED") {
     return { eligible: false, reason: `Status ${status || "UNKNOWN"} is not eligible for retry.` };
   }
   if (record.retryable === false) {
@@ -421,7 +533,7 @@ export function canRetryDeliveryRecord(
   const category = resolveEmailCategory(record.category);
   const maxAttempts = maxAttemptsOverride ?? NOTIFICATION_DELIVERY_POLICIES[category]?.maxAttempts ?? 3;
   const attempts = Number(record.attemptCount || 0);
-  if (attempts >= maxAttempts) {
+  if (status === "FAILED" && attempts >= maxAttempts) {
     return {
       eligible: false,
       reason: `Maximum retry attempts (${maxAttempts}) reached.`,

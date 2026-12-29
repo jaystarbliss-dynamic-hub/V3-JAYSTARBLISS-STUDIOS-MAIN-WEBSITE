@@ -259,6 +259,24 @@ export function resolveCanonicalProgrammeFee(params: {
     };
   }
 
+  // 1b. Explicitly configured to use the original / standard published catalogue fee
+  const explicitCatalogDefault =
+    String(rec.feeAgreementSource || rec.feeSource || "").toUpperCase() === "CATALOG_DEFAULT" &&
+    explicitParentFee === null &&
+    !isExplicitAdminFlag;
+  if (explicitCatalogDefault && (cleanCatalog > 0 || (recAgreedFee !== null && recAgreedFee > 0))) {
+    const resolvedOriginalFee = cleanCatalog > 0 ? Math.round(cleanCatalog) : Math.round(recAgreedFee || 0);
+    return {
+      agreedFee: resolvedOriginalFee,
+      standardCatalogFee: cleanCatalog > 0 ? cleanCatalog : resolvedOriginalFee,
+      feeSource: "CATALOG_DEFAULT",
+      isCustomAgreement: false,
+      isExplicitZero: false,
+      effectiveScope,
+      nextPeriodAgreedFee,
+    };
+  }
+
   // 2. Existing approved programme-enrolment contract fee
   const contractFee = resolveProgrammeContractFee(rec, sub);
   if (contractFee > 0) {
@@ -429,6 +447,63 @@ export function buildProgrammeDedupKeys(entry: Record<string, any>): string[] {
  * NEVER invents a due date if none is configured; returns `null` so the UI displays
  * "Schedule not configured".
  */
+export function mergeNonEmptyStudentDocs(
+  existing: Record<string, any> | null | undefined,
+  incoming: Record<string, any> | null | undefined
+): Record<string, any> {
+  const merged: Record<string, any> = existing && typeof existing === "object" ? { ...existing } : {};
+  if (!incoming || typeof incoming !== "object") return merged;
+
+  for (const [key, val] of Object.entries(incoming)) {
+    if (val === undefined || val === null) continue;
+    if (typeof val === "string") {
+      const trimmed = val.trim();
+      const prev = merged[key];
+      if (!trimmed && prev !== undefined && prev !== null && String(prev).trim() !== "") {
+        continue;
+      }
+      if (
+        (key === "tutorName" || key === "assignedTutorName") &&
+        trimmed.toLowerCase() === "unassigned" &&
+        prev &&
+        String(prev).trim() !== "" &&
+        String(prev).trim().toLowerCase() !== "unassigned"
+      ) {
+        continue;
+      }
+    }
+    if (Array.isArray(val)) {
+      const prevArr = merged[key];
+      if (val.length === 0 && Array.isArray(prevArr) && prevArr.length > 0) {
+        continue;
+      }
+      if (
+        key === "enrolledPrograms" &&
+        Array.isArray(prevArr) &&
+        prevArr.some((item) => item && typeof item === "object") &&
+        !val.some((item) => item && typeof item === "object")
+      ) {
+        if (!merged.enrolledProgramTitles && val.length > 0) {
+          merged.enrolledProgramTitles = val;
+        }
+        continue;
+      }
+    }
+    if (
+      (key === "agreedFee" || key === "tuitionFee" || key === "fee" || key === "amount") &&
+      Number(val) === 0 &&
+      Number(merged[key] || 0) > 0 &&
+      incoming.agreedFeeZeroApproved !== true &&
+      incoming.feeAgreementSource !== "ADMIN_CUSTOM"
+    ) {
+      continue;
+    }
+    merged[key] = val;
+  }
+
+  return merged;
+}
+
 export function resolveAuthoritativeNextDueDate(params: {
   record?: Record<string, any> | null;
   subscription?: Record<string, any> | null;
@@ -692,8 +767,8 @@ export function resolveStudentCanonicalBillingItems(params: {
     ).toUpperCase();
     const nextDueDate = resolveAuthoritativeNextDueDate({
       record: raw,
-      subscription: enrSub,
-      childFallback: sourceKind === "CORE_FALLBACK" || !enrSub ? child : null,
+      subscription: enrSub || childSubscription,
+      childFallback: child,
     });
     const dueMs = nextDueDate ? Date.parse(nextDueDate) : NaN;
     const isPayableByParentOrStudent =
@@ -801,7 +876,7 @@ export function resolveStudentCanonicalBillingItems(params: {
     pushResolved(enr, "ENROLMENT", enrSub);
   }
 
-  // 2. Embedded enrolledPrograms (only active & non-duplicate)
+  // 2. Embedded enrolledPrograms (only structured active & non-duplicate objects)
   const embeddedList = Array.isArray(child.enrolledPrograms)
     ? child.enrolledPrograms.filter((ep: any) => ep && typeof ep === "object")
     : [];
@@ -816,14 +891,73 @@ export function resolveStudentCanonicalBillingItems(params: {
     pushResolved(ep, "EMBEDDED", childSubscription);
   }
 
-  // 3. Core fallback ONLY when no explicit enrolment records existed at all
-  //    (never resurrect a completed child programme when all explicit enrolments were completed!)
-  if (!hadAnyExplicitEnrolment && !isNonBillableOrHistoricalProgramme(child, child, now)) {
+  // 3. Core fallback when no active items were produced above AND either:
+  //    - no structured explicit enrolment records existed, OR
+  //    - the student now has a newer active uncompleted programme configured on their profile
+  //    (still never resurrects a completed/historical programme!)
+  const totalResolvedCount =
+    parentPayableItems.length + schoolSponsoredItems.length + complimentaryItems.length;
+  const completedIds = new Set<string>(
+    [
+      ...(Array.isArray(child.completedProgramIds) ? child.completedProgramIds : []),
+      ...(Array.isArray(child.completedStageIds) ? child.completedStageIds : []),
+      ...(Array.isArray(child.priorRecognisedProgramIds) ? child.priorRecognisedProgramIds : []),
+    ]
+      .map((v: any) => String(v || "").trim())
+      .filter(Boolean)
+  );
+  const childHistorical = isNonBillableOrHistoricalProgramme(child, child, now);
+  const canSynthesizeCore =
+    totalResolvedCount === 0 &&
+    !childHistorical &&
+    (!hadAnyExplicitEnrolment ||
+      (() => {
+        const candidateId = String(
+          child.currentBillableProgramId ||
+            child.currentProgramId ||
+            child.programId ||
+            (Array.isArray(child.selectedProgramIds) ? child.selectedProgramIds[0] : "") ||
+            ""
+        ).trim();
+        const candidateTitle = String(
+          child.currentBillableProgramName ||
+            child.programTitle ||
+            child.programName ||
+            ""
+        ).trim();
+        if (!candidateId && !candidateTitle) return false;
+        if (candidateId && (completedIds.has(candidateId) || seenDedupKeys.has(`id:${candidateId.toLowerCase()}`))) {
+          return false;
+        }
+        if (
+          candidateTitle &&
+          (completedIds.has(candidateTitle) || seenDedupKeys.has(`title:${candidateTitle.toLowerCase()}`))
+        ) {
+          return false;
+        }
+        return true;
+      })());
+
+  if (canSynthesizeCore) {
+    const activeCoreId = String(
+      child.currentBillableProgramId ||
+        child.currentProgramId ||
+        child.programId ||
+        (Array.isArray(child.selectedProgramIds) ? child.selectedProgramIds[0] : "") ||
+        "core_program"
+    );
+    const activeCoreTitle = String(
+      child.currentBillableProgramName ||
+        child.programTitle ||
+        child.programName ||
+        childPlan ||
+        "Core Program"
+    );
     const coreEntry = {
-      id: String(child.currentProgramId || child.programId || "core_program"),
-      programId: String(child.currentProgramId || child.programId || "core_program"),
-      programTitle: childPlan,
       ...child,
+      id: activeCoreId,
+      programId: activeCoreId,
+      programTitle: activeCoreTitle,
     };
     pushResolved(coreEntry, "CORE_FALLBACK", childSubscription);
   }

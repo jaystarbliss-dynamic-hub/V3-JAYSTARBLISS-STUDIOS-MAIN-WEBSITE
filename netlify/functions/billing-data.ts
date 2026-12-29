@@ -38,12 +38,25 @@ import {
 import {
   buildProgrammeDedupKeys,
   isNonBillableOrHistoricalProgramme,
+  mergeNonEmptyStudentDocs,
   resolveAuthoritativeNextDueDate,
   resolveCanonicalProgrammeFee,
   resolveEarliestPayableDueDate,
   resolveParentDisplayPaymentStatus,
   sanitizeFeeItemForParent,
 } from "../../api/_lib/parent-billing-resolver";
+import {
+  getCanonicalStudentDedupKeys,
+  hasParentAccountLink,
+  isApprovedIndependentScholarForBilling,
+  isDeletedOrArchivedBillingRecord,
+  isGhostOrNamelessStudentRecord,
+  shouldSynthesizeActiveConfiguredProgramme,
+} from "../../api/_lib/billing-account-hygiene";
+import {
+  evaluateAutomaticSeriesBillingRollover,
+  resolveStudentSeriesBillingState,
+} from "../../api/_lib/series-billing-progression";
 
 const tokenFromEvent = (event: any) => {
   const header = event.headers?.authorization || event.headers?.Authorization || "";
@@ -235,17 +248,46 @@ export const handler: Handler = async event => {
         createdAt: plain(doc.data().createdAt)
       }));
 
-      const allStudentsMap = new Map<string, any>();
-      individualSnap.docs.forEach(d => allStudentsMap.set(d.id, { id: d.id, collection: 'individualStudents', ...plain(d.data()) }));
-      studentsSnap.docs.forEach(d => {
-        if (!allStudentsMap.has(d.id)) allStudentsMap.set(d.id, { id: d.id, collection: 'students', ...plain(d.data()) });
+      const userByStudentKey = new Map<string, any>();
+      usersStudentSnap.docs.forEach((d) => {
+        const uData = plain(d.data());
+        userByStudentKey.set(d.id, uData);
+        if (uData.studentDocId) userByStudentKey.set(String(uData.studentDocId), uData);
       });
-      usersStudentSnap.docs.forEach(d => {
-        const data = d.data();
-        const key = String(data.studentDocId || d.id);
-        if (!allStudentsMap.has(key)) {
-          allStudentsMap.set(key, { id: key, collection: 'users', fullName: data.fullName || data.name || 'Student', ...plain(data) });
+
+      const allStudentsMap = new Map<string, any>();
+      const seenStudentIdentityKeys = new Set<string>();
+      const registerStudentIfClean = (rawRecord: any, docId: string, collectionName: string) => {
+        if (!rawRecord || typeof rawRecord !== "object") return;
+        if (isDeletedOrArchivedBillingRecord(rawRecord) || isGhostOrNamelessStudentRecord(rawRecord)) {
+          return;
         }
+        const linkedUser = userByStudentKey.get(docId) || (rawRecord.firebaseUid ? userByStudentKey.get(String(rawRecord.firebaseUid)) : null);
+        const isIndependent = !rawRecord.schoolId && !hasParentAccountLink(rawRecord);
+        if (isIndependent && !isApprovedIndependentScholarForBilling(rawRecord, linkedUser)) {
+          return;
+        }
+        const candidateKeys = getCanonicalStudentDedupKeys(rawRecord, docId);
+        if (candidateKeys.some((k) => seenStudentIdentityKeys.has(k))) return;
+        candidateKeys.forEach((k) => seenStudentIdentityKeys.add(k));
+        allStudentsMap.set(docId, {
+          id: docId,
+          collection: collectionName,
+          ...(linkedUser && !rawRecord.email && linkedUser.email ? { email: linkedUser.email } : {}),
+          ...rawRecord,
+        });
+      };
+
+      individualSnap.docs.forEach((d) => registerStudentIfClean(plain(d.data()), d.id, "individualStudents"));
+      studentsSnap.docs.forEach((d) => registerStudentIfClean(plain(d.data()), d.id, "students"));
+      usersStudentSnap.docs.forEach((d) => {
+        const data = plain(d.data());
+        const key = String(data.studentDocId || d.id);
+        registerStudentIfClean(
+          { ...data, fullName: data.fullName || data.name || "" },
+          key,
+          "users"
+        );
       });
 
       let allStudentsList = Array.from(allStudentsMap.values()).map(safeStudent);
@@ -253,8 +295,8 @@ export const handler: Handler = async event => {
         allStudentsList = allStudentsList.filter(s => String(s.schoolId || '').toLowerCase() === requestedSchoolId.toLowerCase());
       }
 
-      // Filter direct/self-registered students (no schoolId, no parentId)
-      const directStudents = allStudentsList.filter(s => !s.schoolId && !s.parentId);
+      // Filter direct/self-registered approved independent scholars (no schoolId, no parentId)
+      const directStudents = allStudentsList.filter((s) => !s.schoolId && !hasParentAccountLink(s));
 
       const activeStaff = Array.from(staffMap.values()).filter(item => isActiveRecord(item));
       const programmeTutorEarnings = (programmeEarningsSnap.docs || [])
@@ -320,7 +362,7 @@ export const handler: Handler = async event => {
 
     // Staff / Tutor Role
     if (isStaffRole(role)) {
-      const [payments, students, walletSnap, withdrawalSnap, progEarningsSnap, programsSnap, staffProgramMapSnap] = await Promise.all([
+      const [payments, students, walletSnap, withdrawalSnap, progEarningsSnap, programsSnap, staffProgramMapSnap, privateEnrSnap] = await Promise.all([
         staffPayments(decoded.uid),
         assignedStudentRecords(decoded.uid),
         adminDb.collection("staffWallets").doc(decoded.uid).get(),
@@ -328,6 +370,7 @@ export const handler: Handler = async event => {
         adminDb.collection("programmeTutorEarnings").where("tutorId", "==", decoded.uid).limit(200).get().catch(() => ({ docs: [] } as any)),
         adminDb.collection("programs").limit(300).get().catch(() => ({ docs: [] } as any)),
         adminDb.collection("programInternalStaff").where("assignedTutorIds", "array-contains", decoded.uid).limit(100).get().catch(() => ({ docs: [] } as any)),
+        adminDb.collection("programme_enrollments").where("tutorId", "==", decoded.uid).limit(100).get().catch(() => ({ docs: [] } as any)),
       ]);
       const wallet = walletSnap.exists ? safeWallet(plain(walletSnap.data())) : { availableBalance: 0, reservedBalance: 0, lifetimeEarned: 0 };
       const programmeTutorEarnings = (progEarningsSnap.docs || [])
@@ -349,6 +392,28 @@ export const handler: Handler = async event => {
           assignedTutorIds: staffDoc?.assignedTutorIds ?? raw.assignedTutorIds ?? [],
         };
       });
+      const assignedPrivateMentorships = (privateEnrSnap?.docs || [])
+        .map((d: any) => ({ id: d.id, ...plain(d.data()) }))
+        .filter((enr: any) => {
+          const delivery = String(enr.deliveryType || enr.deliveryOption || "").toUpperCase();
+          const st = String(enr.tutorAssignmentStatus || "ACTIVE").toUpperCase();
+          return (
+            String(enr.tutorId || "") === decoded.uid &&
+            delivery === "PRIVATE_MENTORSHIP" &&
+            st !== "INACTIVE" &&
+            st !== "UNASSIGNED"
+          );
+        })
+        .map((enr: any) => ({
+          programmeEnrollmentId: enr.id,
+          programId: String(enr.programId || ""),
+          programTitle: String(enr.programTitle || enr.programName || "Programme"),
+          studentId: String(enr.studentDocId || enr.studentId || ""),
+          studentName: String(enr.studentName || "Student"),
+          configuredPayoutRate: Number(enr.tutorPayoutRate || enr.privateTutorPayoutRate || 0),
+          billingCycle: String(enr.billingCycle || enr.cycle || "monthly"),
+          enrollmentStatus: String(enr.enrollmentStatus || "ACTIVE"),
+        }));
       const programmeEarningsSummary = summarizeProgrammeTutorEarnings({
         earnings: programmeTutorEarnings,
         programs: programsList,
@@ -378,6 +443,7 @@ export const handler: Handler = async event => {
           withdrawals: withdrawalSnap.docs.map(doc => ({ id: doc.id, ...plain(doc.data()) })),
           programmeTutorEarnings,
           assignedProgrammeSplits: tutorOverview?.assignedProgrammes || [],
+          assignedPrivateMentorships,
           programmeEarningsSummary,
         })
       };
@@ -670,7 +736,9 @@ export const handler: Handler = async event => {
             if (!prev) {
               verifiedStudentMap.set(canonicalId, safeStudent({ id: canonicalId, ...docData }));
             } else {
-              verifiedStudentMap.set(canonicalId, safeStudent({ ...prev, ...docData, id: canonicalId }));
+              const merged = mergeNonEmptyStudentDocs(prev, safeStudent({ ...docData, id: canonicalId }));
+              merged.id = canonicalId;
+              verifiedStudentMap.set(canonicalId, merged);
             }
           }
         });
@@ -879,10 +947,79 @@ export const handler: Handler = async event => {
       const nowMs = nowDate.getTime();
       const fourWeeksMs = 28 * 24 * 60 * 60 * 1000;
 
-      const enrichedStudents = verifiedStudents.map((child) => ({
-        ...child,
-        isSchoolStudent: isSchoolStudentRecord(child),
-      }));
+      // Batch-fetch tutor/portal courseProgress & approved priorLearningRecognitions (quota-safe)
+      const progressByChildId = new Map<string, any[]>();
+      const priorByChildId = new Map<string, any[]>();
+      const progressQueries: Promise<any>[] = [];
+      const priorQueries: Promise<any>[] = [];
+      for (let i = 0; i < verifiedChildLookupIds.length; i += 10) {
+        const chunk = verifiedChildLookupIds.slice(i, i + 10);
+        progressQueries.push(
+          adminDb.collection("courseProgress").where("studentId", "in", chunk).limit(100).get().catch(() => ({ docs: [] }))
+        );
+        priorQueries.push(
+          adminDb.collection("priorLearningRecognitions").where("studentId", "in", chunk).limit(100).get().catch(() => ({ docs: [] }))
+        );
+      }
+      const [progressSnaps, priorSnaps] = await Promise.all([
+        Promise.all(progressQueries),
+        Promise.all(priorQueries),
+      ]);
+      const seenProgRecs = new Set<string>();
+      for (const snap of progressSnaps) {
+        for (const d of (snap as any)?.docs || []) {
+          if (seenProgRecs.has(d.id)) continue;
+          seenProgRecs.add(d.id);
+          const rec = { id: d.id, ...plain(d.data()) };
+          const sid = String(rec.studentId || "").trim();
+          if (!sid) continue;
+          const list = progressByChildId.get(sid) || [];
+          list.push(rec);
+          progressByChildId.set(sid, list);
+        }
+      }
+      const seenPriorRecs = new Set<string>();
+      for (const snap of priorSnaps) {
+        for (const d of (snap as any)?.docs || []) {
+          if (seenPriorRecs.has(d.id)) continue;
+          seenPriorRecs.add(d.id);
+          const rec = { id: d.id, ...plain(d.data()) };
+          const sid = String(rec.studentId || "").trim();
+          if (!sid) continue;
+          const list = priorByChildId.get(sid) || [];
+          list.push(rec);
+          priorByChildId.set(sid, list);
+        }
+      }
+
+      const childSeriesMap = new Map<string, ReturnType<typeof resolveStudentSeriesBillingState>>();
+      const enrichedStudents = verifiedStudents.map((child) => {
+        const childFbUid = String(child.firebaseUid || "").trim();
+        const childProgRecs = [
+          ...(progressByChildId.get(child.id) || []),
+          ...(childFbUid && childFbUid !== child.id ? progressByChildId.get(childFbUid) || [] : []),
+        ];
+        const childPriorRecs = [
+          ...(priorByChildId.get(child.id) || []),
+          ...(childFbUid && childFbUid !== child.id ? priorByChildId.get(childFbUid) || [] : []),
+        ];
+        const seriesRes = resolveStudentSeriesBillingState({
+          student: child,
+          catalogPrograms: catalogById,
+          courseProgressRecords: childProgRecs,
+          priorLearningRecords: childPriorRecs,
+          teachingMode: String(child.deliveryType || child.teachingMode || ""),
+        });
+        childSeriesMap.set(child.id, seriesRes);
+        return {
+          ...child,
+          isSchoolStudent: isSchoolStudentRecord(child),
+          completedProgramIds: seriesRes.allCompletedStageIds,
+          enrolledSeriesTitle: seriesRes.primarySeriesPathway?.seriesTitle || null,
+          currentBillableStageTitle: seriesRes.primaryBillableStage?.title || null,
+          nextScheduledStageTitle: seriesRes.primarySeriesPathway?.nextStage?.title || null,
+        };
+      });
 
       enrichedStudents.forEach(child => {
         const isSchoolChild = isSchoolStudentRecord(child);
@@ -1024,7 +1161,8 @@ export const handler: Handler = async event => {
           const enrStatusNorm = String(enr.paymentStatus || enr.enrollmentStatus || enr.status || "").toUpperCase();
           const rawEnrPaid = Number(enr.amountPaid ?? effectiveEnrSub?.amountPaid ?? 0);
           const enrPaid = rawEnrPaid > 0 ? rawEnrPaid : childCoversEnr ? childAmountPaid : 0;
-          const catalogFee = lookupCatalogFee(progId, progName, enr.teachingMode || child.teachingMode);
+          const enrMode = String(enr.deliveryType || enr.teachingMode || child.deliveryType || child.teachingMode || "").trim();
+          const catalogFee = lookupCatalogFee(progId, progName, enrMode);
           const feeResolved = resolveCanonicalProgrammeFee({
             record: enr,
             subscription: effectiveEnrSub,
@@ -1054,6 +1192,15 @@ export const handler: Handler = async event => {
           });
           const enrTutorId = String(enr.tutorId || enr.assignedTutorId || childTutorId);
           const enrTutorName = String(enr.tutorName || enr.assignedTutorName || childTutorName);
+          const resolvedEnrNextDueDate =
+            resolveAuthoritativeNextDueDate({
+              record: enr,
+              subscription: effectiveEnrSub || childSub,
+              childFallback: child,
+            }) ||
+            extractRecordPeriodEndIso(enr) ||
+            extractRecordPeriodEndIso(effectiveEnrSub || childSub) ||
+            childValidUntil;
           const resolvedEnrValidUntil =
             resolveAuthoritativeNextDueDate({
               record: enr,
@@ -1070,7 +1217,7 @@ export const handler: Handler = async event => {
             amountPaid: enrPaid,
             remainingBalance: amount,
             rawStatus: enrStatusNorm,
-            nextDueDate: resolvedEnrValidUntil,
+            nextDueDate: resolvedEnrNextDueDate,
             now: nowDate,
           });
 
@@ -1094,7 +1241,7 @@ export const handler: Handler = async event => {
             displayStatus,
             cycle: enr.cycle || enr.billingCycle || child.cycle || "monthly",
             paidThrough: resolvedEnrValidUntil,
-            nextDueDate: resolvedEnrValidUntil,
+            nextDueDate: resolvedEnrNextDueDate,
             ...ovMeta,
           });
 
@@ -1130,7 +1277,8 @@ export const handler: Handler = async event => {
             const billingSource = classifyProgrammeBillingSource(ep, child);
             const epTutorId = String(ep.tutorId || ep.assignedTutorId || childTutorId);
             const epTutorName = String(ep.tutorName || ep.assignedTutorName || childTutorName);
-            const catalogFee = lookupCatalogFee(progId, progName, ep.teachingMode || child.teachingMode);
+            const epMode = String(ep.deliveryType || ep.teachingMode || child.deliveryType || child.teachingMode || "").trim();
+            const catalogFee = lookupCatalogFee(progId, progName, epMode);
             const splitChildFee = !isSchoolChild && childContractFee > 0 ? Math.round(childContractFee / activeEnrolledPrograms.length) : 0;
             const feeResolved = resolveCanonicalProgrammeFee({
               record: ep,
@@ -1166,9 +1314,18 @@ export const handler: Handler = async event => {
               isPaid,
               billingSource,
             });
+            const epNextDueDate =
+              resolveAuthoritativeNextDueDate({
+                record: ep,
+                subscription: childSub,
+                childFallback: child,
+              }) ||
+              extractRecordPeriodEndIso(ep) ||
+              childValidUntil;
             const epValidUntil =
               resolveAuthoritativeNextDueDate({
                 record: ep,
+                subscription: epCoveredByChildSub ? childSub : null,
                 childFallback: epCoveredByChildSub || !isSchoolChild ? child : null,
               }) ||
               extractRecordPeriodEndIso(ep) ||
@@ -1180,7 +1337,7 @@ export const handler: Handler = async event => {
               amountPaid: epPaid,
               remainingBalance: progAmount,
               rawStatus: epStatusNorm,
-              nextDueDate: epValidUntil,
+              nextDueDate: epNextDueDate,
               now: nowDate,
             });
 
@@ -1210,7 +1367,7 @@ export const handler: Handler = async event => {
               displayStatus,
               cycle: ep.cycle || child.cycle || "monthly",
               paidThrough: epValidUntil,
-              nextDueDate: epValidUntil,
+              nextDueDate: epNextDueDate,
               ...childOverrideMeta,
             });
 
@@ -1286,7 +1443,25 @@ export const handler: Handler = async event => {
               ...childOverrideMeta,
             }));
           });
-        } else if (!hadAnyExplicitEnrolment && !isNonBillableOrHistoricalProgramme(child, child, nowDate)) {
+        } else if (
+          shouldSynthesizeActiveConfiguredProgramme({
+            hadAnyStructuredExplicitEnrolment: hadAnyExplicitEnrolment,
+            childIsNonBillableOrHistorical: isNonBillableOrHistoricalProgramme(child, child, nowDate),
+            activeStageId: child.currentBillableProgramId || child.currentProgramId || child.programId || (Array.isArray(child.selectedProgramIds) ? child.selectedProgramIds[0] : null),
+            activeStageName: child.currentBillableProgramTitle || child.programTitle || child.programName || null,
+            child,
+            completedIds: new Set(
+              [
+                ...(Array.isArray(child.completedProgramIds) ? child.completedProgramIds : []),
+                ...(Array.isArray(child.completedStageIds) ? child.completedStageIds : []),
+                ...(Array.isArray(child.priorRecognisedProgramIds) ? child.priorRecognisedProgramIds : []),
+              ]
+                .map((v: any) => String(v || "").trim())
+                .filter(Boolean)
+            ),
+            historicalDedupKeys: seenProgrammeKeys,
+          })
+        ) {
           const coreBillingSource = classifyProgrammeBillingSource(null, child);
           const hasMatchingPaid =
             childPaidThroughValid ||
@@ -1296,8 +1471,15 @@ export const handler: Handler = async event => {
             payments.some(p => matchesVerifiedRecentPayment(p));
 
           if (coreBillingSource === "PARENT_FUNDED") {
-            const coreProgId = String(child.currentProgramId || child.programId || "core_program");
-            const catalogFee = lookupCatalogFee(coreProgId, childPlan, child.teachingMode);
+            const coreProgId = String(
+              child.currentBillableProgramId ||
+                child.currentProgramId ||
+                child.programId ||
+                (Array.isArray(child.selectedProgramIds) ? child.selectedProgramIds[0] : "") ||
+                "core_program"
+            );
+            const coreDeliveryMode = String(child.deliveryType || child.teachingMode || "").trim();
+            const catalogFee = lookupCatalogFee(coreProgId, childPlan, coreDeliveryMode);
             const feeResolved = resolveCanonicalProgrammeFee({
               record: child,
               subscription: childSub,
@@ -1374,7 +1556,82 @@ export const handler: Handler = async event => {
         }
       });
 
-      const earliestNextDueDate = resolveEarliestPayableDueDate(feeItems);
+      // Apply series-aware current-stage resolution & automatic cycle rollover on parent fee items
+      const childByIdMap = new Map<string, any>(enrichedStudents.map((s) => [s.id, s]));
+      const finalParentFeeItems: any[] = [];
+      const claimedSeriesByChild = new Set<string>();
+      const claimedProgramByChild = new Set<string>();
+
+      for (const fi of feeItems) {
+        const cid = String(fi.childId || "");
+        const childObj = childByIdMap.get(cid);
+        const seriesRes = childSeriesMap.get(cid);
+        if (!seriesRes) {
+          finalParentFeeItems.push(fi);
+          continue;
+        }
+        const autoAdvanceEnabled = childObj?.autoAdvanceToNextStage !== false;
+        const rollover = evaluateAutomaticSeriesBillingRollover({
+          entryProgramId: String(fi.programId || ""),
+          entryIsPaid: String(fi.status || "").toUpperCase() === "PAID",
+          entryPaidThroughIso: fi.paidThrough || fi.nextDueDate || null,
+          autoAdvanceEnabled,
+          seriesResolution: seriesRes,
+          now: nowDate,
+        });
+        const pathway = rollover.pathway;
+        if (pathway?.isMultiStageSeries) {
+          const seriesKey = `${cid}::${pathway.seriesId}`;
+          if (claimedSeriesByChild.has(seriesKey)) continue;
+          claimedSeriesByChild.add(seriesKey);
+        }
+
+        let updatedFi = { ...fi };
+        if (rollover.shouldSwitch && rollover.targetStage) {
+          const target = rollover.targetStage;
+          if (rollover.reason === "BILLING_CYCLE_ARRIVED" || rollover.reason === "STAGE_COMPLETED") {
+            const nextFee = Math.max(0, Number(target.fee || 0));
+            updatedFi = {
+              ...fi,
+              programId: target.programId,
+              programName: target.title,
+              amount: nextFee,
+              contractAmount: nextFee,
+              amountPaid: 0,
+              status: nextFee === 0 ? "PAID" : "DUE",
+              displayStatus: nextFee === 0 ? "PAID" : "UNPAID",
+            };
+          } else {
+            const stageFee = Number(fi.contractAmount || 0) > 0 ? Number(fi.contractAmount) : Math.max(0, Number(target.fee || 0));
+            const paidSoFar = Math.max(0, Number(fi.amountPaid || 0));
+            const isPaidNow = String(fi.status || "").toUpperCase() === "PAID";
+            updatedFi = {
+              ...fi,
+              programId: target.programId,
+              programName: target.title,
+              contractAmount: stageFee,
+              amount: isPaidNow ? 0 : Math.max(0, stageFee - paidSoFar),
+            };
+          }
+        }
+
+        const progDedupKey = `${cid}::${String(updatedFi.programId || "")}`;
+        if (claimedProgramByChild.has(progDedupKey)) continue;
+        claimedProgramByChild.add(progDedupKey);
+
+        const nextStage = rollover.nextAfterTargetStage || pathway?.nextStage || null;
+        finalParentFeeItems.push({
+          ...updatedFi,
+          enrolledSeriesTitle: pathway?.seriesTitle || null,
+          isMultiStageSeries: Boolean(pathway?.isMultiStageSeries),
+          currentStageIndex: pathway?.currentStageIndex || 0,
+          totalStages: pathway?.totalStages || 0,
+          completedStagesCount: pathway?.completedCount || 0,
+          nextStageTitle: nextStage?.title || null,
+        });
+      }
+
+      const earliestNextDueDate = resolveEarliestPayableDueDate(finalParentFeeItems);
 
       return {
         statusCode: 200,
@@ -1387,7 +1644,7 @@ export const handler: Handler = async event => {
           billingSummary: billingSummary(payments),
           enrollments,
           students: enrichedStudents,
-          feeItems: feeItems.map((fi) => sanitizeFeeItemForParent(fi)),
+          feeItems: finalParentFeeItems.map((fi) => sanitizeFeeItemForParent(fi)),
           schoolSponsoredItems: schoolSponsoredItems.map((si) => sanitizeFeeItemForParent(si)),
           earliestNextDueDate,
           notifications: notificationSnap.docs.map(doc => ({ id: doc.id, ...plain(doc.data()) }))
