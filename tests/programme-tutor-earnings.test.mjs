@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 
 import {
   validateProgrammeTutorAssignments,
@@ -7,6 +9,9 @@ import {
   calculatePrivateMentorshipTutorPayout,
   resolveAuthoritativeDeliveryMode,
   resolvePrivateEnrolmentTutorAssignment,
+  resolvePrivateEnrolmentTutorAssignments,
+  normalizeEnrolmentTutorEntries,
+  formatAssignedTutorsDisplay,
   resolveAuthoritativeTutorAllocation,
   buildBillingCycleKey,
   computeWalletReversalAdjustment,
@@ -1208,4 +1213,236 @@ test("Test 10: Legacy single-programme records resolve cleanly, multi-programme 
     }),
     null
   );
+});
+
+// ---------------------------------------------------------------------------
+// TEST 11: Multi-Tutor Assignment Under the Same Child & Programme
+// ---------------------------------------------------------------------------
+test("Test 11: Multi-tutor assignment on one child credits all co-tutors accurately across full & partial payments", async () => {
+  // 11A. Pure normalization & formatting helpers deduplicate & ignore placeholders
+  const normalized = normalizeEnrolmentTutorEntries([
+    { tutorId: "tutor_lead", tutorName: "Lead Tutor", payoutRate: 15_000, roleLabel: "Lead" },
+    { tutorId: "tutor_co", tutorName: "Co-Tutor", payoutRate: 10_000, roleLabel: "Practical" },
+    { tutorId: "tutor_lead", tutorName: "Duplicate Lead", payoutRate: 99_000 },
+    { tutorId: "unassigned", tutorName: "Placeholder", payoutRate: 5_000 },
+  ]);
+  assert.equal(normalized.length, 2);
+  assert.equal(normalized[0].tutorId, "tutor_lead");
+  assert.equal(normalized[1].tutorId, "tutor_co");
+  assert.equal(formatAssignedTutorsDisplay(normalized), "Lead Tutor, Co-Tutor");
+
+  // 11B. Persisting 2 tutors via updateProgrammeEnrollmentTutorAssignment preserves Programme 2
+  const db = createMockFirestore({
+    users: {
+      tutor_a: { name: "CM John", email: "john@jaystarbliss.com" },
+      tutor_b: { name: "Jane Doe", email: "jane@jaystarbliss.com" },
+      tutor_other: { name: "Other Tutor", email: "other@jaystarbliss.com" },
+    },
+    programs: {
+      prog_dev: { title: "Developers — Early Stage" },
+      prog_design: { title: "Design Track" },
+    },
+    individualStudents: {
+      stu_multi_tutor: {
+        fullName: "Ada Learner",
+        currentBillableProgramId: "prog_dev",
+        enrolledPrograms: [
+          { programId: "prog_dev", programTitle: "Developers — Early Stage", deliveryType: "PRIVATE_MENTORSHIP" },
+          {
+            programId: "prog_design",
+            programTitle: "Design Track",
+            deliveryType: "PRIVATE_MENTORSHIP",
+            tutorId: "tutor_other",
+            tutorName: "Other Tutor",
+            tutorPayoutRate: 12_000,
+          },
+        ],
+      },
+    },
+    programme_enrollments: {
+      enr_dev: {
+        studentDocId: "stu_multi_tutor",
+        programId: "prog_dev",
+        programTitle: "Developers — Early Stage",
+        deliveryType: "PRIVATE_MENTORSHIP",
+        agreedFee: 35_000,
+      },
+    },
+    payments: {
+      PAY_MULTI_FULL: { amount: 35_000, baseAmount: 35_000, status: "PAID" },
+      PAY_MULTI_PART_1: { amount: 17_500, baseAmount: 17_500, status: "PARTIALLY_PAID" },
+      PAY_MULTI_PART_2: { amount: 17_500, baseAmount: 17_500, status: "PAID" },
+      PAY_MULTI_OVER: { amount: 10_000, baseAmount: 10_000, status: "PAID" },
+    },
+  });
+
+  const updated = await updateProgrammeEnrollmentTutorAssignment(db, {
+    studentId: "stu_multi_tutor",
+    programmeEnrollmentId: "enr_dev",
+    programId: "prog_dev",
+    programTitle: "Developers — Early Stage",
+    deliveryType: "PRIVATE_MENTORSHIP",
+    tutorId: "tutor_a",
+    tutorAssignments: [
+      { tutorId: "tutor_a", payoutRate: 15_000, roleLabel: "Lead" },
+      { tutorId: "tutor_b", payoutRate: 10_000, roleLabel: "Practical" },
+    ],
+    billingCycle: "monthly",
+    actorUid: "admin_1",
+  });
+
+  assert.equal(updated.updated, true);
+  assert.equal(updated.tutorId, "tutor_a");
+  assert.equal(updated.tutorName, "CM John, Jane Doe");
+  assert.equal(updated.tutorPayoutRate, 25_000);
+  assert.deepEqual(updated.assignedTutorIds, ["tutor_a", "tutor_b"]);
+  assert.equal(updated.privateTutorAssignments.length, 2);
+
+  // Student doc unioned assignedTutorIds includes BOTH co-tutors PLUS Programme 2's tutor for Firestore rules access
+  const stuAfter = db._getDoc("individualStudents", "stu_multi_tutor");
+  assert.deepEqual(
+    [...(stuAfter?.assignedTutorIds || [])].sort(),
+    ["tutor_a", "tutor_b", "tutor_other"]
+  );
+  // Programme 2 remains untouched
+  const prog2Entry = (stuAfter?.enrolledPrograms || []).find((e) => e.programId === "prog_design");
+  assert.equal(prog2Entry?.tutorId, "tutor_other");
+  assert.equal(prog2Entry?.tutorPayoutRate, 12_000);
+
+  // resolvePrivateEnrolmentTutorAssignments returns both tutors for prog_dev
+  const resolvedList = resolvePrivateEnrolmentTutorAssignments({
+    programmeEnrollment: db._getDoc("programme_enrollments", "enr_dev"),
+    studentDoc: stuAfter,
+    programId: "prog_dev",
+  });
+  assert.equal(resolvedList.length, 2);
+  assert.equal(resolvedList[0].tutorId, "tutor_a");
+  assert.equal(resolvedList[0].payoutRate, 15_000);
+  assert.equal(resolvedList[1].tutorId, "tutor_b");
+  assert.equal(resolvedList[1].payoutRate, 10_000);
+
+  // 11C. Full ₦35,000 payment credits Tutor A ₦15,000 + Tutor B ₦10,000; platform retains ₦10,000
+  const fullAlloc = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_MULTI_FULL",
+    programmeEnrollmentId: "enr_dev",
+    programId: "prog_dev",
+    studentId: "stu_multi_tutor",
+    paidAmount: 35_000,
+    contractAmount: 35_000,
+    paidAt: "2026-07-05T10:00:00.000Z",
+    paymentSource: "PAYSTACK_VERIFY",
+  });
+  assert.equal(fullAlloc.allocated, true);
+  assert.equal(fullAlloc.createdCount, 2);
+  assert.equal(fullAlloc.totalAllocatedAmount, 25_000);
+  assert.equal(fullAlloc.platformRetainedAmount, 10_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_a")?.availableBalance, 15_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_b")?.availableBalance, 10_000);
+
+  // 11D. Two 50% instalments in a fresh cycle (August 2026) proportionally split and cap cleanly
+  const part1 = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_MULTI_PART_1",
+    programmeEnrollmentId: "enr_dev",
+    programId: "prog_dev",
+    studentId: "stu_multi_tutor",
+    paidAmount: 17_500,
+    contractAmount: 35_000,
+    paidAt: "2026-08-05T10:00:00.000Z",
+    paymentSource: "ADMIN_MANUAL",
+  });
+  assert.equal(part1.allocated, true);
+  assert.equal(part1.createdCount, 2);
+  assert.equal(part1.totalAllocatedAmount, 12_500);
+  assert.equal(part1.platformRetainedAmount, 5_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_a")?.availableBalance, 22_500);
+  assert.equal(db._getDoc("staffWallets", "tutor_b")?.availableBalance, 15_000);
+
+  const part2 = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_MULTI_PART_2",
+    programmeEnrollmentId: "enr_dev",
+    programId: "prog_dev",
+    studentId: "stu_multi_tutor",
+    paidAmount: 17_500,
+    contractAmount: 35_000,
+    paidAt: "2026-08-15T10:00:00.000Z",
+    paymentSource: "ADMIN_MANUAL",
+  });
+  assert.equal(part2.allocated, true);
+  assert.equal(part2.totalAllocatedAmount, 12_500);
+  assert.equal(db._getDoc("staffWallets", "tutor_a")?.availableBalance, 30_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_b")?.availableBalance, 20_000);
+
+  // 3rd payment in the same August cycle hits both tutors' cycle caps (₦0 allocated)
+  const over = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_MULTI_OVER",
+    programmeEnrollmentId: "enr_dev",
+    programId: "prog_dev",
+    studentId: "stu_multi_tutor",
+    paidAmount: 10_000,
+    contractAmount: 35_000,
+    paidAt: "2026-08-25T10:00:00.000Z",
+    paymentSource: "ADMIN_MANUAL",
+  });
+  assert.equal(over.allocated, false);
+  assert.equal(over.totalAllocatedAmount, 0);
+  assert.equal(db._getDoc("staffWallets", "tutor_a")?.availableBalance, 30_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_b")?.availableBalance, 20_000);
+
+  // 11E. Cash-safety cap: if combined configured rates exceed payment cash, payouts scale down so platformRetainedAmount >= 0
+  const cashCapDecision = resolveAuthoritativeTutorAllocation({
+    programId: "prog_dev",
+    paidAmount: 10_000,
+    contractAmount: 10_000,
+    programmeEnrollment: {
+      deliveryType: "PRIVATE_MENTORSHIP",
+      privateTutorAssignments: [
+        { tutorId: "tutor_a", tutorName: "CM John", payoutRate: 15_000 },
+        { tutorId: "tutor_b", tutorName: "Jane Doe", payoutRate: 10_000 },
+      ],
+    },
+  });
+  assert.equal(cashCapDecision.decision, "PRIVATE_MENTORSHIP");
+  assert.equal(cashCapDecision.totalAllocatedAmount, 10_000);
+  assert.equal(cashCapDecision.platformRetainedAmount, 0);
+  assert.equal(cashCapDecision.allocations.length, 2);
+  assert.equal(cashCapDecision.allocations[0].earningAmount, 6_000);
+  assert.equal(cashCapDecision.allocations[1].earningAmount, 4_000);
+});
+
+// ---------------------------------------------------------------------------
+// TEST 12: Multi-Tutor UI & Backend Integration Guards
+// ---------------------------------------------------------------------------
+test("Test 12: Multi-tutor configuration is integrated across Parent Billing UI and backend handlers", () => {
+  const root = process.cwd();
+  const tuitionModal = fs.readFileSync(
+    path.join(root, "src/components/portal/ParentTuitionModal.tsx"),
+    "utf8"
+  );
+  const studentSetup = fs.readFileSync(
+    path.join(root, "src/components/admin/billing/StudentProgrammeSetup.tsx"),
+    "utf8"
+  );
+  const parentWorkspace = fs.readFileSync(
+    path.join(root, "src/components/admin/billing/ParentAccountWorkspace.tsx"),
+    "utf8"
+  );
+  const billingAdmin = fs.readFileSync(
+    path.join(root, "netlify/functions/billing-admin.ts"),
+    "utf8"
+  );
+  const billingFallback = fs.readFileSync(
+    path.join(root, "src/lib/billingFirestoreFallback.ts"),
+    "utf8"
+  );
+
+  for (const [label, src] of [
+    ["ParentTuitionModal", tuitionModal],
+    ["StudentProgrammeSetup", studentSetup],
+    ["ParentAccountWorkspace", parentWorkspace],
+  ]) {
+    assert.ok(src.includes("Add Another Tutor"), `${label} must provide Add Another Tutor control`);
+    assert.ok(src.includes("tutorAssignments"), `${label} must send tutorAssignments to backend`);
+  }
+  assert.ok(billingAdmin.includes("body.tutorAssignments"), "billing-admin must accept tutorAssignments");
+  assert.ok(billingFallback.includes("body.tutorAssignments"), "billingFirestoreFallback must accept tutorAssignments");
 });

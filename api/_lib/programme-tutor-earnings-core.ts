@@ -81,11 +81,20 @@ export type TutorAllocationDecisionType =
   | "NO_PUBLIC_GROUP_SPLITS"
   | "SCHOOL_EXCLUDED";
 
+export interface EnrolmentTutorEntry {
+  tutorId: string;
+  tutorName: string;
+  tutorEmail?: string;
+  payoutRate: number;
+  roleLabel?: string | null;
+}
+
 export interface PrivateEnrolmentTutorAssignment {
   tutorId: string;
   tutorName: string;
   tutorEmail: string;
   payoutRate: number;
+  roleLabel?: string | null;
   billingCycle: string;
   assignmentStatus: "ACTIVE" | "INACTIVE" | "UNASSIGNED";
   source:
@@ -161,6 +170,7 @@ export interface AuthoritativeTutorAllocationDecision {
   flagEnrollmentRequiresTutorAssignment: boolean;
   reviewReason: string | null;
   privateAssignment: PrivateEnrolmentTutorAssignment | null;
+  privateAssignments?: PrivateEnrolmentTutorAssignment[];
   privatePayoutDetails: PrivateMentorshipPayoutCalculation | null;
   publicSplitDetails: ProgrammeTutorSplitCalculation | null;
 }
@@ -795,17 +805,102 @@ function extractBillingCycle(
 }
 
 /**
- * Resolves the programme-specific tutor assignment for a PRIVATE_MENTORSHIP enrolment.
- * Strictly isolates assignments per programme so a tutor assigned to Programme A NEVER
+ * Normalizes and deduplicates a list of enrolment-level tutor assignments (1 or more tutors
+ * taking the same child on a single programme), with optional fallback to legacy single-tutor fields.
+ */
+export function normalizeEnrolmentTutorEntries(
+  rawList: unknown,
+  legacyFallback?: {
+    tutorId?: unknown;
+    tutorName?: unknown;
+    tutorEmail?: unknown;
+    payoutRate?: unknown;
+    roleLabel?: unknown;
+  } | null
+): EnrolmentTutorEntry[] {
+  const seen = new Set<string>();
+  const normalized: EnrolmentTutorEntry[] = [];
+
+  if (Array.isArray(rawList)) {
+    for (const item of rawList) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const tutorId = asString(
+        rec.tutorId || rec.assignedTutorId || rec.staffId || rec.instructorId || rec.id
+      );
+      if (isPlaceholderTutorId(tutorId) || seen.has(tutorId)) continue;
+      seen.add(tutorId);
+
+      const rawRate = Number(
+        rec.payoutRate ?? rec.tutorPayoutRate ?? rec.privateTutorPayoutRate ?? 0
+      );
+      const payoutRate = Number.isFinite(rawRate) && rawRate > 0 ? roundTwo(rawRate) : 0;
+      const roleLabel = asString(rec.roleLabel || rec.role || rec.focus) || null;
+
+      normalized.push({
+        tutorId,
+        tutorName: asString(rec.tutorName || rec.assignedTutorName || rec.name),
+        tutorEmail: asString(rec.tutorEmail || rec.email),
+        payoutRate,
+        ...(roleLabel ? { roleLabel } : {}),
+      });
+    }
+  }
+
+  if (normalized.length === 0 && legacyFallback) {
+    const legacyId = asString(legacyFallback.tutorId);
+    if (!isPlaceholderTutorId(legacyId)) {
+      const rawRate = Number(legacyFallback.payoutRate ?? 0);
+      const payoutRate = Number.isFinite(rawRate) && rawRate > 0 ? roundTwo(rawRate) : 0;
+      const roleLabel = asString(legacyFallback.roleLabel) || null;
+      normalized.push({
+        tutorId: legacyId,
+        tutorName: asString(legacyFallback.tutorName),
+        tutorEmail: asString(legacyFallback.tutorEmail),
+        payoutRate,
+        ...(roleLabel ? { roleLabel } : {}),
+      });
+    }
+  }
+
+  return normalized;
+}
+
+/**
+ * Produces a concise, readable display string for one or multiple assigned tutors
+ * (e.g. "CM John, Jane Doe").
+ */
+export function formatAssignedTutorsDisplay(
+  entries: Array<{ tutorName?: string | null; tutorId?: string | null }>,
+  fallbackName?: string | null
+): string {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const entry of entries || []) {
+    const name = asString(entry?.tutorName);
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    names.push(name);
+  }
+  if (names.length > 0) return names.join(", ");
+  return asString(fallbackName);
+}
+
+/**
+ * Resolves ALL valid private mentorship tutor assignments for THIS SPECIFIC programme enrolment
+ * (supporting 1 or more co-tutors taking the same child on the same programme).
+ * Strictly enforces multi-programme isolation: a student's tutor on Programme A NEVER
  * automatically receives payments for Programme B.
  */
-export function resolvePrivateEnrolmentTutorAssignment(params: {
+export function resolvePrivateEnrolmentTutorAssignments(params: {
   programmeEnrollment?: Record<string, any> | null;
   studentDoc?: Record<string, any> | null;
   programId?: string | null;
   programTitle?: string | null;
   knownEnrolmentCount?: number;
-}): PrivateEnrolmentTutorAssignment | null {
+}): PrivateEnrolmentTutorAssignment[] {
   const enr = params.programmeEnrollment || null;
   const student = params.studentDoc || null;
   const matchedEntry = findMatchingStructuredEnrolledProgram({
@@ -825,38 +920,83 @@ export function resolvePrivateEnrolmentTutorAssignment(params: {
   // 1. Authoritative programme_enrollments record
   if (enr) {
     const statusUpper = asString(enr.tutorAssignmentStatus || enr.assignmentStatus || "ACTIVE").toUpperCase();
+    const isInactive =
+      statusUpper === "INACTIVE" || statusUpper === "REMOVED" || statusUpper === "UNASSIGNED";
+
+    const multiEntries = normalizeEnrolmentTutorEntries(
+      Array.isArray(enr.privateTutorAssignments) && enr.privateTutorAssignments.length > 0
+        ? enr.privateTutorAssignments
+        : Array.isArray(enr.tutorAssignments) && enr.tutorAssignments.length > 0
+        ? enr.tutorAssignments
+        : null
+    );
+
+    if (multiEntries.length > 0) {
+      if (isInactive) return [];
+      const cycle = extractBillingCycle(enr, matchedEntry, isLegacyUnambiguous ? student : null);
+      const assignedAt = asString(enr.tutorAssignedAt || enr.assignedAt) || null;
+      const assignedBy = asString(enr.tutorAssignedBy || enr.assignedBy) || null;
+      const notes = asString(enr.tutorAssignmentNotes || enr.notes) || null;
+
+      return multiEntries.map((entry, idx) => {
+        const fallbackRate =
+          multiEntries.length === 1
+            ? extractPayoutRate(enr) ||
+              extractPayoutRate(matchedEntry) ||
+              (isLegacyUnambiguous ? extractPayoutRate(student) : 0)
+            : 0;
+        const payoutRate = entry.payoutRate > 0 ? entry.payoutRate : idx === 0 ? fallbackRate : 0;
+        return {
+          tutorId: entry.tutorId,
+          tutorName: entry.tutorName || "Assigned Private Tutor",
+          tutorEmail: entry.tutorEmail || "",
+          payoutRate,
+          roleLabel: entry.roleLabel || null,
+          billingCycle: cycle,
+          assignmentStatus: "ACTIVE",
+          source: "PROGRAMME_ENROLLMENT",
+          assignedAt,
+          assignedBy,
+          notes,
+        };
+      });
+    }
+
     const rawTutorId = asString(
       enr.tutorId || enr.assignedTutorId || enr.staffId || enr.instructorId
     );
     if (!isPlaceholderTutorId(rawTutorId)) {
-      if (statusUpper === "INACTIVE" || statusUpper === "REMOVED" || statusUpper === "UNASSIGNED") {
-        return null;
+      if (isInactive) {
+        return [];
       }
       const payoutRate =
         extractPayoutRate(enr) ||
         extractPayoutRate(matchedEntry) ||
         (isLegacyUnambiguous ? extractPayoutRate(student) : 0);
 
-      return {
-        tutorId: rawTutorId,
-        tutorName:
-          asString(enr.tutorName || enr.assignedTutorName || matchedEntry?.tutorName) ||
-          "Assigned Private Tutor",
-        tutorEmail: asString(enr.tutorEmail || matchedEntry?.tutorEmail),
-        payoutRate,
-        billingCycle: extractBillingCycle(enr, matchedEntry, isLegacyUnambiguous ? student : null),
-        assignmentStatus: "ACTIVE",
-        source: "PROGRAMME_ENROLLMENT",
-        assignedAt: asString(enr.tutorAssignedAt || enr.assignedAt) || null,
-        assignedBy: asString(enr.tutorAssignedBy || enr.assignedBy) || null,
-        notes: asString(enr.tutorAssignmentNotes || enr.notes) || null,
-      };
+      return [
+        {
+          tutorId: rawTutorId,
+          tutorName:
+            asString(enr.tutorName || enr.assignedTutorName || matchedEntry?.tutorName) ||
+            "Assigned Private Tutor",
+          tutorEmail: asString(enr.tutorEmail || matchedEntry?.tutorEmail),
+          payoutRate,
+          roleLabel: null,
+          billingCycle: extractBillingCycle(enr, matchedEntry, isLegacyUnambiguous ? student : null),
+          assignmentStatus: "ACTIVE",
+          source: "PROGRAMME_ENROLLMENT",
+          assignedAt: asString(enr.tutorAssignedAt || enr.assignedAt) || null,
+          assignedBy: asString(enr.tutorAssignedBy || enr.assignedBy) || null,
+          notes: asString(enr.tutorAssignmentNotes || enr.notes) || null,
+        },
+      ];
     }
 
     // If an authoritative programme_enrollments doc exists and explicitly marks tutor as unassigned/cleared,
     // do NOT leak a top-level tutorId from the student doc unless structured entry matches this exact programme.
     if (enr.tutorExplicitlyUnassigned === true) {
-      return null;
+      return [];
     }
   }
 
@@ -865,6 +1005,48 @@ export function resolvePrivateEnrolmentTutorAssignment(params: {
     const statusUpper = asString(
       matchedEntry.tutorAssignmentStatus || matchedEntry.assignmentStatus || "ACTIVE"
     ).toUpperCase();
+    const isInactive =
+      statusUpper === "INACTIVE" || statusUpper === "REMOVED" || statusUpper === "UNASSIGNED";
+
+    const multiEntries = normalizeEnrolmentTutorEntries(
+      Array.isArray(matchedEntry.privateTutorAssignments) && matchedEntry.privateTutorAssignments.length > 0
+        ? matchedEntry.privateTutorAssignments
+        : Array.isArray(matchedEntry.tutorAssignments) && matchedEntry.tutorAssignments.length > 0
+        ? matchedEntry.tutorAssignments
+        : null
+    );
+
+    if (multiEntries.length > 0) {
+      if (isInactive) return [];
+      const cycle = extractBillingCycle(matchedEntry, enr, isLegacyUnambiguous ? student : null);
+      const assignedAt = asString(matchedEntry.tutorAssignedAt || matchedEntry.assignedAt) || null;
+      const assignedBy = asString(matchedEntry.tutorAssignedBy || matchedEntry.assignedBy) || null;
+      const notes = asString(matchedEntry.tutorAssignmentNotes || matchedEntry.notes) || null;
+
+      return multiEntries.map((entry, idx) => {
+        const fallbackRate =
+          multiEntries.length === 1
+            ? extractPayoutRate(matchedEntry) ||
+              extractPayoutRate(enr) ||
+              (isLegacyUnambiguous ? extractPayoutRate(student) : 0)
+            : 0;
+        const payoutRate = entry.payoutRate > 0 ? entry.payoutRate : idx === 0 ? fallbackRate : 0;
+        return {
+          tutorId: entry.tutorId,
+          tutorName: entry.tutorName || "Assigned Private Tutor",
+          tutorEmail: entry.tutorEmail || "",
+          payoutRate,
+          roleLabel: entry.roleLabel || null,
+          billingCycle: cycle,
+          assignmentStatus: "ACTIVE",
+          source: "STRUCTURED_ENROLLED_PROGRAM",
+          assignedAt,
+          assignedBy,
+          notes,
+        };
+      });
+    }
+
     const rawTutorId = asString(
       matchedEntry.tutorId ||
         matchedEntry.assignedTutorId ||
@@ -872,37 +1054,71 @@ export function resolvePrivateEnrolmentTutorAssignment(params: {
         matchedEntry.instructorId
     );
     if (!isPlaceholderTutorId(rawTutorId)) {
-      if (statusUpper === "INACTIVE" || statusUpper === "REMOVED" || statusUpper === "UNASSIGNED") {
-        return null;
+      if (isInactive) {
+        return [];
       }
       const payoutRate =
         extractPayoutRate(matchedEntry) ||
         extractPayoutRate(enr) ||
         (isLegacyUnambiguous ? extractPayoutRate(student) : 0);
 
-      return {
-        tutorId: rawTutorId,
-        tutorName:
-          asString(matchedEntry.tutorName || matchedEntry.assignedTutorName) ||
-          "Assigned Private Tutor",
-        tutorEmail: asString(matchedEntry.tutorEmail),
-        payoutRate,
-        billingCycle: extractBillingCycle(matchedEntry, enr, isLegacyUnambiguous ? student : null),
-        assignmentStatus: "ACTIVE",
-        source: "STRUCTURED_ENROLLED_PROGRAM",
-        assignedAt: asString(matchedEntry.tutorAssignedAt || matchedEntry.assignedAt) || null,
-        assignedBy: asString(matchedEntry.tutorAssignedBy || matchedEntry.assignedBy) || null,
-        notes: asString(matchedEntry.tutorAssignmentNotes || matchedEntry.notes) || null,
-      };
+      return [
+        {
+          tutorId: rawTutorId,
+          tutorName:
+            asString(matchedEntry.tutorName || matchedEntry.assignedTutorName) ||
+            "Assigned Private Tutor",
+          tutorEmail: asString(matchedEntry.tutorEmail),
+          payoutRate,
+          roleLabel: null,
+          billingCycle: extractBillingCycle(matchedEntry, enr, isLegacyUnambiguous ? student : null),
+          assignmentStatus: "ACTIVE",
+          source: "STRUCTURED_ENROLLED_PROGRAM",
+          assignedAt: asString(matchedEntry.tutorAssignedAt || matchedEntry.assignedAt) || null,
+          assignedBy: asString(matchedEntry.tutorAssignedBy || matchedEntry.assignedBy) || null,
+          notes: asString(matchedEntry.tutorAssignmentNotes || matchedEntry.notes) || null,
+        },
+      ];
     }
 
     if (matchedEntry.tutorExplicitlyUnassigned === true) {
-      return null;
+      return [];
     }
   }
 
   // 3. Controlled legacy fallback: ONLY when the student has ONE unambiguous matching programme
   if (student && isLegacyUnambiguous) {
+    const multiEntries = normalizeEnrolmentTutorEntries(
+      Array.isArray(student.privateTutorAssignments) && student.privateTutorAssignments.length > 0
+        ? student.privateTutorAssignments
+        : null
+    );
+    if (multiEntries.length > 0) {
+      const cycle = extractBillingCycle(enr, student);
+      const assignedAt = asString(student.tutorAssignedAt || student.assignedAt) || null;
+      const assignedBy = asString(student.tutorAssignedBy || student.assignedBy) || null;
+      const notes = asString(student.tutorAssignmentNotes) || null;
+
+      return multiEntries.map((entry, idx) => {
+        const fallbackRate =
+          multiEntries.length === 1 ? extractPayoutRate(enr) || extractPayoutRate(student) : 0;
+        const payoutRate = entry.payoutRate > 0 ? entry.payoutRate : idx === 0 ? fallbackRate : 0;
+        return {
+          tutorId: entry.tutorId,
+          tutorName: entry.tutorName || "Assigned Private Tutor",
+          tutorEmail: entry.tutorEmail || "",
+          payoutRate,
+          roleLabel: entry.roleLabel || null,
+          billingCycle: cycle,
+          assignmentStatus: "ACTIVE",
+          source: "LEGACY_SINGLE_PROGRAMME_STUDENT",
+          assignedAt,
+          assignedBy,
+          notes,
+        };
+      });
+    }
+
     const rawTutorId = asString(
       student.tutorId ||
         student.assignedTutorId ||
@@ -912,24 +1128,40 @@ export function resolvePrivateEnrolmentTutorAssignment(params: {
     );
     if (!isPlaceholderTutorId(rawTutorId)) {
       const payoutRate = extractPayoutRate(enr) || extractPayoutRate(student);
-      return {
-        tutorId: rawTutorId,
-        tutorName:
-          asString(student.tutorName || student.assignedTutorName || student.mentorName) ||
-          "Assigned Private Tutor",
-        tutorEmail: asString(student.tutorEmail),
-        payoutRate,
-        billingCycle: extractBillingCycle(enr, student),
-        assignmentStatus: "ACTIVE",
-        source: "LEGACY_SINGLE_PROGRAMME_STUDENT",
-        assignedAt: asString(student.tutorAssignedAt || student.assignedAt) || null,
-        assignedBy: asString(student.tutorAssignedBy || student.assignedBy) || null,
-        notes: asString(student.tutorAssignmentNotes) || null,
-      };
+      return [
+        {
+          tutorId: rawTutorId,
+          tutorName:
+            asString(student.tutorName || student.assignedTutorName || student.mentorName) ||
+            "Assigned Private Tutor",
+          tutorEmail: asString(student.tutorEmail),
+          payoutRate,
+          roleLabel: null,
+          billingCycle: extractBillingCycle(enr, student),
+          assignmentStatus: "ACTIVE",
+          source: "LEGACY_SINGLE_PROGRAMME_STUDENT",
+          assignedAt: asString(student.tutorAssignedAt || student.assignedAt) || null,
+          assignedBy: asString(student.tutorAssignedBy || student.assignedBy) || null,
+          notes: asString(student.tutorAssignmentNotes) || null,
+        },
+      ];
     }
   }
 
-  return null;
+  return [];
+}
+
+/**
+ * Backward-compatible single-assignment helper returning the primary private mentorship tutor.
+ */
+export function resolvePrivateEnrolmentTutorAssignment(params: {
+  programmeEnrollment?: Record<string, any> | null;
+  studentDoc?: Record<string, any> | null;
+  programId?: string | null;
+  programTitle?: string | null;
+  knownEnrolmentCount?: number;
+}): PrivateEnrolmentTutorAssignment | null {
+  return resolvePrivateEnrolmentTutorAssignments(params)[0] ?? null;
 }
 
 /**
@@ -1095,6 +1327,7 @@ export function resolveAuthoritativeTutorAllocation(params: {
   publicGroupTutorAssignments?: ProgrammeTutorAssignment[] | null;
   explicitDeliveryMode?: string | null;
   priorCycleCreditedAmount?: number;
+  priorCycleCreditedByTutor?: Record<string, number>;
   priorCyclePaidAmount?: number;
   billingCycleKey?: string | null;
   paidAt?: string | null;
@@ -1126,6 +1359,7 @@ export function resolveAuthoritativeTutorAllocation(params: {
       flagEnrollmentRequiresTutorAssignment: false,
       reviewReason: null,
       privateAssignment: null,
+      privateAssignments: [],
       privatePayoutDetails: null,
       publicSplitDetails: null,
     };
@@ -1156,6 +1390,7 @@ export function resolveAuthoritativeTutorAllocation(params: {
       reviewReason:
         "Delivery mode is ambiguous (could not authoritatively distinguish Public Group vs Private Mentorship). Unallocated funds retained in platform balance pending administrator review.",
       privateAssignment: null,
+      privateAssignments: [],
       privatePayoutDetails: null,
       publicSplitDetails: null,
     };
@@ -1163,15 +1398,17 @@ export function resolveAuthoritativeTutorAllocation(params: {
 
   if (deliveryMode === "PRIVATE_MENTORSHIP") {
     // Private mentorship NEVER uses programme-level public group tutor splits.
-    const privateAssignment = resolvePrivateEnrolmentTutorAssignment({
+    const privateAssignments = resolvePrivateEnrolmentTutorAssignments({
       programmeEnrollment: params.programmeEnrollment,
       studentDoc: params.studentDoc,
       programId: params.programId,
       programTitle: params.programTitle,
       knownEnrolmentCount: params.knownEnrolmentCount,
-    });
+    }).filter((a) => !isPlaceholderTutorId(a.tutorId));
 
-    if (!privateAssignment || isPlaceholderTutorId(privateAssignment.tutorId)) {
+    const primaryAssignment = privateAssignments[0] || null;
+
+    if (!primaryAssignment) {
       return {
         decision: "NO_VALID_PRIVATE_TUTOR",
         deliveryMode: "PRIVATE_MENTORSHIP",
@@ -1186,12 +1423,14 @@ export function resolveAuthoritativeTutorAllocation(params: {
         reviewReason:
           "No valid programme-specific tutor is assigned for this private mentorship enrolment. Unallocated funds retained in platform balance pending administrator assignment.",
         privateAssignment: null,
+        privateAssignments: [],
         privatePayoutDetails: null,
         publicSplitDetails: null,
       };
     }
 
-    if (!(privateAssignment.payoutRate > 0)) {
+    const configuredAssignments = privateAssignments.filter((a) => a.payoutRate > 0);
+    if (configuredAssignments.length === 0) {
       return {
         decision: "UNCONFIGURED_PRIVATE_PAYOUT",
         deliveryMode: "PRIVATE_MENTORSHIP",
@@ -1203,8 +1442,9 @@ export function resolveAuthoritativeTutorAllocation(params: {
         allocations: [],
         requiresAdminReview: true,
         flagEnrollmentRequiresTutorAssignment: true,
-        reviewReason: `Private tutor (${privateAssignment.tutorName}) is assigned for this programme, but no positive fixed payout rate (₦/cycle) is configured. Unallocated funds retained pending administrator configuration.`,
-        privateAssignment,
+        reviewReason: `Private tutor (${formatAssignedTutorsDisplay(privateAssignments, primaryAssignment.tutorName)}) is assigned for this programme, but no positive fixed payout rate (₦/cycle) is configured. Unallocated funds retained pending administrator configuration.`,
+        privateAssignment: primaryAssignment,
+        privateAssignments,
         privatePayoutDetails: null,
         publicSplitDetails: null,
       };
@@ -1212,7 +1452,7 @@ export function resolveAuthoritativeTutorAllocation(params: {
 
     const cycleKey = buildBillingCycleKey({
       explicitBillingCycleKey: params.billingCycleKey,
-      billingCycle: privateAssignment.billingCycle,
+      billingCycle: configuredAssignments[0].billingCycle,
       paidAt: params.paidAt,
       periodStartAt: asString(params.programmeEnrollment?.currentPeriodStartAt) || null,
       paidThrough: asString(params.programmeEnrollment?.paidThrough || params.programmeEnrollment?.nextDueDate) || null,
@@ -1227,50 +1467,139 @@ export function resolveAuthoritativeTutorAllocation(params: {
       params.programmeEnrollment?.tuitionFee ??
       params.programmeEnrollment?.feeAmount ??
       null;
+    const contractNum = contractRaw != null ? Number(contractRaw) : null;
+    const paidMinorUnits = Math.round(paidAmount * 100);
 
-    const payoutDetails = calculatePrivateMentorshipTutorPayout({
-      paidAmount,
-      configuredPayoutRate: privateAssignment.payoutRate,
-      contractAmount: contractRaw != null ? Number(contractRaw) : null,
-      priorCycleCreditedAmount: params.priorCycleCreditedAmount ?? 0,
-      priorCyclePaidAmount: params.priorCyclePaidAmount ?? 0,
+    // Compute per-tutor cycle-capped fixed payout
+    const perTutorCalcs = configuredAssignments.map((assignment) => {
+      const priorForTutor =
+        params.priorCycleCreditedByTutor &&
+        Object.prototype.hasOwnProperty.call(params.priorCycleCreditedByTutor, assignment.tutorId)
+          ? Math.max(0, Number(params.priorCycleCreditedByTutor[assignment.tutorId]) || 0)
+          : configuredAssignments.length === 1
+          ? Math.max(0, Number(params.priorCycleCreditedAmount) || 0)
+          : 0;
+
+      const calc = calculatePrivateMentorshipTutorPayout({
+        paidAmount,
+        configuredPayoutRate: assignment.payoutRate,
+        contractAmount: contractNum,
+        priorCycleCreditedAmount: priorForTutor,
+        priorCyclePaidAmount: params.priorCyclePaidAmount ?? 0,
+      });
+
+      return { assignment, calc };
     });
 
-    const allocations: ResolvedTutorAllocationItem[] =
-      payoutDetails.earningAmount > 0
-        ? [
-            {
-              tutorId: privateAssignment.tutorId,
-              tutorName: privateAssignment.tutorName,
-              tutorEmail: privateAssignment.tutorEmail,
-              allocationModel: "PRIVATE_FIXED_CYCLE",
-              payoutMethod: "FIXED_PER_CYCLE",
-              deliveryMode: "PRIVATE_MENTORSHIP",
-              percentage: null,
-              configuredPayoutRate: payoutDetails.configuredPayoutRate,
-              earningAmount: payoutDetails.earningAmount,
-              earningMinorUnits: payoutDetails.earningMinorUnits,
-              billingCycle: privateAssignment.billingCycle,
-              billingCycleKey: cycleKey,
-              assignmentSnapshot: {
-                mode: "PRIVATE_FIXED_CYCLE",
-                deliveryMode: "PRIVATE_MENTORSHIP",
-                tutorId: privateAssignment.tutorId,
-                tutorName: privateAssignment.tutorName,
-                payoutRate: payoutDetails.configuredPayoutRate,
-                percentage: null,
-                billingCycle: privateAssignment.billingCycle,
-                billingCycleKey: cycleKey,
-                assignedAt: privateAssignment.assignedAt,
-                assignedBy: privateAssignment.assignedBy,
-                assignmentSource: privateAssignment.source,
-                priorCycleCredited: payoutDetails.priorCycleCreditedAmount,
-                remainingCycleCapAfter: payoutDetails.remainingCycleCapAfter,
-                contractAmount: payoutDetails.contractAmount,
-              },
-            },
-          ]
-        : [];
+    // Guarantee combined payouts across all assigned co-tutors NEVER exceed cash received in this payment
+    const rawTotalMinor = perTutorCalcs.reduce((sum, item) => sum + item.calc.earningMinorUnits, 0);
+    let finalMinors = perTutorCalcs.map((item) => item.calc.earningMinorUnits);
+
+    if (rawTotalMinor > paidMinorUnits && rawTotalMinor > 0) {
+      const weights = perTutorCalcs.map((item) => {
+        if (item.calc.earningMinorUnits <= 0) return 0;
+        const capMinor = Math.round(item.calc.remainingCycleCapBefore * 100);
+        return item.calc.isPartialPayment
+          ? Math.max(item.calc.earningMinorUnits, Math.min(capMinor, item.calc.configuredPayoutMinorUnits))
+          : Math.max(item.calc.earningMinorUnits, capMinor);
+      });
+      const totalWeight = weights.reduce((sum, w) => sum + w, 0) || rawTotalMinor;
+      const scaled = weights.map((weight, idx) => {
+        const exact = (weight * paidMinorUnits) / totalWeight;
+        const floored = Math.floor(exact);
+        return { idx, floored, remainder: exact - floored };
+      });
+      let remaining = paidMinorUnits - scaled.reduce((s, r) => s + r.floored, 0);
+      scaled.sort((a, b) => b.remainder - a.remainder || a.idx - b.idx);
+      for (const row of scaled) {
+        if (remaining <= 0) break;
+        row.floored += 1;
+        remaining -= 1;
+      }
+      scaled.sort((a, b) => a.idx - b.idx);
+      finalMinors = scaled.map((r) => r.floored);
+    }
+
+    const totalAllocatedMinor = finalMinors.reduce((sum, m) => sum + m, 0);
+    const platformRetainedMinor = Math.max(0, paidMinorUnits - totalAllocatedMinor);
+
+    const allocations: ResolvedTutorAllocationItem[] = [];
+    for (let i = 0; i < perTutorCalcs.length; i += 1) {
+      const { assignment, calc } = perTutorCalcs[i];
+      const earningMinorUnits = finalMinors[i];
+      if (earningMinorUnits <= 0) continue;
+      const earningAmount = roundTwo(earningMinorUnits / 100);
+      const remainingCapAfter = roundTwo(
+        Math.max(0, calc.remainingCycleCapBefore - earningAmount)
+      );
+
+      allocations.push({
+        tutorId: assignment.tutorId,
+        tutorName: assignment.tutorName,
+        tutorEmail: assignment.tutorEmail,
+        allocationModel: "PRIVATE_FIXED_CYCLE",
+        payoutMethod: "FIXED_PER_CYCLE",
+        deliveryMode: "PRIVATE_MENTORSHIP",
+        percentage: null,
+        configuredPayoutRate: calc.configuredPayoutRate,
+        earningAmount,
+        earningMinorUnits,
+        billingCycle: assignment.billingCycle,
+        billingCycleKey: cycleKey,
+        assignmentSnapshot: {
+          mode: "PRIVATE_FIXED_CYCLE",
+          deliveryMode: "PRIVATE_MENTORSHIP",
+          tutorId: assignment.tutorId,
+          tutorName: assignment.tutorName,
+          payoutRate: calc.configuredPayoutRate,
+          percentage: null,
+          billingCycle: assignment.billingCycle,
+          billingCycleKey: cycleKey,
+          assignedAt: assignment.assignedAt,
+          assignedBy: assignment.assignedBy,
+          assignmentSource: assignment.source,
+          priorCycleCredited: calc.priorCycleCreditedAmount,
+          remainingCycleCapAfter: remainingCapAfter,
+          contractAmount: calc.contractAmount,
+        },
+      });
+    }
+
+    const aggregatePayoutDetails: PrivateMentorshipPayoutCalculation =
+      perTutorCalcs.length === 1
+        ? perTutorCalcs[0].calc
+        : {
+            paidAmount,
+            paidMinorUnits,
+            configuredPayoutRate: roundTwo(
+              perTutorCalcs.reduce((sum, item) => sum + item.calc.configuredPayoutRate, 0)
+            ),
+            configuredPayoutMinorUnits: perTutorCalcs.reduce(
+              (sum, item) => sum + item.calc.configuredPayoutMinorUnits,
+              0
+            ),
+            contractAmount: perTutorCalcs[0].calc.contractAmount,
+            priorCycleCreditedAmount: roundTwo(
+              perTutorCalcs.reduce((sum, item) => sum + item.calc.priorCycleCreditedAmount, 0)
+            ),
+            priorCyclePaidAmount: perTutorCalcs[0].calc.priorCyclePaidAmount,
+            remainingCycleCapBefore: roundTwo(
+              perTutorCalcs.reduce((sum, item) => sum + item.calc.remainingCycleCapBefore, 0)
+            ),
+            remainingCycleCapAfter: roundTwo(
+              Math.max(
+                0,
+                perTutorCalcs.reduce((sum, item) => sum + item.calc.remainingCycleCapBefore, 0) -
+                  totalAllocatedMinor / 100
+              )
+            ),
+            earningAmount: roundTwo(totalAllocatedMinor / 100),
+            earningMinorUnits: totalAllocatedMinor,
+            platformRetainedAmount: roundTwo(platformRetainedMinor / 100),
+            platformRetainedMinorUnits: platformRetainedMinor,
+            isPartialPayment: perTutorCalcs[0].calc.isPartialPayment,
+            isCappedByCycleLimit: perTutorCalcs.every((item) => item.calc.isCappedByCycleLimit),
+          };
 
     return {
       decision: "PRIVATE_MENTORSHIP",
@@ -1278,14 +1607,15 @@ export function resolveAuthoritativeTutorAllocation(params: {
       allocationModel: "PRIVATE_FIXED_CYCLE",
       payoutMethod: "FIXED_PER_CYCLE",
       paidAmount,
-      totalAllocatedAmount: payoutDetails.earningAmount,
-      platformRetainedAmount: payoutDetails.platformRetainedAmount,
+      totalAllocatedAmount: roundTwo(totalAllocatedMinor / 100),
+      platformRetainedAmount: roundTwo(platformRetainedMinor / 100),
       allocations,
       requiresAdminReview: false,
       flagEnrollmentRequiresTutorAssignment: false,
       reviewReason: null,
-      privateAssignment,
-      privatePayoutDetails: payoutDetails,
+      privateAssignment: configuredAssignments[0],
+      privateAssignments: configuredAssignments,
+      privatePayoutDetails: aggregatePayoutDetails,
       publicSplitDetails: null,
     };
   }

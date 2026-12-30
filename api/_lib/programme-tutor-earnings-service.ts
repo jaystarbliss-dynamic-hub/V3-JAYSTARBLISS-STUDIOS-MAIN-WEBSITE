@@ -3,12 +3,15 @@ import {
   buildBillingCycleKey,
   buildLedgerRecordsFromAllocationDecision,
   computeWalletReversalAdjustment,
+  formatAssignedTutorsDisplay,
   isPrivateMentorshipEarningRecord,
+  normalizeEnrolmentTutorEntries,
   normalizeProgrammeTutorAssignments,
   resolveAuthoritativeDeliveryMode,
   resolveAuthoritativeTutorAllocation,
   validateProgrammeTutorAssignments,
   type AuthoritativeTutorAllocationDecision,
+  type EnrolmentTutorEntry,
   type ProgrammeTutorAssignment,
   type ProgrammeTutorEarningRecord,
 } from "./programme-tutor-earnings-core.ts";
@@ -407,9 +410,19 @@ async function loadPriorCyclePrivateEarnings(
     billingCycleKey: string;
     excludePaymentReference?: string | null;
   }
-): Promise<{ priorCycleCreditedAmount: number; priorCyclePaidAmount: number }> {
+): Promise<{
+  priorCycleCreditedAmount: number;
+  priorCycleCreditedByTutor: Record<string, number>;
+  priorCyclePaidAmount: number;
+}> {
   const cycleKey = asString(params.billingCycleKey);
-  if (!cycleKey) return { priorCycleCreditedAmount: 0, priorCyclePaidAmount: 0 };
+  if (!cycleKey) {
+    return {
+      priorCycleCreditedAmount: 0,
+      priorCycleCreditedByTutor: {},
+      priorCyclePaidAmount: 0,
+    };
+  }
 
   let snap: FirebaseFirestore.QuerySnapshot | null = null;
   if (params.programmeEnrollmentId) {
@@ -429,13 +442,18 @@ async function loadPriorCyclePrivateEarnings(
   }
 
   if (!snap || snap.empty) {
-    return { priorCycleCreditedAmount: 0, priorCyclePaidAmount: 0 };
+    return {
+      priorCycleCreditedAmount: 0,
+      priorCycleCreditedByTutor: {},
+      priorCyclePaidAmount: 0,
+    };
   }
 
   const targetPid = asString(params.programId);
   const excludeRef = asString(params.excludePaymentReference);
   let priorCreditedMinor = 0;
   let priorPaidMinor = 0;
+  const creditedMinorByTutor: Record<string, number> = {};
   const seenPaymentRefs = new Set<string>();
 
   for (const docSnap of snap.docs) {
@@ -446,7 +464,13 @@ async function loadPriorCyclePrivateEarnings(
     if (targetPid && asString(d.programId) && asString(d.programId) !== targetPid) continue;
     if (excludeRef && asString(d.paymentReference) === excludeRef) continue;
 
-    priorCreditedMinor += Math.round(Math.max(0, Number(d.earningAmount || 0)) * 100);
+    const earnMinor = Math.round(Math.max(0, Number(d.earningAmount || 0)) * 100);
+    priorCreditedMinor += earnMinor;
+    const tid = asString(d.tutorId);
+    if (tid) {
+      creditedMinorByTutor[tid] = (creditedMinorByTutor[tid] || 0) + earnMinor;
+    }
+
     const refKey = `${asString(d.paymentReference)}::${asString(d.itemKey)}`;
     if (!seenPaymentRefs.has(refKey)) {
       seenPaymentRefs.add(refKey);
@@ -454,8 +478,14 @@ async function loadPriorCyclePrivateEarnings(
     }
   }
 
+  const priorCycleCreditedByTutor: Record<string, number> = {};
+  for (const [tid, minor] of Object.entries(creditedMinorByTutor)) {
+    priorCycleCreditedByTutor[tid] = roundTwo(minor / 100);
+  }
+
   return {
     priorCycleCreditedAmount: roundTwo(priorCreditedMinor / 100),
+    priorCycleCreditedByTutor,
     priorCyclePaidAmount: roundTwo(priorPaidMinor / 100),
   };
 }
@@ -548,6 +578,7 @@ export async function allocateProgrammeTutorEarningsForPayment(
   });
 
   let priorCycleCreditedAmount = 0;
+  let priorCycleCreditedByTutor: Record<string, number> = {};
   let priorCyclePaidAmount = 0;
   let computedCycleKey: string | null = input.billingCycleKey || null;
 
@@ -577,6 +608,7 @@ export async function allocateProgrammeTutorEarningsForPayment(
       excludePaymentReference: paymentReference,
     });
     priorCycleCreditedAmount = prior.priorCycleCreditedAmount;
+    priorCycleCreditedByTutor = prior.priorCycleCreditedByTutor;
     priorCyclePaidAmount = prior.priorCyclePaidAmount;
   }
 
@@ -594,6 +626,7 @@ export async function allocateProgrammeTutorEarningsForPayment(
     publicGroupTutorAssignments: splitConfig?.tutorAssignments || [],
     explicitDeliveryMode: input.explicitDeliveryMode,
     priorCycleCreditedAmount,
+    priorCycleCreditedByTutor,
     priorCyclePaidAmount,
     billingCycleKey: computedCycleKey,
     paidAt: input.paidAt,
@@ -1359,6 +1392,13 @@ export async function updateProgrammeEnrollmentTutorAssignment(
     tutorName?: string | null;
     tutorEmail?: string | null;
     tutorPayoutRate?: number | null;
+    tutorAssignments?: Array<{
+      tutorId: string;
+      tutorName?: string | null;
+      tutorEmail?: string | null;
+      payoutRate?: number | null;
+      roleLabel?: string | null;
+    }> | null;
     billingCycle?: string | null;
     assignmentStatus?: "ACTIVE" | "INACTIVE" | "UNASSIGNED";
     notes?: string | null;
@@ -1374,6 +1414,8 @@ export async function updateProgrammeEnrollmentTutorAssignment(
   tutorId: string | null;
   tutorName: string | null;
   tutorPayoutRate: number;
+  privateTutorAssignments: EnrolmentTutorEntry[];
+  assignedTutorIds: string[];
   deliveryType: "PUBLIC_GROUP" | "PRIVATE_MENTORSHIP";
   otherProgrammesPreserved: boolean;
 }> {
@@ -1396,34 +1438,57 @@ export async function updateProgrammeEnrollmentTutorAssignment(
   }
 
   const nowIso = new Date().toISOString();
-  const cleanTutorId = asString(params.tutorId) || null;
-  let resolvedTutorName = asString(params.tutorName) || null;
-  let resolvedTutorEmail = asString(params.tutorEmail) || "";
   const effectiveNotes = asString(params.notes || params.reason) || null;
 
-  if (cleanTutorId) {
-    const tutorSnap = await db.collection("users").doc(cleanTutorId).get().catch(() => null);
-    if (tutorSnap?.exists) {
-      const td = tutorSnap.data() || {};
-      resolvedTutorName =
-        resolvedTutorName ||
-        asString(td.name || td.fullName || td.displayName || td.email) ||
-        cleanTutorId;
-      resolvedTutorEmail = resolvedTutorEmail || asString(td.email);
-    }
-  }
+  // Build normalized list of assigned tutors (1 or more co-tutors for this child & programme)
+  const hasExplicitMultiList = Array.isArray(params.tutorAssignments);
+  const rawEntries: EnrolmentTutorEntry[] = hasExplicitMultiList
+    ? normalizeEnrolmentTutorEntries(params.tutorAssignments)
+    : normalizeEnrolmentTutorEntries(null, {
+        tutorId: params.tutorId,
+        tutorName: params.tutorName,
+        tutorEmail: params.tutorEmail,
+        payoutRate:
+          params.tutorPayoutRate !== undefined && params.tutorPayoutRate !== null
+            ? params.tutorPayoutRate
+            : existingEnrData?.tutorPayoutRate || 0,
+      });
+
+  // Resolve missing tutor names/emails from `users/{id}` in parallel
+  const resolvedEntries: EnrolmentTutorEntry[] = await Promise.all(
+    rawEntries.map(async (entry) => {
+      let name = asString(entry.tutorName);
+      let email = asString(entry.tutorEmail);
+      if (!name || !email) {
+        const tutorSnap = await db.collection("users").doc(entry.tutorId).get().catch(() => null);
+        if (tutorSnap?.exists) {
+          const td = tutorSnap.data() || {};
+          name = name || asString(td.name || td.fullName || td.displayName || td.email) || entry.tutorId;
+          email = email || asString(td.email);
+        }
+      }
+      return {
+        tutorId: entry.tutorId,
+        tutorName: name || entry.tutorId,
+        tutorEmail: email,
+        payoutRate: roundTwo(Math.max(0, Number(entry.payoutRate) || 0)),
+        ...(entry.roleLabel ? { roleLabel: entry.roleLabel } : {}),
+      };
+    })
+  );
+
+  const primaryTutor = resolvedEntries[0] || null;
+  const cleanTutorId = primaryTutor?.tutorId || null;
+  const resolvedTutorName =
+    resolvedEntries.length > 0
+      ? formatAssignedTutorsDisplay(resolvedEntries, primaryTutor?.tutorName || cleanTutorId)
+      : null;
+  const resolvedTutorEmail = primaryTutor?.tutorEmail || "";
+  const assignedTutorIdsForEnrolment = resolvedEntries.map((e) => e.tutorId);
+  const assignedTutorNamesForEnrolment = resolvedEntries.map((e) => e.tutorName).filter(Boolean);
 
   const payoutRate = cleanTutorId
-    ? roundTwo(
-        Math.max(
-          0,
-          Number(
-            params.tutorPayoutRate !== undefined && params.tutorPayoutRate !== null
-              ? params.tutorPayoutRate
-              : existingEnrData?.tutorPayoutRate || 0
-          )
-        )
-      )
+    ? roundTwo(resolvedEntries.reduce((sum, entry) => sum + (Number(entry.payoutRate) || 0), 0))
     : 0;
   const billingCycle = (
     asString(params.billingCycle || existingEnrData?.billingCycle || existingEnrData?.cycle) || "monthly"
@@ -1495,9 +1560,15 @@ export async function updateProgrammeEnrollmentTutorAssignment(
     previousTutorId: asString(existingEnrData?.tutorId) || null,
     previousTutorName: asString(existingEnrData?.tutorName) || null,
     previousPayoutRate: Number(existingEnrData?.tutorPayoutRate || 0),
+    previousTutorCount: Array.isArray(existingEnrData?.privateTutorAssignments)
+      ? existingEnrData.privateTutorAssignments.length
+      : existingEnrData?.tutorId
+      ? 1
+      : 0,
     newTutorId: cleanTutorId,
     newTutorName: resolvedTutorName,
     newPayoutRate: payoutRate,
+    newTutorAssignments: resolvedEntries,
     billingCycle,
     deliveryType: resolvedDelivery,
     assignmentStatus,
@@ -1506,6 +1577,8 @@ export async function updateProgrammeEnrollmentTutorAssignment(
     actorName: asString(params.actorName) || params.actorUid,
     changedAt: nowIso,
   };
+
+  const hasAnyPositiveRate = resolvedEntries.some((entry) => entry.payoutRate > 0);
 
   const enrRef = db.collection("programme_enrollments").doc(enrId);
   const enrPayload: Record<string, any> = {
@@ -1526,6 +1599,9 @@ export async function updateProgrammeEnrollmentTutorAssignment(
     tutorName: resolvedTutorName,
     assignedTutorName: resolvedTutorName,
     tutorEmail: cleanTutorId ? resolvedTutorEmail : null,
+    privateTutorAssignments: resolvedEntries,
+    assignedTutorIds: assignedTutorIdsForEnrolment,
+    assignedTutorNames: assignedTutorNamesForEnrolment,
     tutorPayoutRate: payoutRate,
     privateTutorPayoutRate: payoutRate,
     billingCycle,
@@ -1533,12 +1609,12 @@ export async function updateProgrammeEnrollmentTutorAssignment(
     tutorAssignmentStatus: assignmentStatus,
     tutorExplicitlyUnassigned: !cleanTutorId,
     requiresTutorAssignment:
-      resolvedDelivery === "PRIVATE_MENTORSHIP" && (!cleanTutorId || payoutRate <= 0),
+      resolvedDelivery === "PRIVATE_MENTORSHIP" && (!cleanTutorId || !hasAnyPositiveRate),
     tutorAssignmentFlagReason:
-      resolvedDelivery === "PRIVATE_MENTORSHIP" && (!cleanTutorId || payoutRate <= 0)
+      resolvedDelivery === "PRIVATE_MENTORSHIP" && (!cleanTutorId || !hasAnyPositiveRate)
         ? !cleanTutorId
           ? "No private tutor assigned for this programme."
-          : "Private tutor payout rate (₦/cycle) must be greater than 0."
+          : "At least one private tutor payout rate (₦/cycle) must be greater than 0."
         : null,
     tutorAssignedAt: cleanTutorId ? nowIso : null,
     tutorAssignedBy: params.actorUid,
@@ -1560,6 +1636,29 @@ export async function updateProgrammeEnrollmentTutorAssignment(
       ? rawStudent.enrolledPrograms
       : [];
 
+    const buildEntryFields = () => ({
+      programId,
+      programTitle: resolvedProgramTitle,
+      programName: resolvedProgramTitle,
+      programmeEnrollmentId: enrId,
+      deliveryType: resolvedDelivery,
+      tutorId: cleanTutorId,
+      assignedTutorId: cleanTutorId,
+      tutorName: resolvedTutorName,
+      assignedTutorName: resolvedTutorName,
+      tutorEmail: cleanTutorId ? resolvedTutorEmail : null,
+      privateTutorAssignments: resolvedEntries,
+      assignedTutorIds: assignedTutorIdsForEnrolment,
+      assignedTutorNames: assignedTutorNamesForEnrolment,
+      tutorPayoutRate: payoutRate,
+      billingCycle,
+      tutorAssignmentStatus: assignmentStatus,
+      tutorExplicitlyUnassigned: !cleanTutorId,
+      tutorAssignedAt: cleanTutorId ? nowIso : null,
+      tutorAssignedBy: params.actorUid,
+      updatedAt: nowIso,
+    });
+
     let matchedIdx = -1;
     const structuredList = existingList.map((entry: any, idx: number) => {
       if (typeof entry === "string") {
@@ -1567,23 +1666,7 @@ export async function updateProgrammeEnrollmentTutorAssignment(
           matchedIdx = idx;
           return {
             id: programId,
-            programId,
-            programTitle: resolvedProgramTitle,
-            programName: resolvedProgramTitle,
-            programmeEnrollmentId: enrId,
-            deliveryType: resolvedDelivery,
-            tutorId: cleanTutorId,
-            assignedTutorId: cleanTutorId,
-            tutorName: resolvedTutorName,
-            assignedTutorName: resolvedTutorName,
-            tutorEmail: cleanTutorId ? resolvedTutorEmail : null,
-            tutorPayoutRate: payoutRate,
-            billingCycle,
-            tutorAssignmentStatus: assignmentStatus,
-            tutorExplicitlyUnassigned: !cleanTutorId,
-            tutorAssignedAt: cleanTutorId ? nowIso : null,
-            tutorAssignedBy: params.actorUid,
-            updatedAt: nowIso,
+            ...buildEntryFields(),
           };
         }
         return entry;
@@ -1600,23 +1683,7 @@ export async function updateProgrammeEnrollmentTutorAssignment(
           matchedIdx = idx;
           return {
             ...entry,
-            programId,
-            programTitle: resolvedProgramTitle,
-            programName: resolvedProgramTitle,
-            programmeEnrollmentId: enrId,
-            deliveryType: resolvedDelivery,
-            tutorId: cleanTutorId,
-            assignedTutorId: cleanTutorId,
-            tutorName: resolvedTutorName,
-            assignedTutorName: resolvedTutorName,
-            tutorEmail: cleanTutorId ? resolvedTutorEmail : null,
-            tutorPayoutRate: payoutRate,
-            billingCycle,
-            tutorAssignmentStatus: assignmentStatus,
-            tutorExplicitlyUnassigned: !cleanTutorId,
-            tutorAssignedAt: cleanTutorId ? nowIso : null,
-            tutorAssignedBy: params.actorUid,
-            updatedAt: nowIso,
+            ...buildEntryFields(),
           };
         }
       }
@@ -1626,34 +1693,30 @@ export async function updateProgrammeEnrollmentTutorAssignment(
     if (matchedIdx < 0) {
       structuredList.push({
         id: programId,
-        programId,
-        programTitle: resolvedProgramTitle,
-        programName: resolvedProgramTitle,
-        programmeEnrollmentId: enrId,
-        deliveryType: resolvedDelivery,
-        tutorId: cleanTutorId,
-        assignedTutorId: cleanTutorId,
-        tutorName: resolvedTutorName,
-        assignedTutorName: resolvedTutorName,
-        tutorEmail: cleanTutorId ? resolvedTutorEmail : null,
-        tutorPayoutRate: payoutRate,
-        billingCycle,
-        tutorAssignmentStatus: assignmentStatus,
-        tutorExplicitlyUnassigned: !cleanTutorId,
-        tutorAssignedAt: cleanTutorId ? nowIso : null,
-        tutorAssignedBy: params.actorUid,
-        updatedAt: nowIso,
+        ...buildEntryFields(),
       });
     }
 
-    // Build set of ALL assignedTutorIds across all of this student's programmes (for Firestore rules access)
-    const allAssignedTutorIds = Array.from(
-      new Set(
-        structuredList
-          .map((e: any) => (e && typeof e === "object" ? asString(e.tutorId || e.assignedTutorId) : ""))
-          .filter(Boolean)
-      )
-    );
+    // Build union of ALL assignedTutorIds across EVERY programme & co-tutor (for Firestore rules & tutor roster access)
+    const idSet = new Set<string>();
+    for (const e of structuredList) {
+      if (!e || typeof e !== "object") continue;
+      const singleId = asString(e.tutorId || e.assignedTutorId);
+      if (singleId) idSet.add(singleId);
+      if (Array.isArray(e.assignedTutorIds)) {
+        for (const id of e.assignedTutorIds) {
+          const clean = asString(id);
+          if (clean) idSet.add(clean);
+        }
+      }
+      if (Array.isArray(e.privateTutorAssignments)) {
+        for (const item of e.privateTutorAssignments) {
+          const clean = asString(item?.tutorId || item?.assignedTutorId);
+          if (clean) idSet.add(clean);
+        }
+      }
+    }
+    const allAssignedTutorIds = Array.from(idSet);
 
     const hasMultipleProgrammes = structuredList.length > 1;
     const isPrimaryOrSingle =
@@ -1673,6 +1736,7 @@ export async function updateProgrammeEnrollmentTutorAssignment(
       patch.assignedTutorId = cleanTutorId || "";
       patch.tutorName = resolvedTutorName || "";
       patch.assignedTutorName = resolvedTutorName || "";
+      patch.privateTutorAssignments = resolvedEntries;
       patch.tutorPayoutRate = payoutRate;
     }
 
@@ -1721,6 +1785,8 @@ export async function updateProgrammeEnrollmentTutorAssignment(
     tutorId: cleanTutorId,
     tutorName: resolvedTutorName,
     tutorPayoutRate: payoutRate,
+    privateTutorAssignments: resolvedEntries,
+    assignedTutorIds: assignedTutorIdsForEnrolment,
     deliveryType: resolvedDelivery,
     otherProgrammesPreserved: true,
   };

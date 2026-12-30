@@ -714,8 +714,20 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
           cycle: item.cycle || item.billingCycle || (isSchoolBilled ? 'termly' : 'monthly'),
           teachingMode: item.teachingMode || item.deliveryType || item.mode || (isSchoolBilled ? 'School Programme' : 'Public Group Class'),
           tutorId: item.tutorId || item.assignedTutorId,
-          tutorName: item.tutorName || item.assignedTutorName,
+          tutorName:
+            Array.isArray(item.privateTutorAssignments) && item.privateTutorAssignments.length > 0
+              ? item.privateTutorAssignments
+                  .map((entry: any) => String(entry?.tutorName || '').trim())
+                  .filter(Boolean)
+                  .join(', ') || item.tutorName || item.assignedTutorName
+              : item.tutorName || item.assignedTutorName,
           tutorPayoutRate: Number(item.tutorPayoutRate || 0),
+          privateTutorAssignments: Array.isArray(item.privateTutorAssignments)
+            ? item.privateTutorAssignments
+            : undefined,
+          assignedTutorIds: Array.isArray(item.assignedTutorIds)
+            ? item.assignedTutorIds
+            : undefined,
           status: String(item.accountStatus || item.status || 'ACTIVE').toUpperCase(),
           paymentStatus: resolvedPayStatus,
           amountPaid: paidAmt,

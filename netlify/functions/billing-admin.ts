@@ -6977,6 +6977,43 @@ export const handler: Handler = async event => {
       const notes = String(body.notes || body.reason || "").trim() || null;
       const actorName = String((adminUser as any)?.fullName || (adminUser as any)?.name || email || "Finance Administrator");
 
+      const hasMultiAssignments = Array.isArray(body.tutorAssignments);
+      let tutorAssignments:
+        | Array<{
+            tutorId: string;
+            tutorName?: string | null;
+            tutorEmail?: string | null;
+            payoutRate?: number | null;
+            roleLabel?: string | null;
+          }>
+        | undefined;
+
+      if (hasMultiAssignments) {
+        tutorAssignments = [];
+        for (const rawItem of body.tutorAssignments) {
+          if (!rawItem || typeof rawItem !== "object") continue;
+          const itemTutorId = String((rawItem as any).tutorId || "").trim();
+          if (!itemTutorId) continue;
+          const rawItemRate = (rawItem as any).payoutRate ?? (rawItem as any).tutorPayoutRate;
+          const parsedItemRate =
+            rawItemRate !== undefined && rawItemRate !== null && String(rawItemRate).trim() !== ""
+              ? Number(rawItemRate)
+              : 0;
+          if (!Number.isFinite(parsedItemRate) || parsedItemRate < 0) {
+            return response(400, {
+              error: "Each assigned tutor's payout rate must be a valid non-negative Naira amount.",
+            });
+          }
+          tutorAssignments.push({
+            tutorId: itemTutorId,
+            tutorName: (rawItem as any).tutorName ? String((rawItem as any).tutorName).trim() : null,
+            tutorEmail: (rawItem as any).tutorEmail ? String((rawItem as any).tutorEmail).trim() : null,
+            payoutRate: parsedItemRate,
+            roleLabel: (rawItem as any).roleLabel ? String((rawItem as any).roleLabel).trim() : null,
+          });
+        }
+      }
+
       if (!studentId && !programmeEnrollmentId) {
         return response(400, { error: "studentId or programmeEnrollmentId is required." });
       }
@@ -6993,6 +7030,7 @@ export const handler: Handler = async event => {
         tutorName,
         tutorEmail,
         tutorPayoutRate,
+        ...(hasMultiAssignments ? { tutorAssignments } : {}),
         billingCycle,
         assignmentStatus,
         deliveryType,

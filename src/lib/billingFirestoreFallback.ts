@@ -83,6 +83,11 @@ import {
   evaluateAutomaticSeriesBillingRollover,
   resolveStudentSeriesBillingState,
 } from '../../api/_lib/series-billing-progression';
+import {
+  formatAssignedTutorsDisplay,
+  normalizeEnrolmentTutorEntries,
+  type EnrolmentTutorEntry,
+} from '../../api/_lib/programme-tutor-earnings-core';
 
 function asStr(v: unknown): string {
   return String(v ?? '').trim();
@@ -5251,17 +5256,47 @@ export async function handleBillingAdminFirestoreFallback<T>(
       throw new Error('Student and programme are required to update tutor assignment.');
     }
 
-    const cleanTutorId = body.tutorId !== undefined && body.tutorId !== null ? asStr(body.tutorId) || null : null;
-    let resolvedTutorName = body.tutorName !== undefined && body.tutorName !== null ? asStr(body.tutorName) || null : null;
-    let resolvedTutorEmail = asStr(body.tutorEmail);
-    if (cleanTutorId && !resolvedTutorName) {
-      const tSnap = await getDoc(doc(db, 'users', cleanTutorId)).catch(() => null);
-      if (tSnap?.exists()) {
-        const td = tSnap.data() || {};
-        resolvedTutorName = asStr(td.name || td.fullName || td.displayName || td.email) || cleanTutorId;
-        resolvedTutorEmail = resolvedTutorEmail || asStr(td.email);
-      }
-    }
+    const hasExplicitMultiList = Array.isArray(body.tutorAssignments);
+    const rawEntries: EnrolmentTutorEntry[] = hasExplicitMultiList
+      ? normalizeEnrolmentTutorEntries(body.tutorAssignments)
+      : normalizeEnrolmentTutorEntries(null, {
+          tutorId: body.tutorId,
+          tutorName: body.tutorName,
+          tutorEmail: body.tutorEmail,
+          payoutRate: body.tutorPayoutRate ?? existingEnrData?.tutorPayoutRate ?? 0,
+        });
+
+    const resolvedEntries: EnrolmentTutorEntry[] = await Promise.all(
+      rawEntries.map(async (entry) => {
+        let name = asStr(entry.tutorName);
+        let email = asStr(entry.tutorEmail);
+        if (!name || !email) {
+          const tSnap = await getDoc(doc(db, 'users', entry.tutorId)).catch(() => null);
+          if (tSnap?.exists()) {
+            const td = tSnap.data() || {};
+            name = name || asStr(td.name || td.fullName || td.displayName || td.email) || entry.tutorId;
+            email = email || asStr(td.email);
+          }
+        }
+        return {
+          tutorId: entry.tutorId,
+          tutorName: name || entry.tutorId,
+          tutorEmail: email,
+          payoutRate: Math.round(Math.max(0, Number(entry.payoutRate) || 0) * 100) / 100,
+          ...(entry.roleLabel ? { roleLabel: entry.roleLabel } : {}),
+        };
+      })
+    );
+
+    const primaryTutor = resolvedEntries[0] || null;
+    const cleanTutorId = primaryTutor?.tutorId || null;
+    const resolvedTutorName =
+      resolvedEntries.length > 0
+        ? formatAssignedTutorsDisplay(resolvedEntries, primaryTutor?.tutorName || cleanTutorId)
+        : null;
+    const resolvedTutorEmail = primaryTutor?.tutorEmail || '';
+    const assignedTutorIdsForEnrolment = resolvedEntries.map((e) => e.tutorId);
+    const assignedTutorNamesForEnrolment = resolvedEntries.map((e) => e.tutorName).filter(Boolean);
 
     const rawDelivery = asStr(body.deliveryType || body.teachingMode || existingEnrData?.deliveryType).toUpperCase();
     const resolvedDelivery: 'PUBLIC_GROUP' | 'PRIVATE_MENTORSHIP' =
@@ -5269,8 +5304,9 @@ export async function handleBillingAdminFirestoreFallback<T>(
         ? 'PRIVATE_MENTORSHIP'
         : 'PUBLIC_GROUP';
     const payoutRate = cleanTutorId
-      ? Math.max(0, Number(body.tutorPayoutRate ?? existingEnrData?.tutorPayoutRate ?? 0) || 0)
+      ? Math.round(resolvedEntries.reduce((sum, e) => sum + (Number(e.payoutRate) || 0), 0) * 100) / 100
       : 0;
+    const hasAnyPositiveRate = resolvedEntries.some((e) => e.payoutRate > 0);
     const billingCycle = (asStr(body.billingCycle || existingEnrData?.billingCycle || existingEnrData?.cycle) || 'monthly').toLowerCase();
     const resolvedTitle = asStr(body.programTitle || body.programName || existingEnrData?.programTitle || existingEnrData?.programName) || programId;
 
@@ -5311,13 +5347,16 @@ export async function handleBillingAdminFirestoreFallback<T>(
         tutorName: resolvedTutorName,
         assignedTutorName: resolvedTutorName,
         tutorEmail: cleanTutorId ? resolvedTutorEmail : null,
+        privateTutorAssignments: resolvedEntries,
+        assignedTutorIds: assignedTutorIdsForEnrolment,
+        assignedTutorNames: assignedTutorNamesForEnrolment,
         tutorPayoutRate: payoutRate,
         privateTutorPayoutRate: payoutRate,
         billingCycle,
         cycle: billingCycle,
         tutorAssignmentStatus: cleanTutorId ? 'ACTIVE' : 'UNASSIGNED',
         tutorExplicitlyUnassigned: !cleanTutorId,
-        requiresTutorAssignment: resolvedDelivery === 'PRIVATE_MENTORSHIP' && (!cleanTutorId || payoutRate <= 0),
+        requiresTutorAssignment: resolvedDelivery === 'PRIVATE_MENTORSHIP' && (!cleanTutorId || !hasAnyPositiveRate),
         tutorAssignedAt: cleanTutorId ? nowIso : null,
         tutorAssignedBy: actor.uid,
         tutorAssignmentNotes: asStr(body.notes || body.reason) || null,
@@ -5328,27 +5367,31 @@ export async function handleBillingAdminFirestoreFallback<T>(
 
     const buildStudentPatch = (raw: Record<string, any>) => {
       const list = Array.isArray(raw.enrolledPrograms) ? raw.enrolledPrograms : [];
+      const entryFields = {
+        programId,
+        programTitle: resolvedTitle,
+        programName: resolvedTitle,
+        programmeEnrollmentId: enrId,
+        deliveryType: resolvedDelivery,
+        tutorId: cleanTutorId,
+        assignedTutorId: cleanTutorId,
+        tutorName: resolvedTutorName,
+        assignedTutorName: resolvedTutorName,
+        tutorEmail: cleanTutorId ? resolvedTutorEmail : null,
+        privateTutorAssignments: resolvedEntries,
+        assignedTutorIds: assignedTutorIdsForEnrolment,
+        assignedTutorNames: assignedTutorNamesForEnrolment,
+        tutorPayoutRate: payoutRate,
+        billingCycle,
+        tutorExplicitlyUnassigned: !cleanTutorId,
+        updatedAt: nowIso,
+      };
       let matched = false;
       const nextList = list.map((entry: any) => {
         if (typeof entry === 'string') {
           if (entry === programId || entry.trim().toLowerCase() === resolvedTitle.toLowerCase()) {
             matched = true;
-            return {
-              id: programId,
-              programId,
-              programTitle: resolvedTitle,
-              programName: resolvedTitle,
-              programmeEnrollmentId: enrId,
-              deliveryType: resolvedDelivery,
-              tutorId: cleanTutorId,
-              assignedTutorId: cleanTutorId,
-              tutorName: resolvedTutorName,
-              assignedTutorName: resolvedTutorName,
-              tutorPayoutRate: payoutRate,
-              billingCycle,
-              tutorExplicitlyUnassigned: !cleanTutorId,
-              updatedAt: nowIso,
-            };
+            return { id: programId, ...entryFields };
           }
           return entry;
         }
@@ -5357,53 +5400,45 @@ export async function handleBillingAdminFirestoreFallback<T>(
           const eEnrId = asStr(entry.programmeEnrollmentId);
           if ((eEnrId && eEnrId === enrId) || (ePid && ePid === programId)) {
             matched = true;
-            return {
-              ...entry,
-              programId,
-              programTitle: resolvedTitle,
-              programName: resolvedTitle,
-              programmeEnrollmentId: enrId,
-              deliveryType: resolvedDelivery,
-              tutorId: cleanTutorId,
-              assignedTutorId: cleanTutorId,
-              tutorName: resolvedTutorName,
-              assignedTutorName: resolvedTutorName,
-              tutorPayoutRate: payoutRate,
-              billingCycle,
-              tutorExplicitlyUnassigned: !cleanTutorId,
-              updatedAt: nowIso,
-            };
+            return { ...entry, ...entryFields };
           }
         }
         return entry;
       });
       if (!matched) {
-        nextList.push({
-          id: programId,
-          programId,
-          programTitle: resolvedTitle,
-          programName: resolvedTitle,
-          programmeEnrollmentId: enrId,
-          deliveryType: resolvedDelivery,
-          tutorId: cleanTutorId,
-          assignedTutorId: cleanTutorId,
-          tutorName: resolvedTutorName,
-          assignedTutorName: resolvedTutorName,
-          tutorPayoutRate: payoutRate,
-          billingCycle,
-          tutorExplicitlyUnassigned: !cleanTutorId,
-          updatedAt: nowIso,
-        });
+        nextList.push({ id: programId, ...entryFields });
       }
+
+      const idSet = new Set<string>();
+      for (const e of nextList) {
+        if (!e || typeof e !== 'object') continue;
+        const sid = asStr(e.tutorId || e.assignedTutorId);
+        if (sid) idSet.add(sid);
+        if (Array.isArray(e.assignedTutorIds)) {
+          for (const id of e.assignedTutorIds) {
+            const clean = asStr(id);
+            if (clean) idSet.add(clean);
+          }
+        }
+        if (Array.isArray(e.privateTutorAssignments)) {
+          for (const item of e.privateTutorAssignments) {
+            const clean = asStr(item?.tutorId || item?.assignedTutorId);
+            if (clean) idSet.add(clean);
+          }
+        }
+      }
+
       const isPrimaryOrSingle = nextList.length <= 1 || asStr(raw.currentBillableProgramId || raw.programId) === programId;
       return {
         enrolledPrograms: nextList,
+        assignedTutorIds: Array.from(idSet),
         ...(isPrimaryOrSingle
           ? {
               tutorId: cleanTutorId || '',
               assignedTutorId: cleanTutorId || '',
               tutorName: resolvedTutorName || '',
               assignedTutorName: resolvedTutorName || '',
+              privateTutorAssignments: resolvedEntries,
               tutorPayoutRate: payoutRate,
             }
           : {}),
@@ -5421,6 +5456,8 @@ export async function handleBillingAdminFirestoreFallback<T>(
       tutorId: cleanTutorId,
       tutorName: resolvedTutorName,
       tutorPayoutRate: payoutRate,
+      privateTutorAssignments: resolvedEntries,
+      assignedTutorIds: assignedTutorIdsForEnrolment,
       deliveryType: resolvedDelivery,
       otherProgrammesPreserved: true,
     } as unknown as T;

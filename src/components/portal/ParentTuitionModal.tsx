@@ -1,13 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  X, Save, BookOpen, Clock, UserCheck, CreditCard, Download,
-  CheckCircle2, AlertCircle, ShieldCheck
+  X, Save, BookOpen, CreditCard, Download,
+  ShieldCheck, Plus, Trash2
 } from 'lucide-react';
-import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, limit, query, setDoc, serverTimestamp, where } from 'firebase/firestore';
 import { db, auth } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
 import { formatCurrency, generatePdfReceipt } from '../../lib/receiptGenerator';
 import { billingPost, isPartiallyPaidStatus } from '../../lib/billing';
+import {
+  formatAssignedTutorsDisplay,
+  normalizeEnrolmentTutorEntries,
+  type EnrolmentTutorEntry,
+} from '../../../api/_lib/programme-tutor-earnings-core';
 
 export interface UnifiedParentStudent {
   id: string;
@@ -27,6 +32,8 @@ export interface UnifiedParentStudent {
   tutorId?: string;
   tutorName?: string;
   tutorPayoutRate?: number;
+  privateTutorAssignments?: EnrolmentTutorEntry[];
+  assignedTutorIds?: string[];
   status: string;
   paymentStatus?: string;
   amountPaid?: number;
@@ -40,6 +47,12 @@ export interface UnifiedParentStudent {
   grade?: string;
   username?: string;
   createdAt?: string;
+}
+
+interface TutorRowDraft {
+  tutorId: string;
+  payoutRate: string;
+  roleLabel: string;
 }
 
 export interface ParentProgramOption {
@@ -77,8 +90,9 @@ export const ParentTuitionModal: React.FC<ParentTuitionModalProps> = ({
   const [amount, setAmount] = useState('');
   const [cycle, setCycle] = useState<'monthly' | 'termly' | 'annual'>('monthly');
   const [teachingMode, setTeachingMode] = useState('Online 1-on-1');
-  const [tutorId, setTutorId] = useState('');
-  const [tutorPayoutRate, setTutorPayoutRate] = useState('');
+  const [tutorRows, setTutorRows] = useState<TutorRowDraft[]>([
+    { tutorId: '', payoutRate: '', roleLabel: '' },
+  ]);
   const [status, setStatus] = useState('PENDING');
 
   const [payAmount, setPayAmount] = useState('');
@@ -88,6 +102,8 @@ export const ParentTuitionModal: React.FC<ParentTuitionModalProps> = ({
 
   useEffect(() => {
     if (!student) return;
+    let cancelled = false;
+
     setProvisionedPassword('');
     setStudentName(student.studentName || '');
     setParentName(student.parentName || '');
@@ -97,16 +113,133 @@ export const ParentTuitionModal: React.FC<ParentTuitionModalProps> = ({
     setAmount(student.amount ? String(student.amount) : '');
     setCycle(student.cycle || 'monthly');
     setTeachingMode(student.teachingMode || 'Online 1-on-1');
-    setTutorId(student.tutorId || '');
-    setTutorPayoutRate(student.tutorPayoutRate ? String(student.tutorPayoutRate) : '');
     setStatus(student.status || 'PENDING');
     setPayAmount(student.amount ? String(student.amount) : '');
     setPayReference(`TX-PARENT-${Date.now().toString().slice(-8)}`);
     setPayNotes('');
-  }, [student]);
+
+    const initialEntries = normalizeEnrolmentTutorEntries(
+      student.privateTutorAssignments,
+      student.tutorId
+        ? {
+            tutorId: student.tutorId,
+            tutorName: student.tutorName,
+            payoutRate: student.tutorPayoutRate || 0,
+          }
+        : null
+    );
+    setTutorRows(
+      initialEntries.length > 0
+        ? initialEntries.map((entry) => ({
+            tutorId: entry.tutorId,
+            payoutRate: entry.payoutRate > 0 ? String(entry.payoutRate) : '',
+            roleLabel: entry.roleLabel || '',
+          }))
+        : [{ tutorId: '', payoutRate: '', roleLabel: '' }]
+    );
+
+    // Hydrate authoritative multi-tutor assignments from programme_enrollments when modal opens
+    if (isOpen && student.id) {
+      void (async () => {
+        try {
+          const enrSnap = await getDocs(
+            query(collection(db, 'programme_enrollments'), where('studentDocId', '==', student.id), limit(20))
+          ).catch(() => null);
+          if (cancelled || !enrSnap || enrSnap.empty) return;
+          const docs: Array<Record<string, any>> = enrSnap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Record<string, any>),
+          }));
+          const matched =
+            docs.find(
+              (d) =>
+                (student.programId && String(d.programId || '') === student.programId) ||
+                (student.plan &&
+                  String(d.programTitle || d.programName || '').trim().toLowerCase() ===
+                    student.plan.trim().toLowerCase())
+            ) || (docs.length === 1 ? docs[0] : null);
+          if (!matched) return;
+          const hydrated = normalizeEnrolmentTutorEntries(
+            matched.privateTutorAssignments || matched.tutorAssignments,
+            matched.tutorId || matched.assignedTutorId
+              ? {
+                  tutorId: matched.tutorId || matched.assignedTutorId,
+                  tutorName: matched.tutorName || matched.assignedTutorName,
+                  payoutRate: matched.tutorPayoutRate || matched.privateTutorPayoutRate || 0,
+                }
+              : null
+          );
+          if (!cancelled && hydrated.length > 0) {
+            setTutorRows(
+              hydrated.map((entry) => ({
+                tutorId: entry.tutorId,
+                payoutRate: entry.payoutRate > 0 ? String(entry.payoutRate) : '',
+                roleLabel: entry.roleLabel || '',
+              }))
+            );
+          }
+        } catch {
+          // Non-fatal; keep initial state
+        }
+      })();
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [student, isOpen]);
 
   const inputClass = 'w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-slate-300';
-  const assignedTutor = useMemo(() => tutors.find(t => t.id === tutorId), [tutors, tutorId]);
+
+  const resolvedTutorAssignments = useMemo<EnrolmentTutorEntry[]>(() => {
+    const seen = new Set<string>();
+    const list: EnrolmentTutorEntry[] = [];
+    for (const row of tutorRows) {
+      const tid = row.tutorId.trim();
+      if (!tid || seen.has(tid)) continue;
+      seen.add(tid);
+      const matched = tutors.find((t) => t.id === tid);
+      const rateNum = Number(row.payoutRate || 0);
+      const role = row.roleLabel.trim();
+      list.push({
+        tutorId: tid,
+        tutorName: matched?.name || tid,
+        tutorEmail: matched?.email || '',
+        payoutRate: Number.isFinite(rateNum) && rateNum > 0 ? Math.round(rateNum * 100) / 100 : 0,
+        ...(role ? { roleLabel: role } : {}),
+      });
+    }
+    return list;
+  }, [tutorRows, tutors]);
+
+  const primaryTutorId = resolvedTutorAssignments[0]?.tutorId || '';
+  const joinedTutorNames = useMemo(
+    () => formatAssignedTutorsDisplay(resolvedTutorAssignments),
+    [resolvedTutorAssignments]
+  );
+  const combinedTutorPayout = useMemo(
+    () => resolvedTutorAssignments.reduce((sum, item) => sum + (item.payoutRate || 0), 0),
+    [resolvedTutorAssignments]
+  );
+  const parsedTuitionAmount = Number(amount || 0);
+  const canAddAnotherTutor = tutors.length === 0 || tutorRows.length < tutors.length;
+
+  const updateTutorRow = (index: number, patch: Partial<TutorRowDraft>) => {
+    setTutorRows((prev) => prev.map((row, idx) => (idx === index ? { ...row, ...patch } : row)));
+  };
+
+  const addTutorRow = () => {
+    setTutorRows((prev) => [...prev, { tutorId: '', payoutRate: '', roleLabel: '' }]);
+  };
+
+  const removeTutorRow = (index: number) => {
+    setTutorRows((prev) => {
+      if (prev.length <= 1) {
+        return [{ tutorId: '', payoutRate: '', roleLabel: '' }];
+      }
+      return prev.filter((_, idx) => idx !== index);
+    });
+  };
 
   if (!isOpen || !student) return null;
 
@@ -148,7 +281,14 @@ export const ParentTuitionModal: React.FC<ParentTuitionModalProps> = ({
       if (!parentEmail.trim() || !parentEmail.includes('@')) throw new Error('Enter a valid parent email.');
       if (!plan.trim()) throw new Error('Select or enter the programme assigned to this student.');
 
-      const parsedPayout = Number(tutorPayoutRate || 0);
+      for (const row of tutorRows) {
+        if (!row.tutorId.trim()) continue;
+        const rate = Number(row.payoutRate || 0);
+        if (!Number.isFinite(rate) || rate < 0) {
+          throw new Error('Each tutor payout rate must be a valid non-negative Naira amount.');
+        }
+      }
+
       const effectivePlanName = plan.trim();
       const accountResult = await provisionParentAndChild();
 
@@ -158,13 +298,16 @@ export const ParentTuitionModal: React.FC<ParentTuitionModalProps> = ({
           p.name.trim().toLowerCase() === effectivePlanName.toLowerCase()
       );
       const resolvedProgramId = matchedProgram?.id || student.programId || '';
-      const resolvedDeliveryType = teachingMode.toLowerCase().includes('private')
-        ? 'PRIVATE_MENTORSHIP'
-        : teachingMode.toLowerCase().includes('school')
-          ? 'SCHOOL_COHORT'
-          : 'PUBLIC_GROUP';
+      const modeLower = teachingMode.toLowerCase();
+      const resolvedDeliveryType =
+        modeLower.includes('private') || modeLower.includes('1-on-1') || modeLower.includes('home tutoring')
+          ? 'PRIVATE_MENTORSHIP'
+          : modeLower.includes('school')
+            ? 'SCHOOL_COHORT'
+            : 'PUBLIC_GROUP';
       const existingPaid = Math.max(0, Number(student.amountPaid || 0));
       const newRemainingBalance = Math.max(0, parsedAmount - existingPaid);
+      const assignedTutorIds = resolvedTutorAssignments.map((entry) => entry.tutorId);
 
       const updatePayload: Record<string, any> = {
         fullName: studentName.trim(),
@@ -197,15 +340,17 @@ export const ParentTuitionModal: React.FC<ParentTuitionModalProps> = ({
         mode: teachingMode,
         status,
         accountStatus: ['APPROVED', 'ACTIVE', 'PAID'].includes(status) ? 'ACTIVE' : status,
+        privateTutorAssignments: resolvedTutorAssignments,
+        assignedTutorIds,
         updatedAt: serverTimestamp()
       };
 
-      if (tutorId) {
-        updatePayload.tutorId = tutorId;
-        updatePayload.assignedTutorId = tutorId;
-        updatePayload.tutorName = assignedTutor?.name || '';
-        updatePayload.assignedTutorName = assignedTutor?.name || '';
-        updatePayload.tutorPayoutRate = Number.isFinite(parsedPayout) ? parsedPayout : 0;
+      if (primaryTutorId) {
+        updatePayload.tutorId = primaryTutorId;
+        updatePayload.assignedTutorId = primaryTutorId;
+        updatePayload.tutorName = joinedTutorNames;
+        updatePayload.assignedTutorName = joinedTutorNames;
+        updatePayload.tutorPayoutRate = combinedTutorPayout;
       } else {
         updatePayload.tutorId = null;
         updatePayload.assignedTutorId = null;
@@ -253,8 +398,8 @@ export const ParentTuitionModal: React.FC<ParentTuitionModalProps> = ({
         effectiveScope: 'CURRENT_PERIOD',
         deliveryType: resolvedDeliveryType,
         teachingMode,
-        tutorId: tutorId || undefined,
-        tutorName: assignedTutor?.name || undefined,
+        tutorId: primaryTutorId || undefined,
+        tutorName: joinedTutorNames || undefined,
         cycle,
       }).catch((syncErr) => {
         console.warn('[ParentTuitionModal] Fee agreement sync warning:', syncErr);
@@ -266,9 +411,10 @@ export const ParentTuitionModal: React.FC<ParentTuitionModalProps> = ({
         programId: resolvedProgramId || undefined,
         programTitle: effectivePlanName,
         deliveryType: resolvedDeliveryType === 'PRIVATE_MENTORSHIP' ? 'PRIVATE_MENTORSHIP' : 'PUBLIC_GROUP',
-        tutorId: tutorId || null,
-        tutorName: assignedTutor?.name || null,
-        tutorPayoutRate: Number.isFinite(parsedPayout) && parsedPayout > 0 ? parsedPayout : 0,
+        tutorId: primaryTutorId || null,
+        tutorName: joinedTutorNames || null,
+        tutorPayoutRate: combinedTutorPayout,
+        tutorAssignments: resolvedTutorAssignments,
         billingCycle: cycle,
         notes: 'Updated via Parent Tuition Modal',
       }).catch((assignErr) => {
@@ -322,8 +468,8 @@ export const ParentTuitionModal: React.FC<ParentTuitionModalProps> = ({
           studentName: studentName || student.studentName,
           parentName: parentName || student.parentName,
           email: parentEmail,
-          tutorId: tutorId || student.tutorId || '',
-          tutorName: assignedTutor?.name || student.tutorName || ''
+          tutorId: primaryTutorId || student.tutorId || '',
+          tutorName: joinedTutorNames || student.tutorName || ''
         });
         resultingStatus = res.status || 'PAID';
         resultingRemainingBalance = Number(res.remainingBalance || 0);
@@ -499,9 +645,118 @@ export const ParentTuitionModal: React.FC<ParentTuitionModalProps> = ({
                 <label className="block text-[11px] font-black uppercase text-slate-500">Tuition Fee (₦)<input required type="number" min={0} step={1000} value={amount} onChange={e => setAmount(e.target.value)} className={`${inputClass} mt-1.5`} /></label>
                 <label className="block text-[11px] font-black uppercase text-slate-500">Billing Cycle<select value={cycle} onChange={e => setCycle(e.target.value as 'monthly' | 'termly' | 'annual')} className={`${inputClass} mt-1.5`}><option value="monthly">Monthly</option><option value="termly">Termly</option><option value="annual">Annual</option></select></label>
                 <label className="block text-[11px] font-black uppercase text-slate-500">Teaching Mode<select value={teachingMode} onChange={e => setTeachingMode(e.target.value)} className={`${inputClass} mt-1.5`}><option>Online 1-on-1</option><option>Physical Home Tutoring</option><option>Hybrid (Online + In-Studio)</option><option>Weekend Academy Group</option></select></label>
-                <label className="block text-[11px] font-black uppercase text-slate-500">Enrollment Status<select value={status} onChange={e => setStatus(e.target.value)} className={`${inputClass} mt-1.5`}><option value="APPROVED">Approved</option><option value="PAID">Paid</option><option value="PENDING">Pending</option></select></label>
-                <label className="block text-[11px] font-black uppercase text-slate-500">Tutor<select value={tutorId} onChange={e => setTutorId(e.target.value)} className={`${inputClass} mt-1.5`}><option value="">-- No Tutor Assigned --</option>{tutors.map(t => <option key={t.id} value={t.id}>{t.name}{t.email ? ` (${t.email})` : ''}</option>)}</select></label>
-                <label className="block text-[11px] font-black uppercase text-slate-500 sm:col-span-2">Tutor Payout Rate (₦ / cycle)<input type="number" min={0} step={1000} value={tutorPayoutRate} onChange={e => setTutorPayoutRate(e.target.value)} className={`${inputClass} mt-1.5`} /></label>
+                <label className="block text-[11px] font-black uppercase text-slate-500 sm:col-span-2">Enrollment Status<select value={status} onChange={e => setStatus(e.target.value)} className={`${inputClass} mt-1.5`}><option value="APPROVED">Approved</option><option value="PAID">Paid</option><option value="PENDING">Pending</option></select></label>
+              </div>
+
+              <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[11px] font-black uppercase text-slate-700 dark:text-slate-200">
+                      Assigned Tutors ({resolvedTutorAssignments.length})
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Assign one or more tutors to this child&apos;s programme and set each tutor&apos;s payout rate per cycle.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={addTutorRow}
+                    disabled={!canAddAnotherTutor}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Plus size={13} /> Add Another Tutor
+                  </button>
+                </div>
+
+                <div className="space-y-2.5">
+                  {tutorRows.map((row, idx) => {
+                    const selectedElsewhere = new Set(
+                      tutorRows
+                        .filter((_, i) => i !== idx)
+                        .map((r) => r.tutorId.trim())
+                        .filter(Boolean)
+                    );
+                    return (
+                      <div
+                        key={`tutor-row-${idx}`}
+                        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-3 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                            {idx === 0 ? 'Tutor 1 — Lead Tutor' : `Tutor ${idx + 1} — Co-Tutor`}
+                          </span>
+                          {(tutorRows.length > 1 || row.tutorId) && (
+                            <button
+                              type="button"
+                              onClick={() => removeTutorRow(idx)}
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-brand-red cursor-pointer"
+                              title={tutorRows.length > 1 ? 'Remove tutor' : 'Clear tutor'}
+                            >
+                              <Trash2 size={12} /> {tutorRows.length > 1 ? 'Remove' : 'Clear'}
+                            </button>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                          <label className="block text-[10px] font-bold uppercase text-slate-500 sm:col-span-5">
+                            Tutor
+                            <select
+                              value={row.tutorId}
+                              onChange={(e) => updateTutorRow(idx, { tutorId: e.target.value })}
+                              className={`${inputClass} mt-1`}
+                            >
+                              <option value="">-- Select Tutor --</option>
+                              {tutors
+                                .filter((t) => !selectedElsewhere.has(t.id) || t.id === row.tutorId)
+                                .map((t) => (
+                                  <option key={t.id} value={t.id}>
+                                    {t.name}{t.email ? ` (${t.email})` : ''}
+                                  </option>
+                                ))}
+                            </select>
+                          </label>
+                          <label className="block text-[10px] font-bold uppercase text-slate-500 sm:col-span-3">
+                            Role / Focus (Optional)
+                            <input
+                              type="text"
+                              value={row.roleLabel}
+                              onChange={(e) => updateTutorRow(idx, { roleLabel: e.target.value })}
+                              placeholder={idx === 0 ? 'e.g. Lead' : 'e.g. Practical'}
+                              className={`${inputClass} mt-1`}
+                            />
+                          </label>
+                          <label className="block text-[10px] font-bold uppercase text-slate-500 sm:col-span-4">
+                            Payout Rate (₦ / cycle)
+                            <input
+                              type="number"
+                              min={0}
+                              step={500}
+                              value={row.payoutRate}
+                              onChange={(e) => updateTutorRow(idx, { payoutRate: e.target.value })}
+                              placeholder="e.g. 15000"
+                              className={`${inputClass} mt-1 font-mono tabular-nums`}
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {resolvedTutorAssignments.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1 text-slate-600 dark:text-slate-400">
+                    <span className="tabular-nums">
+                      Combined tutor payout: <strong className="text-slate-900 dark:text-white">{formatCurrency(combinedTutorPayout)}</strong> / {cycle}
+                      {parsedTuitionAmount > 0 && (
+                        <> · Platform retained: <strong className="text-slate-900 dark:text-white">{formatCurrency(Math.max(0, parsedTuitionAmount - combinedTutorPayout))}</strong></>
+                      )}
+                    </span>
+                    {parsedTuitionAmount > 0 && combinedTutorPayout > parsedTuitionAmount && (
+                      <span className="font-semibold text-brand-red">
+                        Combined payouts exceed tuition fee ({formatCurrency(parsedTuitionAmount)}).
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 

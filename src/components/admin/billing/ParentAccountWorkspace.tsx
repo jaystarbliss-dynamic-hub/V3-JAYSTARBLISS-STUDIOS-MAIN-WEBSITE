@@ -10,15 +10,17 @@ import {
   Loader2,
   Lock,
   MoreHorizontal,
+  Plus,
   Receipt,
   RefreshCw,
   ShieldAlert,
   SlidersHorizontal,
+  Trash2,
   UserCog,
   Users,
   X,
 } from 'lucide-react';
-import { collection, getDocs, limit, query, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
 import { db } from '../../../lib/firebase';
 import { billingPost, formatNaira } from '../../../lib/billing';
 import { useToast } from '../../../contexts/ToastContext';
@@ -33,6 +35,11 @@ import {
 } from './StudentProgrammeSetup';
 import type { AccountDrawerTarget } from '../AdminAccountBillingDrawer';
 import { resolveEarliestPayableDueDate } from '../../../../api/_lib/parent-billing-resolver';
+import {
+  formatAssignedTutorsDisplay,
+  normalizeEnrolmentTutorEntries,
+  type EnrolmentTutorEntry,
+} from '../../../../api/_lib/programme-tutor-earnings-core';
 
 type WorkspaceTab =
   | 'overview'
@@ -121,16 +128,16 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
   // Fee agreement modal
   const [feeEditorTarget, setFeeEditorTarget] = useState<ProgrammeFeeAgreementTarget | null>(null);
 
-  // Programme-isolated tutor & private payout editor modal
+  // Programme-isolated multi-tutor & private payout editor modal
   const [tutorEditorTarget, setTutorEditorTarget] = useState<{
     childId: string;
     childName: string;
     programmeEnrollmentId?: string;
     programId: string;
     programName: string;
+    feeAmount: number;
     deliveryType: 'PUBLIC_GROUP' | 'PRIVATE_MENTORSHIP';
-    tutorId: string;
-    tutorPayoutRate: string;
+    tutorRows: Array<{ tutorId: string; payoutRate: string; roleLabel: string }>;
     billingCycle: string;
     notes: string;
   } | null>(null);
@@ -195,34 +202,115 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
       rawDelivery.includes('MENTOR')
         ? 'PRIVATE_MENTORSHIP'
         : 'PUBLIC_GROUP';
+    const initialEntries = normalizeEnrolmentTutorEntries(
+      prog.privateTutorAssignments || prog.tutorAssignments,
+      prog.tutorId
+        ? {
+            tutorId: prog.tutorId,
+            tutorName: prog.tutorName,
+            payoutRate: Number(prog.tutorPayoutRate || 0),
+          }
+        : null
+    );
+    const enrId = prog.programmeEnrollmentId ? String(prog.programmeEnrollmentId) : undefined;
     setTutorEditorTarget({
       childId: String(child.childId || ''),
       childName: String(child.childName || 'Student'),
-      programmeEnrollmentId: prog.programmeEnrollmentId || undefined,
+      programmeEnrollmentId: enrId,
       programId: String(prog.programId || ''),
       programName: String(prog.programName || 'Programme'),
+      feeAmount: Math.max(0, Number(prog.feeAmount || prog.agreedFee || 0)),
       deliveryType,
-      tutorId: String(prog.tutorId || ''),
-      tutorPayoutRate:
-        Number(prog.tutorPayoutRate || 0) > 0 ? String(Number(prog.tutorPayoutRate)) : '',
+      tutorRows:
+        initialEntries.length > 0
+          ? initialEntries.map((entry) => ({
+              tutorId: entry.tutorId,
+              payoutRate: entry.payoutRate > 0 ? String(entry.payoutRate) : '',
+              roleLabel: entry.roleLabel || '',
+            }))
+          : [{ tutorId: '', payoutRate: '', roleLabel: '' }],
       billingCycle: String(prog.cycle || 'monthly'),
       notes: '',
     });
+
+    if (enrId) {
+      void getDoc(doc(db, 'programme_enrollments', enrId))
+        .then((snap) => {
+          if (!snap.exists()) return;
+          const d = snap.data() || {};
+          const hydrated = normalizeEnrolmentTutorEntries(
+            d.privateTutorAssignments || d.tutorAssignments,
+            d.tutorId || d.assignedTutorId
+              ? {
+                  tutorId: d.tutorId || d.assignedTutorId,
+                  tutorName: d.tutorName || d.assignedTutorName,
+                  payoutRate: Number(d.tutorPayoutRate || d.privateTutorPayoutRate || 0),
+                }
+              : null
+          );
+          if (hydrated.length > 0) {
+            setTutorEditorTarget((prev) =>
+              prev && prev.programmeEnrollmentId === enrId
+                ? {
+                    ...prev,
+                    tutorRows: hydrated.map((entry) => ({
+                      tutorId: entry.tutorId,
+                      payoutRate: entry.payoutRate > 0 ? String(entry.payoutRate) : '',
+                      roleLabel: entry.roleLabel || '',
+                    })),
+                  }
+                : prev
+            );
+          }
+        })
+        .catch(() => undefined);
+    }
   };
 
   const handleSaveProgrammeTutor = async () => {
     if (!tutorEditorTarget) return;
-    const parsedRate = Number(tutorEditorTarget.tutorPayoutRate || 0);
+
+    const seen = new Set<string>();
+    const assignments: EnrolmentTutorEntry[] = [];
+    for (const row of tutorEditorTarget.tutorRows) {
+      const tid = row.tutorId.trim();
+      if (!tid || seen.has(tid)) continue;
+      seen.add(tid);
+      const parsedRate = Number(row.payoutRate || 0);
+      if (
+        tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' &&
+        (!Number.isFinite(parsedRate) || parsedRate < 0)
+      ) {
+        toast('Each private tutor payout rate must be a valid non-negative Naira amount.', 'error');
+        return;
+      }
+      const pickedTutor = availableTutors.find((t) => t.id === tid);
+      const role = row.roleLabel.trim();
+      assignments.push({
+        tutorId: tid,
+        tutorName: pickedTutor?.name || tid,
+        tutorEmail: pickedTutor?.email || '',
+        payoutRate:
+          tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' && Number.isFinite(parsedRate)
+            ? Math.max(0, Math.round(parsedRate * 100) / 100)
+            : 0,
+        ...(role ? { roleLabel: role } : {}),
+      });
+    }
+
     if (
       tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' &&
-      tutorEditorTarget.tutorId &&
-      (!Number.isFinite(parsedRate) || parsedRate <= 0)
+      assignments.length > 0 &&
+      !assignments.some((a) => a.payoutRate > 0)
     ) {
-      toast('Enter a positive private tutor payout rate (₦ / billing cycle).', 'error');
+      toast('Enter a positive private tutor payout rate (₦ / billing cycle) for at least one tutor.', 'error');
       return;
     }
 
-    const pickedTutor = availableTutors.find((t) => t.id === tutorEditorTarget.tutorId);
+    const primaryTutor = assignments[0] || null;
+    const joinedNames = formatAssignedTutorsDisplay(assignments);
+    const totalRate = assignments.reduce((sum, a) => sum + (a.payoutRate || 0), 0);
+
     setSavingTutor(true);
     try {
       const res = await billingPost<any>('billing-admin', {
@@ -231,13 +319,11 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
         programId: tutorEditorTarget.programId,
         programmeEnrollmentId: tutorEditorTarget.programmeEnrollmentId || undefined,
         deliveryType: tutorEditorTarget.deliveryType,
-        tutorId: tutorEditorTarget.tutorId || null,
-        tutorName: tutorEditorTarget.tutorId ? pickedTutor?.name || null : null,
-        tutorEmail: tutorEditorTarget.tutorId ? pickedTutor?.email || '' : '',
-        tutorPayoutRate:
-          tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' && Number.isFinite(parsedRate)
-            ? Math.max(0, parsedRate)
-            : 0,
+        tutorId: primaryTutor?.tutorId || null,
+        tutorName: joinedNames || null,
+        tutorEmail: primaryTutor?.tutorEmail || '',
+        tutorPayoutRate: tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' ? totalRate : 0,
+        tutorAssignments: assignments,
         billingCycle: tutorEditorTarget.billingCycle || 'monthly',
         notes: tutorEditorTarget.notes.trim() || undefined,
       });
@@ -248,7 +334,7 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
       }
 
       toast(
-        `Updated tutor assignment for "${tutorEditorTarget.programName}" only.`,
+        `Updated tutor assignment (${assignments.length} tutor${assignments.length === 1 ? '' : 's'}) for "${tutorEditorTarget.programName}".`,
         'success'
       );
       setTutorEditorTarget(null);
@@ -1581,10 +1667,10 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Programme-Isolated Tutor & Private Payout Assignment Modal */}
+      {/* Programme-Isolated Multi-Tutor & Private Payout Assignment Modal */}
       {tutorEditorTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-xl dark:border-zinc-800 dark:bg-[#111215]">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
+          <div className="w-full max-w-xl rounded-xl border border-slate-200 bg-white shadow-xl dark:border-zinc-800 dark:bg-[#111215] my-8">
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-zinc-800">
               <div>
                 <h3 className="text-sm font-semibold text-[#14284B] dark:text-white">
@@ -1603,117 +1689,248 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
               </button>
             </div>
 
-            <div className="px-5 py-4 space-y-3.5 text-xs">
+            <div className="max-h-[70vh] overflow-y-auto px-5 py-4 space-y-3.5 text-xs">
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-600 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300">
                 Changes apply strictly to <strong>{tutorEditorTarget.programName}</strong> and will not overwrite tutors assigned to this student&apos;s other programmes.
               </div>
 
-              <div>
-                <label className="block font-medium text-slate-700 dark:text-zinc-300 mb-1">
-                  Delivery Mode
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block font-medium text-slate-700 dark:text-zinc-300 mb-1">
+                    Delivery Mode
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setTutorEditorTarget((prev) =>
+                          prev ? { ...prev, deliveryType: 'PUBLIC_GROUP' } : prev
+                        )
+                      }
+                      className={`rounded-lg border px-3 py-2 text-left font-medium cursor-pointer ${
+                        tutorEditorTarget.deliveryType === 'PUBLIC_GROUP'
+                          ? 'border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-zinc-950'
+                          : 'border-slate-300 text-slate-700 dark:border-zinc-700 dark:text-zinc-300'
+                      }`}
+                    >
+                      Public Group (%)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setTutorEditorTarget((prev) =>
+                          prev ? { ...prev, deliveryType: 'PRIVATE_MENTORSHIP' } : prev
+                        )
+                      }
+                      className={`rounded-lg border px-3 py-2 text-left font-medium cursor-pointer ${
+                        tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP'
+                          ? 'border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-zinc-950'
+                          : 'border-slate-300 text-slate-700 dark:border-zinc-700 dark:text-zinc-300'
+                      }`}
+                    >
+                      Private 1-on-1 (₦/cycle)
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-zinc-300 mb-1">
+                    Billing Cycle
+                  </label>
+                  <select
+                    value={tutorEditorTarget.billingCycle}
+                    onChange={(e) =>
                       setTutorEditorTarget((prev) =>
-                        prev ? { ...prev, deliveryType: 'PUBLIC_GROUP' } : prev
+                        prev ? { ...prev, billingCycle: e.target.value } : prev
                       )
                     }
-                    className={`rounded-lg border px-3 py-2 text-left font-medium cursor-pointer ${
-                      tutorEditorTarget.deliveryType === 'PUBLIC_GROUP'
-                        ? 'border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-zinc-950'
-                        : 'border-slate-300 text-slate-700 dark:border-zinc-700 dark:text-zinc-300'
-                    }`}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
                   >
-                    Public Group (%)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setTutorEditorTarget((prev) =>
-                        prev ? { ...prev, deliveryType: 'PRIVATE_MENTORSHIP' } : prev
-                      )
-                    }
-                    className={`rounded-lg border px-3 py-2 text-left font-medium cursor-pointer ${
-                      tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP'
-                        ? 'border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-zinc-950'
-                        : 'border-slate-300 text-slate-700 dark:border-zinc-700 dark:text-zinc-300'
-                    }`}
-                  >
-                    Private 1-on-1 (₦/cycle)
-                  </button>
+                    <option value="monthly">Monthly</option>
+                    <option value="termly">Termly</option>
+                    <option value="quarterly">Quarterly</option>
+                    <option value="annual">Annual</option>
+                  </select>
                 </div>
               </div>
 
-              <div>
-                <label className="block font-medium text-slate-700 dark:text-zinc-300 mb-1">
-                  Assigned Tutor for This Programme
-                </label>
-                <select
-                  value={tutorEditorTarget.tutorId}
-                  onChange={(e) =>
-                    setTutorEditorTarget((prev) =>
-                      prev ? { ...prev, tutorId: e.target.value } : prev
-                    )
-                  }
-                  disabled={loadingTutors}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
-                >
-                  <option value="">
-                    {loadingTutors ? 'Loading tutors...' : 'Unassigned'}
-                  </option>
-                  {availableTutors.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name} {t.email ? `(${t.email})` : ''}
-                    </option>
-                  ))}
-                </select>
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="font-semibold text-slate-800 dark:text-zinc-200">
+                    Assigned Tutors ({tutorEditorTarget.tutorRows.filter((r) => r.tutorId.trim()).length})
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setTutorEditorTarget((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              tutorRows: [
+                                ...prev.tutorRows,
+                                { tutorId: '', payoutRate: '', roleLabel: '' },
+                              ],
+                            }
+                          : prev
+                      )
+                    }
+                    disabled={
+                      availableTutors.length > 0 &&
+                      tutorEditorTarget.tutorRows.length >= availableTutors.length
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 cursor-pointer"
+                  >
+                    <Plus size={12} /> Add Another Tutor
+                  </button>
+                </div>
+
+                {tutorEditorTarget.tutorRows.map((row, idx) => {
+                  const selectedElsewhere = new Set(
+                    tutorEditorTarget.tutorRows
+                      .filter((_, i) => i !== idx)
+                      .map((r) => r.tutorId.trim())
+                      .filter(Boolean)
+                  );
+                  return (
+                    <div
+                      key={`ws-tutor-row-${idx}`}
+                      className="rounded-lg border border-slate-200 bg-[#F8FAFC] p-3 space-y-2 dark:border-zinc-800 dark:bg-zinc-900/60"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-zinc-400">
+                          {idx === 0 ? 'Tutor 1 — Lead Tutor' : `Tutor ${idx + 1} — Co-Tutor`}
+                        </span>
+                        {(tutorEditorTarget.tutorRows.length > 1 || row.tutorId) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTutorEditorTarget((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      tutorRows:
+                                        prev.tutorRows.length <= 1
+                                          ? [{ tutorId: '', payoutRate: '', roleLabel: '' }]
+                                          : prev.tutorRows.filter((_, i) => i !== idx),
+                                    }
+                                  : prev
+                              )
+                            }
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-[#B91C1C] cursor-pointer"
+                          >
+                            <Trash2 size={12} /> {tutorEditorTarget.tutorRows.length > 1 ? 'Remove' : 'Clear'}
+                          </button>
+                        )}
+                      </div>
+
+                      <div className={`grid grid-cols-1 gap-2 ${tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' ? 'sm:grid-cols-12' : 'sm:grid-cols-2'}`}>
+                        <div className={tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' ? 'sm:col-span-5' : ''}>
+                          <select
+                            value={row.tutorId}
+                            onChange={(e) =>
+                              setTutorEditorTarget((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      tutorRows: prev.tutorRows.map((item, i) =>
+                                        i === idx ? { ...item, tutorId: e.target.value } : item
+                                      ),
+                                    }
+                                  : prev
+                              )
+                            }
+                            disabled={loadingTutors}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                          >
+                            <option value="">
+                              {loadingTutors ? 'Loading tutors...' : 'Unassigned'}
+                            </option>
+                            {availableTutors
+                              .filter((t) => !selectedElsewhere.has(t.id) || t.id === row.tutorId)
+                              .map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.name} {t.email ? `(${t.email})` : ''}
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+
+                        <div className={tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' ? 'sm:col-span-3' : ''}>
+                          <input
+                            type="text"
+                            value={row.roleLabel}
+                            onChange={(e) =>
+                              setTutorEditorTarget((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      tutorRows: prev.tutorRows.map((item, i) =>
+                                        i === idx ? { ...item, roleLabel: e.target.value } : item
+                                      ),
+                                    }
+                                  : prev
+                              )
+                            }
+                            placeholder={idx === 0 ? 'Role (e.g. Lead)' : 'Role (e.g. Practical)'}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                          />
+                        </div>
+
+                        {tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' && (
+                          <div className="sm:col-span-4">
+                            <input
+                              type="number"
+                              min={0}
+                              step={500}
+                              value={row.payoutRate}
+                              onChange={(e) =>
+                                setTutorEditorTarget((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        tutorRows: prev.tutorRows.map((item, i) =>
+                                          i === idx ? { ...item, payoutRate: e.target.value } : item
+                                        ),
+                                      }
+                                    : prev
+                                )
+                              }
+                              placeholder="₦ / cycle (e.g. 15000)"
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-mono tabular-nums dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
 
               {tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' ? (
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-medium text-slate-700 dark:text-zinc-300 mb-1">
-                      Private Payout (₦ / cycle) *
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      step={500}
-                      value={tutorEditorTarget.tutorPayoutRate}
-                      onChange={(e) =>
-                        setTutorEditorTarget((prev) =>
-                          prev ? { ...prev, tutorPayoutRate: e.target.value } : prev
-                        )
-                      }
-                      placeholder="e.g. 25000"
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-mono dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-medium text-slate-700 dark:text-zinc-300 mb-1">
-                      Billing Cycle
-                    </label>
-                    <select
-                      value={tutorEditorTarget.billingCycle}
-                      onChange={(e) =>
-                        setTutorEditorTarget((prev) =>
-                          prev ? { ...prev, billingCycle: e.target.value } : prev
-                        )
-                      }
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
-                    >
-                      <option value="monthly">Monthly</option>
-                      <option value="termly">Termly</option>
-                      <option value="quarterly">Quarterly</option>
-                      <option value="annual">Annual</option>
-                    </select>
-                  </div>
-                </div>
+                (() => {
+                  const combined = tutorEditorTarget.tutorRows.reduce(
+                    (sum, r) => sum + (r.tutorId.trim() ? Math.max(0, Number(r.payoutRate || 0) || 0) : 0),
+                    0
+                  );
+                  return (
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-400">
+                      <span className="tabular-nums">
+                        Combined payout: <strong className="text-slate-900 dark:text-white">{formatNaira(combined)}</strong> / {tutorEditorTarget.billingCycle}
+                        {tutorEditorTarget.feeAmount > 0 && (
+                          <> · Tuition fee: <strong className="text-slate-900 dark:text-white">{formatNaira(tutorEditorTarget.feeAmount)}</strong></>
+                        )}
+                      </span>
+                      {tutorEditorTarget.feeAmount > 0 && combined > tutorEditorTarget.feeAmount && (
+                        <p className="mt-1 font-semibold text-[#B91C1C]">
+                          Combined tutor payouts exceed this programme&apos;s agreed tuition fee.
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()
               ) : (
                 <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                  Public Group enrolments automatically distribute tutor earnings using the programme&apos;s configured percentage splits.
+                  Public Group enrolments automatically distribute tutor earnings using the programme&apos;s configured percentage splits. Every tutor listed above gets classroom and roster access.
                 </p>
               )}
 

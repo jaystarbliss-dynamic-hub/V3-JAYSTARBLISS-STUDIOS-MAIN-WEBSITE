@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Loader2,
+  Plus,
   RotateCcw,
   Trash2,
   AlertCircle,
@@ -24,6 +25,11 @@ import { ProgramHierarchySelector } from '../ProgramHierarchySelector';
 import { billingPost, formatNaira } from '../../../lib/billing';
 import { useToast } from '../../../contexts/ToastContext';
 import { resolveStudentSeriesBillingState } from '../../../../api/_lib/series-billing-progression';
+import {
+  formatAssignedTutorsDisplay,
+  normalizeEnrolmentTutorEntries,
+  type EnrolmentTutorEntry,
+} from '../../../../api/_lib/programme-tutor-earnings-core';
 import AdminStudentTimeZoneControl from '../AdminStudentTimeZoneControl';
 
 function mergeNonEmptyStudentFields(...sources: Array<Record<string, any> | null | undefined>): Record<string, any> {
@@ -148,14 +154,17 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
   const [loadedStudentRaw, setLoadedStudentRaw] = useState<Record<string, any> | null>(null);
   const [autoAdvanceToNextStage, setAutoAdvanceToNextStage] = useState<boolean>(true);
 
-  // Step 2: Teaching arrangement
+  // Step 2: Teaching arrangement & multi-tutor assignments
   const [deliveryType, setDeliveryType] = useState<ProgramDeliveryOption>(
     student.deliveryType || 'PUBLIC_GROUP'
   );
   const [sessionFormat, setSessionFormat] = useState<'ONLINE' | 'PHYSICAL' | 'HYBRID'>('ONLINE');
-  const [tutorId, setTutorId] = useState<string>(student.tutorId || '');
-  const [tutorName, setTutorName] = useState<string>(student.tutorName || '');
-  const [tutorPayoutRate, setTutorPayoutRate] = useState<string>('');
+  const [tutorRows, setTutorRows] = useState<Array<{ tutorId: string; payoutRate: string; roleLabel: string }>>(() =>
+    student.tutorId
+      ? [{ tutorId: student.tutorId, payoutRate: '', roleLabel: '' }]
+      : [{ tutorId: '', payoutRate: '', roleLabel: '' }]
+  );
+  const [fallbackTutorName, setFallbackTutorName] = useState<string>(student.tutorName || '');
 
   // Step 3: Billing responsibility
   const [billingSource, setBillingSource] = useState<
@@ -350,16 +359,39 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
           );
           if (foundByName) resolvedTutorId = foundByName.id;
         }
-        setTutorId(resolvedTutorId);
-        setTutorName(resolvedTutorName);
         const loadedPayoutRate = Number(
           enrData?.tutorPayoutRate ??
             enrData?.privateTutorPayoutRate ??
             rawStudent.tutorPayoutRate ??
             0
         );
-        setTutorPayoutRate(
-          Number.isFinite(loadedPayoutRate) && loadedPayoutRate > 0 ? String(loadedPayoutRate) : ''
+        const rawMulti =
+          (Array.isArray(enrData?.privateTutorAssignments) && enrData.privateTutorAssignments.length > 0
+            ? enrData.privateTutorAssignments
+            : Array.isArray(enrData?.tutorAssignments) && enrData.tutorAssignments.length > 0
+              ? enrData.tutorAssignments
+              : Array.isArray(rawStudent.privateTutorAssignments) && rawStudent.privateTutorAssignments.length > 0
+                ? rawStudent.privateTutorAssignments
+                : null);
+        const normalizedLoadedTutors = normalizeEnrolmentTutorEntries(
+          rawMulti,
+          resolvedTutorId
+            ? {
+                tutorId: resolvedTutorId,
+                tutorName: resolvedTutorName,
+                payoutRate: Number.isFinite(loadedPayoutRate) && loadedPayoutRate > 0 ? loadedPayoutRate : 0,
+              }
+            : null
+        );
+        setFallbackTutorName(resolvedTutorName);
+        setTutorRows(
+          normalizedLoadedTutors.length > 0
+            ? normalizedLoadedTutors.map((entry) => ({
+                tutorId: entry.tutorId,
+                payoutRate: entry.payoutRate > 0 ? String(entry.payoutRate) : '',
+                roleLabel: entry.roleLabel || '',
+              }))
+            : [{ tutorId: '', payoutRate: '', roleLabel: '' }]
         );
 
         const loadedCycle = String(
@@ -530,6 +562,37 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
     return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : standardCatalogFee;
   }, [billingSource, useStandardCatalogFee, customAgreedFee, standardCatalogFee]);
 
+  const resolvedTutorAssignments = useMemo<EnrolmentTutorEntry[]>(() => {
+    const seen = new Set<string>();
+    const list: EnrolmentTutorEntry[] = [];
+    for (const row of tutorRows) {
+      const tid = row.tutorId.trim();
+      if (!tid || seen.has(tid)) continue;
+      seen.add(tid);
+      const matched = tutors.find((t) => t.id === tid);
+      const rateNum = Number(row.payoutRate || 0);
+      const role = row.roleLabel.trim();
+      list.push({
+        tutorId: tid,
+        tutorName: matched?.name || tid,
+        tutorEmail: matched?.email || '',
+        payoutRate: Number.isFinite(rateNum) && rateNum > 0 ? Math.round(rateNum * 100) / 100 : 0,
+        ...(role ? { roleLabel: role } : {}),
+      });
+    }
+    return list;
+  }, [tutorRows, tutors]);
+
+  const primaryTutorId = resolvedTutorAssignments[0]?.tutorId || '';
+  const resolvedTutorNamesDisplay = useMemo(
+    () => formatAssignedTutorsDisplay(resolvedTutorAssignments, primaryTutorId ? fallbackTutorName : ''),
+    [resolvedTutorAssignments, primaryTutorId, fallbackTutorName]
+  );
+  const combinedTutorPayoutRate = useMemo(
+    () => resolvedTutorAssignments.reduce((sum, item) => sum + (item.payoutRate || 0), 0),
+    [resolvedTutorAssignments]
+  );
+
   const handleSave = async () => {
     setError('');
     if (billingSource === 'PARENT_FUNDED' && !useStandardCatalogFee) {
@@ -540,10 +603,19 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
       }
     }
 
+    if (deliveryType === 'PRIVATE_MENTORSHIP') {
+      for (const row of tutorRows) {
+        if (!row.tutorId.trim()) continue;
+        const rate = Number(row.payoutRate || 0);
+        if (!Number.isFinite(rate) || rate < 0) {
+          setError('Each assigned tutor payout rate must be a valid non-negative Naira amount.');
+          return;
+        }
+      }
+    }
+
     setSaving(true);
     try {
-      const resolvedTutorName =
-        (tutorId ? tutors.find((t) => t.id === tutorId)?.name : '') || tutorName || '';
       const nextDueIso = nextDueDate
         ? new Date(`${nextDueDate}T23:59:59.000Z`).toISOString()
         : undefined;
@@ -556,8 +628,8 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
         selectedProgramIds,
         optionalProgramIds,
         deliveryType,
-        assignedTutorId: tutorId,
-        assignedTutorName: resolvedTutorName,
+        assignedTutorId: primaryTutorId,
+        assignedTutorName: resolvedTutorNamesDisplay,
         programsMap,
       });
 
@@ -636,10 +708,13 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
               enrolledSeriesTitle: seriesBilling.primarySeriesPathway.seriesTitle,
             }
           : {}),
-        tutorId: tutorId || '',
-        assignedTutorId: tutorId || '',
-        tutorName: resolvedTutorName || '',
-        assignedTutorName: resolvedTutorName || '',
+        tutorId: primaryTutorId || '',
+        assignedTutorId: primaryTutorId || '',
+        tutorName: resolvedTutorNamesDisplay || '',
+        assignedTutorName: resolvedTutorNamesDisplay || '',
+        privateTutorAssignments: resolvedTutorAssignments,
+        assignedTutorIds: resolvedTutorAssignments.map((entry) => entry.tutorId),
+        tutorPayoutRate: deliveryType === 'PRIVATE_MENTORSHIP' ? combinedTutorPayoutRate : 0,
         updatedAt: new Date().toISOString(),
       };
       const [indExistSnap, stdExistSnap] = await Promise.all([
@@ -687,8 +762,8 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
           deliveryType,
           teachingMode: deliveryType,
           sessionFormat,
-          tutorId: tutorId || undefined,
-          tutorName: resolvedTutorName || undefined,
+          tutorId: primaryTutorId || undefined,
+          tutorName: resolvedTutorNamesDisplay || undefined,
           cycle: billingCycle,
           nextDueDate: nextDueIso,
           clearNextDueDate: !nextDueIso,
@@ -720,8 +795,8 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
           deliveryType,
           teachingMode: deliveryType,
           sessionFormat,
-          tutorId: tutorId || undefined,
-          tutorName: resolvedTutorName || undefined,
+          tutorId: primaryTutorId || undefined,
+          tutorName: resolvedTutorNamesDisplay || undefined,
           cycle: billingCycle,
           nextDueDate: nextDueIso,
           clearNextDueDate: !nextDueIso,
@@ -739,9 +814,12 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
         }
       }
 
-      // 5. Persist programme-isolated tutor assignment & private mentorship payout rate (₦/cycle)
-      //    so changing one programme's tutor never overwrites another programme for this student
-      const parsedPrivatePayoutRate = Number(tutorPayoutRate || 0);
+      // 5. Persist programme-isolated multi-tutor assignments & private mentorship payout rates (₦/cycle)
+      //    so changing one programme's tutors never overwrites another programme for this student
+      const payloadAssignments = resolvedTutorAssignments.map((entry) => ({
+        ...entry,
+        payoutRate: deliveryType === 'PRIVATE_MENTORSHIP' ? entry.payoutRate : 0,
+      }));
       await billingPost<any>('billing-admin', {
         action: 'update_programme_tutor_assignment',
         studentId: student.id,
@@ -749,12 +827,10 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
         programId: targetProgramId,
         programTitle: targetProgramName,
         deliveryType,
-        tutorId: tutorId || null,
-        tutorName: resolvedTutorName || null,
-        tutorPayoutRate:
-          deliveryType === 'PRIVATE_MENTORSHIP' && Number.isFinite(parsedPrivatePayoutRate) && parsedPrivatePayoutRate > 0
-            ? parsedPrivatePayoutRate
-            : 0,
+        tutorId: primaryTutorId || null,
+        tutorName: resolvedTutorNamesDisplay || null,
+        tutorPayoutRate: deliveryType === 'PRIVATE_MENTORSHIP' ? combinedTutorPayoutRate : 0,
+        tutorAssignments: payloadAssignments,
         billingCycle,
         notes: 'Updated via Student Programme Setup',
       }).catch((assignErr) => {
@@ -989,54 +1065,159 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1">
-              Assigned Lead Tutor
-            </label>
-            <select
-              value={tutorId}
-              onChange={(e) => {
-                const selected = tutors.find((t) => t.id === e.target.value);
-                setTutorId(e.target.value);
-                setTutorName(selected ? selected.name : '');
-              }}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
-            >
-              <option value="">Unassigned (assign later)</option>
-              {tutors.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name} {t.email ? `(${t.email})` : ''}
-                </option>
-              ))}
-            </select>
+          <div className="space-y-3 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 dark:text-zinc-200">
+                  Assigned Tutors ({resolvedTutorAssignments.length})
+                </label>
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                  Configure the lead tutor and add additional tutors if more than one tutor teaches this child on this programme.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setTutorRows((prev) => [...prev, { tutorId: '', payoutRate: '', roleLabel: '' }])
+                }
+                disabled={tutors.length > 0 && tutorRows.length >= tutors.length}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                <Plus size={13} /> Add Another Tutor
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              {tutorRows.map((row, idx) => {
+                const selectedElsewhere = new Set(
+                  tutorRows
+                    .filter((_, i) => i !== idx)
+                    .map((r) => r.tutorId.trim())
+                    .filter(Boolean)
+                );
+                return (
+                  <div
+                    key={`setup-tutor-row-${idx}`}
+                    className="rounded-lg border border-slate-200 bg-[#F8FAFC] p-3 space-y-2.5 dark:border-zinc-800 dark:bg-zinc-900/60"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-zinc-400">
+                        {idx === 0 ? 'Tutor 1 — Lead Tutor' : `Tutor ${idx + 1} — Co-Tutor`}
+                      </span>
+                      {(tutorRows.length > 1 || row.tutorId) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTutorRows((prev) =>
+                              prev.length <= 1
+                                ? [{ tutorId: '', payoutRate: '', roleLabel: '' }]
+                                : prev.filter((_, i) => i !== idx)
+                            )
+                          }
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-[#B91C1C] cursor-pointer"
+                        >
+                          <Trash2 size={12} /> {tutorRows.length > 1 ? 'Remove' : 'Clear'}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className={`grid grid-cols-1 gap-2.5 ${deliveryType === 'PRIVATE_MENTORSHIP' ? 'sm:grid-cols-12' : 'sm:grid-cols-2'}`}>
+                      <div className={deliveryType === 'PRIVATE_MENTORSHIP' ? 'sm:col-span-5' : ''}>
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                          Tutor
+                        </label>
+                        <select
+                          value={row.tutorId}
+                          onChange={(e) =>
+                            setTutorRows((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, tutorId: e.target.value } : item
+                              )
+                            )
+                          }
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                        >
+                          <option value="">Unassigned (assign later)</option>
+                          {tutors
+                            .filter((t) => !selectedElsewhere.has(t.id) || t.id === row.tutorId)
+                            .map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.name} {t.email ? `(${t.email})` : ''}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+
+                      <div className={deliveryType === 'PRIVATE_MENTORSHIP' ? 'sm:col-span-3' : ''}>
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                          Role / Focus (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={row.roleLabel}
+                          onChange={(e) =>
+                            setTutorRows((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, roleLabel: e.target.value } : item
+                              )
+                            )
+                          }
+                          placeholder={idx === 0 ? 'e.g. Lead' : 'e.g. Practical'}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                        />
+                      </div>
+
+                      {deliveryType === 'PRIVATE_MENTORSHIP' && (
+                        <div className="sm:col-span-4">
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                            Payout Rate (₦ / cycle)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step={500}
+                            value={row.payoutRate}
+                            onChange={(e) =>
+                              setTutorRows((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, payoutRate: e.target.value } : item
+                                )
+                              )
+                            }
+                            placeholder="e.g. 15000"
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono tabular-nums text-slate-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           {deliveryType === 'PRIVATE_MENTORSHIP' ? (
-            <div className="rounded-lg border border-slate-200 bg-[#F8FAFC] p-3.5 space-y-2 dark:border-zinc-800 dark:bg-zinc-900/60">
+            <div className="rounded-lg border border-slate-200 bg-[#F8FAFC] px-3.5 py-2.5 text-[11px] text-slate-600 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-400 space-y-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="text-xs font-semibold text-slate-800 dark:text-zinc-200">
-                  Private Tutor Payout Rate (₦ / billing cycle)
-                </label>
-                <span className="text-[11px] text-slate-500 dark:text-zinc-400">
-                  Fixed Naira payout · Not a percentage split
+                <span className="tabular-nums">
+                  Combined fixed payout: <strong className="text-slate-900 dark:text-white">{formatNaira(combinedTutorPayoutRate)}</strong> / billing cycle
+                  {effectiveAgreedFee > 0 && (
+                    <> · Platform retained: <strong className="text-slate-900 dark:text-white">{formatNaira(Math.max(0, effectiveAgreedFee - combinedTutorPayoutRate))}</strong></>
+                  )}
                 </span>
+                {effectiveAgreedFee > 0 && combinedTutorPayoutRate > effectiveAgreedFee && (
+                  <span className="font-semibold text-[#B91C1C]">
+                    Exceeds agreed tuition ({formatNaira(effectiveAgreedFee)})
+                  </span>
+                )}
               </div>
-              <input
-                type="number"
-                min={0}
-                step={500}
-                value={tutorPayoutRate}
-                onChange={(e) => setTutorPayoutRate(e.target.value)}
-                placeholder="e.g. 25000"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
-              />
-              <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                Payments for this private mentorship programme will credit ONLY the tutor assigned above up to this fixed Naira amount per billing cycle. Public group programme percentage splits will not be applied.
+              <p>
+                Payments for this private mentorship programme credit ONLY the tutor(s) assigned above up to each tutor&apos;s fixed Naira amount per billing cycle. Public group percentage splits are not applied.
               </p>
             </div>
           ) : (
             <div className="rounded-lg border border-slate-200 bg-[#F8FAFC] px-3.5 py-2.5 text-[11px] text-slate-600 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-400">
-              Public Group Cohort enrolments automatically distribute revenue according to the programme&apos;s configured public group percentage splits in Programs &amp; Courses.
+              Public Group Cohort enrolments distribute revenue using the programme&apos;s configured percentage splits in Programs &amp; Courses. Every tutor assigned above receives roster and classroom access for this student.
             </div>
           )}
         </div>
@@ -1346,10 +1527,15 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
                 </div>
               )}
               <div>
-                <dt className="text-slate-500 dark:text-zinc-400">Teaching Mode &amp; Tutor</dt>
+                <dt className="text-slate-500 dark:text-zinc-400">
+                  Teaching Mode &amp; {resolvedTutorAssignments.length > 1 ? 'Tutors' : 'Tutor'}
+                </dt>
                 <dd className="font-medium text-slate-900 dark:text-white">
                   {deliveryType === 'PRIVATE_MENTORSHIP' ? 'Private 1-on-1' : 'Group Cohort'} ({sessionFormat})
-                  {tutorName ? ` · ${tutorName}` : ' · Unassigned'}
+                  {resolvedTutorNamesDisplay ? ` · ${resolvedTutorNamesDisplay}` : ' · Unassigned'}
+                  {deliveryType === 'PRIVATE_MENTORSHIP' && combinedTutorPayoutRate > 0
+                    ? ` (${formatNaira(combinedTutorPayoutRate)}/cycle)`
+                    : ''}
                 </dd>
               </div>
               <div>
