@@ -21,6 +21,7 @@ export type EmailCategory =
   | "enrollment_status"
   | "academic_report"
   | "academic"
+  | "schedule_change"
   | "operational"
   | "welcome_signup"
   | "admin_notice"
@@ -164,6 +165,14 @@ export const NOTIFICATION_DELIVERY_POLICIES: Record<EmailCategory, NotificationP
   support_inquiry: {
     category: "support_inquiry",
     priority: 2,
+    defaultChannel: "portal_and_email",
+    mandatory: true,
+    respectsOptionalOptOut: false,
+    maxAttempts: 3,
+  },
+  schedule_change: {
+    category: "schedule_change",
+    priority: 1,
     defaultChannel: "portal_and_email",
     mandatory: true,
     respectsOptionalOptOut: false,
@@ -340,6 +349,19 @@ export function resolveEmailCategory(
   }
   if (token.includes("school_admin") || token.includes("school")) {
     return "school_admin";
+  }
+  if (
+    token.includes("schedule_change") ||
+    token.includes("timezone_adjustment") ||
+    token.includes("dst_shift") ||
+    token.includes("dst_adjustment") ||
+    token.includes("class_rescheduled") ||
+    token.includes("class_cancelled") ||
+    token.includes("class_confirmation") ||
+    token.includes("class_confirmed") ||
+    token.includes("time_anchor")
+  ) {
+    return "schedule_change";
   }
   if (
     token.includes("academic") ||

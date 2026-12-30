@@ -459,12 +459,8 @@ export function shouldSynthesizeActiveConfiguredProgramme(params: {
     historicalDedupKeys,
   } = params;
 
-  if (childIsNonBillableOrHistorical) return false;
-  if (!hadAnyStructuredExplicitEnrolment) return true;
+  if (child && isDeletedOrArchivedBillingRecord(child)) return false;
 
-  // Even when a prior explicit enrolment existed (e.g. an older completed programme),
-  // if the student currently has an active, uncompleted stage/programme configured on
-  // their profile (via Manage Student / StudentProgrammeSetup), synthesize it!
   const candidateId = normText(
     activeStageId ||
       child?.currentBillableProgramId ||
@@ -475,6 +471,7 @@ export function shouldSynthesizeActiveConfiguredProgramme(params: {
   const candidateTitle = normText(
     activeStageName ||
       child?.currentBillableProgramName ||
+      child?.currentBillableProgramTitle ||
       child?.programTitle ||
       child?.programName ||
       (Array.isArray(child?.enrolledProgramTitles) ? child.enrolledProgramTitles[0] : '') ||
@@ -483,21 +480,470 @@ export function shouldSynthesizeActiveConfiguredProgramme(params: {
         : '')
   );
 
-  if (!candidateId && !candidateTitle) return false;
-
   const isCompletedById = Boolean(candidateId && completedIds?.has(candidateId));
   const isCompletedByLowerId = Boolean(candidateId && completedIds?.has(candidateId.toLowerCase()));
   const isCompletedByTitle = Boolean(
     candidateTitle &&
       (completedIds?.has(candidateTitle) || completedIds?.has(candidateTitle.toLowerCase()))
   );
+
+  if (childIsNonBillableOrHistorical) {
+    // Still allow synthesis if the child itself is NOT deleted/archived/historical-flagged,
+    // and an explicit uncompleted active stage is configured (e.g. legacy child.programId was completed
+    // while seriesResolution / currentBillableProgramId points to the newer active stage).
+    const explicitlyNonBillableAccount =
+      !child ||
+      child.archived === true ||
+      child.isArchived === true ||
+      child.isHistorical === true ||
+      child.historical === true ||
+      child.isActive === false ||
+      child.billingActivated === false ||
+      child.completed === true ||
+      child.isCompleted === true;
+    const hasDistinctActiveUncompletedStage =
+      Boolean(candidateId || candidateTitle) &&
+      !isCompletedById &&
+      !isCompletedByLowerId &&
+      !isCompletedByTitle &&
+      Boolean(activeStageId || child?.currentBillableProgramId || child?.nextDueDate || child?.paidThrough);
+    if (explicitlyNonBillableAccount || !hasDistinctActiveUncompletedStage) {
+      return false;
+    }
+  }
+
+  if (!hadAnyStructuredExplicitEnrolment) return true;
+
+  // Even when a prior explicit enrolment existed (e.g. an older completed programme),
+  // if the student currently has an active, uncompleted stage/programme configured on
+  // their profile (via Manage Student / StudentProgrammeSetup), synthesize it!
+  if (!candidateId && !candidateTitle) return false;
   if (isCompletedById || isCompletedByLowerId || isCompletedByTitle) return false;
 
-  const idKey = candidateId ? `id:${candidateId.toLowerCase()}` : '';
+  const idKeys = candidateId
+    ? [
+        `pid:${candidateId}`,
+        `pid:${candidateId.toLowerCase()}`,
+        `id:${candidateId}`,
+        `id:${candidateId.toLowerCase()}`,
+      ]
+    : [];
   const titleKey = candidateTitle ? `title:${candidateTitle.toLowerCase()}` : '';
-  if ((idKey && historicalDedupKeys?.has(idKey)) || (titleKey && historicalDedupKeys?.has(titleKey))) {
+  if (
+    idKeys.some((k) => historicalDedupKeys?.has(k)) ||
+    (titleKey && historicalDedupKeys?.has(titleKey))
+  ) {
     return false;
   }
 
   return true;
 }
+
+export interface ParentChildDocCandidate {
+  docId: string;
+  data: Record<string, any>;
+  sourceCollection?: 'students' | 'individualStudents' | string;
+  allowExplicitLinkFallback?: boolean;
+}
+
+/**
+ * Canonical, single-source-of-truth parent child filter and cross-collection deduplicator.
+ *
+ * Guarantees:
+ * 1. Rejects deleted, archived, unlinked, and nameless ghost/stub documents (e.g. a partial
+ *    `students/{uid}` stub containing only billing metadata with no real student name, which
+ *    would otherwise render as a phantom "Student / Standard" child row with duplicate balance).
+ * 2. Enforces strict parent ownership (rejects records explicitly owned by a different parent).
+ * 3. Collapses mirrored `students` + `individualStudents` copies for the same child across
+ *    `docId`, `id`, `studentDocId`, `linkedStudentId`, `firebaseUid`, `studentUid`, `username`,
+ *    and same-parent normalized real name, preserving `_docAliases` for downstream billing lookups.
+ */
+export function dedupeAndFilterParentChildren(
+  candidates: ParentChildDocCandidate[],
+  opts: {
+    parentUid: string;
+    parentEmail?: string;
+    mergeDocs?: (existing: any, incoming: any) => any;
+  }
+): any[] {
+  const cleanParentUid = normText(opts.parentUid);
+  const cleanParentEmail = normLower(opts.parentEmail);
+
+  const defaultMerge = (existing: any, incoming: any) => {
+    if (!existing) return { ...incoming };
+    const out: Record<string, any> = { ...existing };
+    for (const [k, v] of Object.entries(incoming || {})) {
+      if (v === undefined || v === null || v === '') continue;
+      if (Array.isArray(v) && v.length === 0 && Array.isArray(out[k]) && out[k].length > 0) continue;
+      if (typeof v === 'number' && v === 0 && typeof out[k] === 'number' && out[k] > 0) continue;
+      out[k] = v;
+    }
+    return out;
+  };
+  const mergeFn = opts.mergeDocs || defaultMerge;
+
+  const isOwnedByParent = (raw: any, allowExplicitLinkFallback: boolean): boolean => {
+    if (!raw || typeof raw !== 'object') return false;
+    if (isDeletedOrArchivedBillingRecord(raw)) return false;
+    if (
+      raw.parentUnlinked === true ||
+      raw.unlinkedFromParent === true ||
+      Boolean(raw.unlinkedAt)
+    ) {
+      return false;
+    }
+    // Reject nameless / placeholder ghost stub records — a real child MUST have a human name
+    // (or real identity markers) and must NEVER appear as a standalone literal "Student" row.
+    if (isGhostOrNamelessStudentRecord(raw) || !extractBestStudentName(raw)) {
+      return false;
+    }
+
+    const explicitParentRefs = [
+      raw.parentId,
+      raw.parentUid,
+      raw.parentUserId,
+      raw.guardianId,
+      raw.linkedParentUid,
+    ]
+      .map((v) => normText(v))
+      .filter(Boolean);
+
+    if (cleanParentUid && explicitParentRefs.includes(cleanParentUid)) {
+      return true;
+    }
+
+    const hasDifferentParentUid =
+      Boolean(cleanParentUid) &&
+      explicitParentRefs.some((id) => !id.includes('@') && id !== cleanParentUid);
+    if (hasDifferentParentUid) {
+      return false;
+    }
+
+    if (cleanParentEmail) {
+      const pEmails = [raw.parentEmail, raw.guardianEmail, raw.parentId]
+        .map((v) => normLower(v))
+        .filter(Boolean);
+      if (pEmails.includes(cleanParentEmail)) {
+        return true;
+      }
+    }
+
+    return allowExplicitLinkFallback;
+  };
+
+  // Order `students` before `individualStudents` so richer `individualStudents` billing metadata
+  // overlays sparse `students` fields cleanly while keeping non-empty fields from both.
+  const ordered = [...(candidates || [])].sort((a, b) => {
+    const rank = (col?: string) => (col === 'students' ? 0 : col === 'individualStudents' ? 1 : 2);
+    return rank(a.sourceCollection) - rank(b.sourceCollection);
+  });
+
+  const recordsByKey = new Map<string, any>();
+  const tokenToKey = new Map<string, string>();
+
+  const collectTokens = (docId: string, raw: Record<string, any>): string[] => {
+    const tokens = new Set<string>();
+    const addId = (prefix: string, val: unknown) => {
+      const c = normLower(val);
+      if (!c || c.length < 3 || c === cleanParentUid.toLowerCase()) return;
+      tokens.add(`${prefix}:${c}`);
+    };
+    addId('id', docId);
+    addId('id', raw.id);
+    addId('id', raw.studentDocId);
+    addId('id', raw.linkedStudentId);
+    addId('uid', raw.firebaseUid);
+    addId('uid', raw.studentUid);
+    const uname = normLower(raw.username);
+    if (uname && uname.length >= 3 && !PLACEHOLDER_NAMES.has(uname)) {
+      tokens.add(`user:${uname}`);
+    }
+    const realName = normLower(extractBestStudentName(raw));
+    if (realName) {
+      tokens.add(`name:${realName}`);
+    }
+    return Array.from(tokens);
+  };
+
+  for (const cand of ordered) {
+    if (!cand || !cand.data || typeof cand.data !== 'object') continue;
+    const raw = cand.data;
+    const docId = normText(cand.docId || raw.id);
+    if (!docId) continue;
+    if (!isOwnedByParent(raw, Boolean(cand.allowExplicitLinkFallback))) continue;
+
+    const canonicalId = normText(raw.studentDocId || raw.linkedStudentId || docId) || docId;
+    const tokens = collectTokens(docId, raw);
+
+    let matchedKey: string | null = null;
+    for (const tok of tokens) {
+      const found = tokenToKey.get(tok);
+      if (found && recordsByKey.has(found)) {
+        matchedKey = found;
+        break;
+      }
+    }
+
+    const aliasList = [
+      docId,
+      canonicalId,
+      normText(raw.id),
+      normText(raw.studentDocId),
+      normText(raw.linkedStudentId),
+      normText(raw.firebaseUid),
+      normText(raw.studentUid),
+    ].filter(Boolean);
+
+    if (!matchedKey) {
+      const key = `k:${canonicalId.toLowerCase()}`;
+      const record = {
+        ...raw,
+        id: canonicalId,
+        schoolId: raw.schoolId || '',
+        schoolName: raw.schoolName || '',
+        _docAliases: Array.from(new Set(aliasList)),
+      };
+      recordsByKey.set(key, record);
+      tokens.forEach((t) => tokenToKey.set(t, key));
+      tokenToKey.set(key, key);
+    } else {
+      const existing = recordsByKey.get(matchedKey)!;
+      const merged = mergeFn(existing, {
+        ...raw,
+        id: existing.id || canonicalId,
+      });
+      merged.id = existing.id || canonicalId;
+      merged.schoolId = merged.schoolId || '';
+      merged.schoolName = merged.schoolName || '';
+      const aliasSet = new Set<string>([
+        ...(Array.isArray(existing._docAliases) ? existing._docAliases : []),
+        ...aliasList,
+      ]);
+      merged._docAliases = Array.from(aliasSet).filter(Boolean);
+      recordsByKey.set(matchedKey, merged);
+      tokens.forEach((t) => tokenToKey.set(t, matchedKey!));
+    }
+  }
+
+  return Array.from(recordsByKey.values());
+}
+
+/**
+ * Normalizes a renewal-cycle alignment target date (e.g. "2027-02-01") into a
+ * timezone-safe ISO timestamp (09:00 UTC = 10:00 WAT) so calendar dates render
+ * consistently across UTC, Africa/Lagos, and browser timezones.
+ */
+export function normalizeRenewalAlignmentDate(input: unknown): string | null {
+  const raw = normText(input);
+  if (!raw) return null;
+  const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (dateOnlyMatch) {
+    const year = Number(dateOnlyMatch[1]);
+    const month = Number(dateOnlyMatch[2]);
+    const day = Number(dateOnlyMatch[3]);
+    if (year < 2020 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+      return null;
+    }
+    const candidate = new Date(Date.UTC(year, month - 1, day, 9, 0, 0, 0));
+    if (
+      candidate.getUTCFullYear() !== year ||
+      candidate.getUTCMonth() !== month - 1 ||
+      candidate.getUTCDate() !== day
+    ) {
+      return null;
+    }
+    return candidate.toISOString();
+  }
+  const parsed = new Date(raw);
+  if (!Number.isFinite(parsed.getTime())) return null;
+  return parsed.toISOString();
+}
+
+const HISTORICAL_OR_CLOSED_STATUSES = new Set([
+  'completed',
+  'graduated',
+  'cancelled',
+  'canceled',
+  'withdrawn',
+  'expired',
+  'dropped',
+  'inactive',
+  'rejected',
+  'declined',
+  'archived',
+  'deleted',
+  'historical',
+  'ended',
+  'finished',
+  'superseded',
+  'replaced',
+]);
+
+const REACTIVATABLE_BILLING_STATUSES = new Set([
+  '',
+  'active',
+  'pending',
+  'unpaid',
+  'overdue',
+  'locked',
+  'due',
+  'due_soon',
+  'grace_period',
+  'partial',
+  'partially_paid',
+  'suspended',
+  'approved_awaiting_payment',
+  'payment_pending',
+]);
+
+function isSchoolOrFreeProgrammeEntry(entry: any): boolean {
+  if (!entry || typeof entry !== 'object') return true;
+  if (entry.isFree === true || entry.isComplimentary === true || entry.exempt === true || entry.isExempt === true) {
+    return true;
+  }
+  const src = normText(entry.billingSource || entry.billingResponsibility || '').toUpperCase();
+  if (src === 'SCHOOL_FUNDED' || src === 'COMPLIMENTARY' || src === 'FREE') return true;
+  const st = normLower(entry.status || entry.enrollmentStatus);
+  if (HISTORICAL_OR_CLOSED_STATUSES.has(st)) return true;
+  return false;
+}
+
+export type StudentRenewalAlignmentResult =
+  | { skip: true; reason: 'deleted_or_archived' | 'ghost_or_nameless' | 'school_funded' | 'complimentary' }
+  | { skip: false; patch: Record<string, any> };
+
+/**
+ * Computes a non-destructive renewal alignment patch for an existing student document.
+ *
+ * Guarantees:
+ * - Strictly skips deleted/archived records and nameless ghost stubs (never revives ghosts).
+ * - Preserves every learner's configured programme fee (`agreedFee`, `parentAgreedFee`, `approvedFee`,
+ *   `programId`, `programName`, `tutorId`) so the upcoming renewal bills at their exact agreed programme rate.
+ * - Marks current period PAID (`remainingBalance: 0`) through `targetIso` and sets `nextDueDate: targetIso`.
+ */
+export function buildStudentRenewalAlignmentPatch(
+  raw: Record<string, any> | null | undefined,
+  targetIso: string,
+  actorUid: string,
+  nowIso: string
+): StudentRenewalAlignmentResult {
+  if (!raw || typeof raw !== 'object') {
+    return { skip: true, reason: 'ghost_or_nameless' };
+  }
+  if (
+    isDeletedOrArchivedBillingRecord(raw) ||
+    raw.parentUnlinked === true ||
+    raw.unlinkedFromParent === true ||
+    Boolean(raw.unlinkedAt)
+  ) {
+    return { skip: true, reason: 'deleted_or_archived' };
+  }
+  if (isGhostOrNamelessStudentRecord(raw) || !extractBestStudentName(raw)) {
+    return { skip: true, reason: 'ghost_or_nameless' };
+  }
+  if (raw.isFree === true || raw.isComplimentary === true || raw.exempt === true || raw.isExempt === true) {
+    return { skip: true, reason: 'complimentary' };
+  }
+
+  const hasSchoolLink = Boolean(normText(raw.schoolId));
+  const rawEnrolled = Array.isArray(raw.enrolledPrograms) ? raw.enrolledPrograms : [];
+
+  if (hasSchoolLink) {
+    // Only touch explicitly parent-funded extra programmes on a school-affiliated student;
+    // never overwrite school-funded billing status.
+    let touchedExtra = false;
+    const updatedEnrolled = rawEnrolled.map((entry: any) => {
+      if (!entry || typeof entry !== 'object') return entry;
+      const src = normText(entry.billingSource || entry.billingResponsibility || '').toUpperCase();
+      if (src !== 'PARENT_FUNDED' || isSchoolOrFreeProgrammeEntry(entry)) return entry;
+      touchedExtra = true;
+      return {
+        ...entry,
+        paymentStatus: 'PAID',
+        status: 'ACTIVE',
+        remainingBalance: 0,
+        paidThrough: targetIso,
+        nextDueDate: targetIso,
+        updatedAt: nowIso,
+      };
+    });
+    if (!touchedExtra) {
+      return { skip: true, reason: 'school_funded' };
+    }
+    return {
+      skip: false,
+      patch: {
+        enrolledPrograms: updatedEnrolled,
+        billingCycleAlignedAt: nowIso,
+        billingCycleAlignedBy: actorUid,
+        updatedAt: nowIso,
+      },
+    };
+  }
+
+  const patch: Record<string, any> = {
+    paymentStatus: 'PAID',
+    remainingBalance: 0,
+    paidThrough: targetIso,
+    nextDueDate: targetIso,
+    nextBillingDate: targetIso,
+    billingCycleAlignedAt: nowIso,
+    billingCycleAlignedBy: actorUid,
+    updatedAt: nowIso,
+  };
+
+  const currentStatus = normLower(raw.status);
+  if (REACTIVATABLE_BILLING_STATUSES.has(currentStatus)) {
+    patch.status = 'ACTIVE';
+  }
+  const currentAccountStatus = normLower(raw.accountStatus);
+  if (currentAccountStatus && REACTIVATABLE_BILLING_STATUSES.has(currentAccountStatus)) {
+    patch.accountStatus = 'ACTIVE';
+  }
+
+  if (rawEnrolled.length > 0) {
+    patch.enrolledPrograms = rawEnrolled.map((entry: any) => {
+      if (!entry || typeof entry !== 'object') return entry;
+      if (isSchoolOrFreeProgrammeEntry(entry)) return entry;
+      return {
+        ...entry,
+        paymentStatus: 'PAID',
+        status: 'ACTIVE',
+        remainingBalance: 0,
+        paidThrough: targetIso,
+        nextDueDate: targetIso,
+        updatedAt: nowIso,
+      };
+    });
+  }
+
+  return { skip: false, patch };
+}
+
+export function shouldAlignProgrammeEnrollmentRecord(raw: Record<string, any> | null | undefined): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  if (isDeletedOrArchivedBillingRecord(raw)) return false;
+  if (raw.isFree === true || raw.isComplimentary === true || raw.exempt === true || raw.isExempt === true) {
+    return false;
+  }
+  const src = normText(raw.billingSource || raw.billingResponsibility || '').toUpperCase();
+  if (src === 'SCHOOL_FUNDED' || src === 'COMPLIMENTARY' || src === 'FREE') return false;
+  const st = normLower(raw.status || raw.enrollmentStatus);
+  if (HISTORICAL_OR_CLOSED_STATUSES.has(st)) return false;
+  return true;
+}
+
+export function shouldAlignBillingSubscriptionRecord(raw: Record<string, any> | null | undefined): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  if (isDeletedOrArchivedBillingRecord(raw)) return false;
+  const acctType = normText(raw.accountType || '').toUpperCase();
+  if (acctType === 'SCHOOL') return false;
+  const resp = normText(raw.billingResponsibility || raw.billingSource || '').toUpperCase();
+  if (resp === 'SCHOOL_FUNDED' || resp === 'COMPLIMENTARY' || resp === 'FREE') return false;
+  if (raw.exemption?.exempt === true || raw.isComplimentary === true || raw.isFree === true) return false;
+  const st = normLower(raw.status);
+  if (HISTORICAL_OR_CLOSED_STATUSES.has(st)) return false;
+  return true;
+}
+
+

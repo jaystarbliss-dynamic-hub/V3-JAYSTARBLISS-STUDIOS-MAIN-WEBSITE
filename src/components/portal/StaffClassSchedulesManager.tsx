@@ -27,6 +27,8 @@ import {
   AlertCircle,
   Calendar as CalendarIcon,
   List,
+  Globe,
+  Clock3,
 } from 'lucide-react';
 import {
   collection,
@@ -39,7 +41,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { auth, db } from '../../lib/firebase';
+import { auth, db, getDatabaseHeaders } from '../../lib/firebase';
 import { useToast } from '../../contexts/ToastContext';
 import { getEffectiveAuth } from '../../utils/impersonation';
 import {
@@ -79,6 +81,16 @@ import {
   validateMeetingLink,
 } from '../../lib/scheduleEngine';
 import { useTimeZone } from '../../contexts/TimeZoneContext';
+import {
+  ORG_DEFAULT_TIME_ZONE,
+  getSupportedTimeZoneOptions,
+  previewAnchorDstTransitions,
+  type RecurrenceAnchorMode,
+} from '../../../api/_lib/timezone-core';
+import {
+  ABSENCE_REASON_LABELS,
+  type AbsenceReasonCode,
+} from '../../../api/_lib/missed-class-core';
 
 export type Schedule = CalendarScheduleItem & {
   id: string;
@@ -132,6 +144,9 @@ export type Schedule = CalendarScheduleItem & {
   createdByRole?: string;
   updatedByName?: string;
   updatedByRole?: string;
+  scheduleTimeZone?: string;
+  recurrenceAnchorMode?: RecurrenceAnchorMode;
+  recurrenceAnchorTimeZone?: string;
 };
 
 type AttendanceStatus = 'PRESENT' | 'ABSENT' | 'LATE' | 'EXCUSED';
@@ -142,6 +157,8 @@ type RosterAttendanceRow = {
   className: string;
   status: AttendanceStatus;
   notes: string;
+  absenceReasonCode?: AbsenceReasonCode;
+  sameWeekReplacementRequested?: boolean;
 };
 
 type EditScopeType = 'SINGLE' | 'SELECTED_FUTURE' | 'FUTURE_FROM_DATE' | 'SERIES';
@@ -231,6 +248,8 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
     deliveryMode: 'online' as 'online' | 'physical',
     locationRoom: '',
     meetingLink: '',
+    scheduleTimeZone: effectiveTimeZone || ORG_DEFAULT_TIME_ZONE,
+    recurrenceAnchorMode: 'TUTOR_LOCAL_TIME' as RecurrenceAnchorMode,
   });
 
   // Delete Schedule Confirmation Modal
@@ -272,6 +291,8 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
     deliveryMode: 'online' | 'physical';
     locationRoom: string;
     meetingLink: string;
+    scheduleTimeZone: string;
+    recurrenceAnchorMode: RecurrenceAnchorMode;
   }>({
     scheduleLevel: 'private',
     schoolId: '',
@@ -293,7 +314,26 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
     deliveryMode: 'online',
     locationRoom: '',
     meetingLink: '',
+    scheduleTimeZone: effectiveTimeZone || ORG_DEFAULT_TIME_ZONE,
+    recurrenceAnchorMode: 'TUTOR_LOCAL_TIME',
   });
+  const tzOptions = useMemo(() => {
+    const base = getSupportedTimeZoneOptions();
+    const seen = new Set(base.map((opt) => opt.id));
+    const extras = [effectiveTimeZone, createForm.scheduleTimeZone, form.scheduleTimeZone]
+      .filter((tz): tz is string => Boolean(tz && !seen.has(tz)))
+      .map((tz) => ({
+        id: tz,
+        value: tz,
+        label: tz,
+        region: tz.split('/')[0] || 'Universal',
+        city: tz.split('/').slice(1).join(' / ') || tz,
+        offsetLabel: '',
+        offsetMinutes: 0,
+        searchText: tz.toLowerCase(),
+      }));
+    return extras.length > 0 ? [...extras, ...base] : base;
+  }, [effectiveTimeZone, createForm.scheduleTimeZone, form.scheduleTimeZone]);
   const [creatingSchedule, setCreatingSchedule] = useState(false);
 
   // Status / Reschedule / Not Completed Override Modal
@@ -677,6 +717,8 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
       deliveryMode: 'online',
       locationRoom: '',
       meetingLink: '',
+      scheduleTimeZone: effectiveTimeZone || ORG_DEFAULT_TIME_ZONE,
+      recurrenceAnchorMode: 'TUTOR_LOCAL_TIME',
     });
     setShowCreateModal(true);
   };
@@ -744,6 +786,100 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
       const durationMinutes = calculateDurationMinutes(createForm.startTime, createForm.endTime);
 
       const numWeeks = createForm.recurring ? Math.max(1, Math.min(52, Number(createForm.weeks) || 8)) : 1;
+      const selectedSchool = schools.find((s) => s.id === createForm.schoolId);
+      const selectedStudent = privateStudents.find((s) => s.id === createForm.studentId);
+      const effectiveScheduleTz = createForm.scheduleTimeZone || effectiveTimeZone || ORG_DEFAULT_TIME_ZONE;
+      const effectiveAnchorMode: RecurrenceAnchorMode =
+        createForm.scheduleLevel === 'school' ? 'TUTOR_LOCAL_TIME' : createForm.recurrenceAnchorMode;
+
+      const token = user ? await user.getIdToken().catch(() => '') : '';
+      if (token) {
+        const targetClasses =
+          createForm.scheduleLevel === 'school' ? normalizeClassList(resolvedCreateClasses) : [];
+        const progTitle =
+          createForm.programName.trim() ||
+          (createForm.scheduleLevel === 'private' ? selectedStudent?.primaryProgram : '') ||
+          'Coding for Kids';
+        const sessionTitle =
+          createForm.title.trim() ||
+          (createForm.scheduleLevel === 'school'
+            ? progTitle
+            : `${progTitle} – ${selectedStudent?.name || 'Private Student'}`);
+
+        const apiPayload = {
+          targetType: createForm.scheduleLevel === 'school' ? 'SCHOOL' : 'INDIVIDUAL',
+          title: sessionTitle,
+          programId:
+            createForm.programId || `prog-${progTitle.toLowerCase().replace(/\s+/g, '-')}`,
+          programName: progTitle,
+          tutorId: actorUid,
+          tutorName: actorName,
+          startDate: createForm.startDate,
+          startTime: createForm.startTime,
+          endTime: createForm.endTime,
+          durationMinutes,
+          recurring: createForm.recurring,
+          weeks: numWeeks,
+          selectedDays: activeDays,
+          deliveryMode: createForm.deliveryMode,
+          locationRoom: createForm.deliveryMode === 'physical' ? createForm.locationRoom.trim() : '',
+          meetingLink: normalizedLink,
+          scheduleTimeZone: effectiveScheduleTz,
+          recurrenceAnchorMode: effectiveAnchorMode,
+          recurrenceAnchorTimeZone: effectiveScheduleTz,
+          ...(createForm.scheduleLevel === 'school'
+            ? {
+                schoolId: selectedSchool?.id || createForm.schoolId,
+                schoolName: selectedSchool?.name || 'Partner School',
+                classLevels: targetClasses,
+                classLevel:
+                  targetClasses.length === CANONICAL_CLASSES.length
+                    ? 'All Classes'
+                    : targetClasses.join(' & '),
+              }
+            : {
+                studentId: selectedStudent?.id || createForm.studentId,
+                studentName: selectedStudent?.name || 'Private Student',
+                studentEmail: selectedStudent?.email || '',
+                parentId: selectedStudent?.parentId || '',
+                parentName: selectedStudent?.parentName || '',
+                parentEmail: selectedStudent?.parentEmail || '',
+                classLevel: selectedStudent?.className || 'Grade 1',
+              }),
+        };
+
+        const res = await fetch('/.netlify/functions/class-schedules', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+            ...getDatabaseHeaders(),
+          },
+          body: JSON.stringify(apiPayload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error || 'Unable to create class schedule.');
+        }
+
+        const scheduledCount = Number(data?.scheduledCount ?? data?.occurrences ?? 0);
+        const conflictedCount = Number(data?.conflictedCount ?? 0);
+        if (conflictedCount > 0) {
+          toast.info(
+            `Scheduled ${scheduledCount} session(s); ${conflictedCount} slot(s) quarantined for conflict review.`
+          );
+        } else {
+          toast.success(
+            createForm.scheduleLevel === 'school'
+              ? `Published ${progTitle} schedule for ${selectedSchool?.name} (${scheduledCount} session${scheduledCount === 1 ? '' : 's'}). Automatically synced to enrolled student portals.`
+              : `Scheduled ${scheduledCount} session${scheduledCount === 1 ? '' : 's'} for ${selectedStudent?.name} (${progTitle}).`
+          );
+        }
+        setShowCreateModal(false);
+        await load();
+        return;
+      }
+
       const scheduleGroupId = `grp-tutor-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
       const [startYear, startMonth, startDay] = createForm.startDate.split('-').map(Number);
@@ -758,9 +894,6 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
         Friday: 5,
         Saturday: 6,
       };
-
-      const selectedSchool = schools.find((s) => s.id === createForm.schoolId);
-      const selectedStudent = privateStudents.find((s) => s.id === createForm.studentId);
 
       const docsToWrite: Array<{ id: string; data: Record<string, any> }> = [];
 
@@ -801,6 +934,11 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                 selectedDays: activeDays,
                 startTime: createForm.startTime,
                 endTime: createForm.endTime,
+                baseStartTime: createForm.startTime,
+                baseEndTime: createForm.endTime,
+                scheduleTimeZone: effectiveScheduleTz,
+                recurrenceAnchorMode: effectiveAnchorMode,
+                recurrenceAnchorTimeZone: effectiveScheduleTz,
                 durationMinutes,
                 recurring: createForm.recurring,
                 occurrenceIndex: w + 1,
@@ -851,6 +989,11 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                 selectedDays: activeDays,
                 startTime: createForm.startTime,
                 endTime: createForm.endTime,
+                baseStartTime: createForm.startTime,
+                baseEndTime: createForm.endTime,
+                scheduleTimeZone: effectiveScheduleTz,
+                recurrenceAnchorMode: effectiveAnchorMode,
+                recurrenceAnchorTimeZone: effectiveScheduleTz,
                 durationMinutes,
                 recurring: createForm.recurring,
                 occurrenceIndex: w + 1,
@@ -1026,6 +1169,8 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
       deliveryMode: String(r.deliveryMode || 'online').toLowerCase() === 'physical' ? 'physical' : 'online',
       locationRoom: r.locationRoom || '',
       meetingLink: resolved.effectiveLink || '',
+      scheduleTimeZone: r.scheduleTimeZone || effectiveTimeZone || ORG_DEFAULT_TIME_ZONE,
+      recurrenceAnchorMode: r.recurrenceAnchorMode === 'STUDENT_LOCAL_TIME' && !r.schoolId ? 'STUDENT_LOCAL_TIME' : 'TUTOR_LOCAL_TIME',
     });
   };
 
@@ -1168,6 +1313,8 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
             'General',
           status: validStatus,
           notes: String(existing?.notes || ''),
+          absenceReasonCode: (existing?.absenceReasonCode as AbsenceReasonCode) || (validStatus === 'EXCUSED' ? 'STUDENT_EXCUSED' : 'STUDENT_NO_SHOW'),
+          sameWeekReplacementRequested: Boolean(existing?.sameWeekReplacementRequested),
         };
       });
 
@@ -1245,6 +1392,71 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
         auth.currentUser?.displayName ||
         'Assigned Tutor';
       const durationMinutes = calculateDurationMinutes(form.startTime, form.endTime);
+      const isSchoolTarget = Boolean(editing.schoolId || String(editing.targetType || '').toUpperCase() === 'SCHOOL');
+      const resolvedAnchorMode: RecurrenceAnchorMode = isSchoolTarget
+        ? 'TUTOR_LOCAL_TIME'
+        : form.recurrenceAnchorMode;
+      const existingResolvedLink = resolveOccurrenceMeetingLink(editing).effectiveLink || '';
+      const token = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
+
+      if (token) {
+        const isSingleEdit = editScope === 'SINGLE' || !editing.scheduleGroupId;
+        const patchBody: Record<string, any> = {
+          scheduleId: editing.id,
+          ...(editing.scheduleGroupId ? { scheduleGroupId: editing.scheduleGroupId } : {}),
+          editScope: isSingleEdit ? 'SINGLE' : editScope,
+          ...(isSingleEdit ? { date: form.date } : { fromDate: editing.date }),
+          ...(editScope === 'SELECTED_FUTURE'
+            ? { selectedOccurrenceIds: editSelectedIds.length ? editSelectedIds : [editing.id] }
+            : {}),
+          startTime: form.startTime,
+          endTime: form.endTime,
+          durationMinutes,
+          title: form.title.trim() || editing.title || 'Class session',
+          programName: form.programName.trim() || editing.programName || form.title.trim(),
+          deliveryMode: form.deliveryMode,
+          locationRoom: form.deliveryMode === 'physical' ? form.locationRoom.trim() : '',
+          scheduleTimeZone: form.scheduleTimeZone || editing.scheduleTimeZone || ORG_DEFAULT_TIME_ZONE,
+          ...(!isSingleEdit
+            ? {
+                recurrenceAnchorMode: resolvedAnchorMode,
+                recurrenceAnchorTimeZone: form.scheduleTimeZone || editing.scheduleTimeZone || ORG_DEFAULT_TIME_ZONE,
+              }
+            : {}),
+          ...(cleanUrl !== existingResolvedLink || !isSingleEdit ? { meetingLink: cleanUrl } : {}),
+        };
+
+        const res = await fetch('/.netlify/functions/class-schedules', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+            ...getDatabaseHeaders(),
+          },
+          body: JSON.stringify(patchBody),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error || 'Unable to update class session.');
+        }
+
+        const changedCount = Number(data?.changed ?? 1);
+        const conflictedCount = Number(data?.conflictedCount ?? 0);
+        if (conflictedCount > 0) {
+          toast.info(
+            `Updated ${changedCount} session(s); ${conflictedCount} slot(s) quarantined due to scheduling conflicts.`
+          );
+        } else {
+          toast.success(
+            isSingleEdit
+              ? 'Class session updated and synced to student portals.'
+              : `Updated ${changedCount} upcoming session${changedCount === 1 ? '' : 's'} in this schedule series.`
+          );
+        }
+        setEditing(null);
+        await load();
+        return;
+      }
 
       if (editScope === 'SINGLE' || !editing.scheduleGroupId) {
         const existingDefault = String(editing.defaultMeetingLink || '').trim();
@@ -1262,6 +1474,7 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
           meetingLink: cleanUrl,
           linkSource: isCustomLink ? 'CUSTOM_OVERRIDE' : 'INHERITED',
           platform: form.deliveryMode === 'online' ? linkCheck.platform : 'In-Person',
+          scheduleTimeZone: form.scheduleTimeZone || ORG_DEFAULT_TIME_ZONE,
           updatedAt: serverTimestamp(),
           editedBy: actorUid,
           updatedByUid: actorUid,
@@ -1301,6 +1514,9 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
             meetingLink: cleanUrl,
             defaultMeetingLink: cleanUrl,
             platform: form.deliveryMode === 'online' ? linkCheck.platform : 'In-Person',
+            scheduleTimeZone: form.scheduleTimeZone || ORG_DEFAULT_TIME_ZONE,
+            recurrenceAnchorMode: resolvedAnchorMode,
+            recurrenceAnchorTimeZone: form.scheduleTimeZone || ORG_DEFAULT_TIME_ZONE,
             updatedAt: serverTimestamp(),
             editedBy: actorUid,
             updatedByUid: actorUid,
@@ -2612,10 +2828,81 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                           weeks: Math.max(1, Math.min(52, Number(e.target.value) || 8)),
                         }))
                       }
-                      className="w-28 min-h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-bold text-center"
+                      className="w-28 min-h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-bold text-center tabular-nums"
                     />
                   </div>
                 )}
+
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 flex items-center gap-1 mb-1">
+                        <Globe size={12} className="text-brand-red" />
+                        <span>Scheduling Time Zone</span>
+                      </label>
+                      <select
+                        value={createForm.scheduleTimeZone}
+                        onChange={(e) =>
+                          setCreateForm((prev) => ({
+                            ...prev,
+                            scheduleTimeZone: e.target.value,
+                          }))
+                        }
+                        className="w-full min-h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-bold"
+                      >
+                        {tzOptions.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 flex items-center gap-1 mb-1">
+                        <Clock3 size={12} className="text-brand-red" />
+                        <span>Recurring Clock Anchor</span>
+                      </label>
+                      {createForm.scheduleLevel === 'school' ? (
+                        <div className="min-h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/70 px-3 py-2 text-[11px] font-semibold text-slate-700 dark:text-slate-300 flex items-center">
+                          Locked to Tutor / Cohort Clock ({createForm.scheduleTimeZone})
+                        </div>
+                      ) : (
+                        <select
+                          value={createForm.recurrenceAnchorMode}
+                          onChange={(e) =>
+                            setCreateForm((prev) => ({
+                              ...prev,
+                              recurrenceAnchorMode: e.target.value as RecurrenceAnchorMode,
+                            }))
+                          }
+                          className="w-full min-h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-bold"
+                        >
+                          <option value="TUTOR_LOCAL_TIME">Tutor Local Time across DST</option>
+                          <option value="STUDENT_LOCAL_TIME">Student / Parent Local Time across DST</option>
+                        </select>
+                      )}
+                    </div>
+                  </div>
+
+                  {createForm.recurring && createForm.startDate && createForm.startTime && (() => {
+                    const watchTz =
+                      createForm.scheduleTimeZone === 'Africa/Lagos' ? 'Europe/London' : 'Africa/Lagos';
+                    const dstPreview = previewAnchorDstTransitions({
+                      startDate: createForm.startDate,
+                      startTime: createForm.startTime,
+                      endTime: createForm.endTime,
+                      anchorTimeZone: createForm.scheduleTimeZone || ORG_DEFAULT_TIME_ZONE,
+                      otherTimeZone: watchTz,
+                      weeks: createForm.weeks || 8,
+                    });
+                    return dstPreview.hasDstShift ? (
+                      <div className="rounded-xl border border-amber-300/80 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200">
+                        <span className="font-bold">DST Shift Preview:</span> {dstPreview.summary}
+                      </div>
+                    ) : null;
+                  })()}
+                </div>
               </div>
 
               {/* 4. Delivery Mode (Online vs Physical) & Meeting Link / Venue */}
@@ -3134,6 +3421,55 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                             </button>
                           );
                         })}
+                        {(row.status === 'ABSENT' || row.status === 'EXCUSED') && (
+                          <>
+                            <select
+                              value={
+                                row.absenceReasonCode ||
+                                (row.status === 'EXCUSED' ? 'STUDENT_EXCUSED' : 'STUDENT_NO_SHOW')
+                              }
+                              onChange={(e) =>
+                                setAttendanceRoster((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? {
+                                          ...item,
+                                          absenceReasonCode: e.target.value as AbsenceReasonCode,
+                                        }
+                                      : item
+                                  )
+                                )
+                              }
+                              className="h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-[11px] font-semibold"
+                            >
+                              {Object.entries(ABSENCE_REASON_LABELS).map(([k, lbl]) => (
+                                <option key={k} value={k}>
+                                  {lbl}
+                                </option>
+                              ))}
+                            </select>
+                            <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(row.sameWeekReplacementRequested)}
+                                onChange={(e) =>
+                                  setAttendanceRoster((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? {
+                                            ...item,
+                                            sameWeekReplacementRequested: e.target.checked,
+                                          }
+                                        : item
+                                    )
+                                  )
+                                }
+                                className="rounded border-slate-300 text-[#B91C1C]"
+                              />
+                              <span>Same-week recovery</span>
+                            </label>
+                          </>
+                        )}
                         <input
                           type="text"
                           value={row.notes}
@@ -3330,6 +3666,48 @@ export const StaffClassSchedulesManager: React.FC<Props> = ({
                   className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs font-bold"
                 />
               </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 block mb-1">
+                  Scheduling Time Zone
+                </label>
+                <select
+                  value={form.scheduleTimeZone}
+                  onChange={(e) => setForm({ ...form, scheduleTimeZone: e.target.value })}
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs font-bold"
+                >
+                  {tzOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {editScope !== 'SINGLE' && editing.scheduleGroupId && (
+                <div>
+                  <label className="text-[11px] font-bold text-slate-600 dark:text-slate-400 block mb-1">
+                    Recurring Clock Anchor
+                  </label>
+                  {editing.schoolId || String(editing.targetType || '').toUpperCase() === 'SCHOOL' ? (
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/70 px-2.5 py-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      Locked to Tutor / Cohort Clock
+                    </div>
+                  ) : (
+                    <select
+                      value={form.recurrenceAnchorMode}
+                      onChange={(e) =>
+                        setForm({ ...form, recurrenceAnchorMode: e.target.value as RecurrenceAnchorMode })
+                      }
+                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs font-bold"
+                    >
+                      <option value="TUTOR_LOCAL_TIME">Tutor Local Time</option>
+                      <option value="STUDENT_LOCAL_TIME">Student / Parent Local Time</option>
+                    </select>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="space-y-2">

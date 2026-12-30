@@ -975,9 +975,18 @@ export function isHistoricalOrNonBillableProgrammeEntry(
     (Boolean(entryName) && activeNameSet.has(entryName));
 
   // If the learner has an explicit current programme assigned and this entry does NOT match it
-  // and has an old session end date in the past, treat it as historical.
+  // and has an old session end date in the past without an active future renewal/due date, treat it as historical.
   const endDate = parseDateSafe(entry.sessionEndAt || entry.endDate);
-  if (endDate && endDate.getTime() < now.getTime() && !matchesCurrentProgramme) {
+  const renewedDate = parseDateSafe(
+    entry.renewedUntil ||
+      entry.paidThrough ||
+      entry.currentPeriodEndAt ||
+      entry.nextDueDate ||
+      entry.validUntil ||
+      entry.paidUntil
+  );
+  const hasFutureRenewal = Boolean(renewedDate && renewedDate.getTime() > now.getTime());
+  if (endDate && endDate.getTime() < now.getTime() && !matchesCurrentProgramme && !hasFutureRenewal) {
     return true;
   }
 

@@ -11,7 +11,7 @@ import {
   type AuthoritativeTutorAllocationDecision,
   type ProgrammeTutorAssignment,
   type ProgrammeTutorEarningRecord,
-} from "./programme-tutor-earnings-core";
+} from "./programme-tutor-earnings-core.ts";
 
 /**
  * Authoritative Firestore service for Programme-Specific Tutor Assignment & Revenue Allocation:
@@ -78,6 +78,9 @@ export interface AllocateProgrammeTutorEarningsInput {
   /** Internal tags used during controlled audited reallocation */
   reallocationGroupId?: string | null;
   reallocationTag?: string | null;
+  /** Non-cash complimentary make-up / same-week recovery guard */
+  isComplimentaryMakeUp?: boolean;
+  sessionBillingKind?: 'STANDARD' | 'SAME_WEEK_MAKEUP' | 'COMPLIMENTARY_MAKEUP' | string | null;
 }
 
 export interface AllocateProgrammeTutorEarningsResult {
@@ -471,8 +474,17 @@ export async function allocateProgrammeTutorEarningsForPayment(
 ): Promise<AllocateProgrammeTutorEarningsResult> {
   const paymentReference = asString(input.paymentReference);
   const paidAmount = roundTwo(Math.max(0, Number(input.paidAmount || 0)));
+  const sessionBillingKind = asString(input.sessionBillingKind).toUpperCase();
+  const paymentSourceUpper = asString(input.paymentSource).toUpperCase();
 
-  if (!paymentReference || paidAmount <= 0) {
+  if (
+    input.isComplimentaryMakeUp === true ||
+    sessionBillingKind === "COMPLIMENTARY_MAKEUP" ||
+    sessionBillingKind === "SAME_WEEK_MAKEUP" ||
+    paymentSourceUpper === "COMPLIMENTARY_MAKEUP_MONTH" ||
+    !paymentReference ||
+    paidAmount <= 0
+  ) {
     return {
       allocated: false,
       alreadyAllocated: false,

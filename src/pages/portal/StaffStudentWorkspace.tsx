@@ -30,6 +30,11 @@ import {
 } from '../../lib/classes';
 import SEO from '../../components/ui/SEO';
 import TutorLearningTracksManager from '../../components/portal/TutorLearningTracksManager';
+import MissedClassBankPanel from '../../components/portal/MissedClassBankPanel';
+import {
+  ABSENCE_REASON_LABELS,
+  type AbsenceReasonCode,
+} from '../../../api/_lib/missed-class-core';
 
 type Student = {
   id: string;
@@ -98,6 +103,8 @@ const StaffStudentWorkspace: React.FC = () => {
   const [form, setForm] = useState({
     date: new Date().toISOString().slice(0, 10),
     status: 'PRESENT',
+    absenceReasonCode: 'STUDENT_NO_SHOW' as AbsenceReasonCode,
+    sameWeekReplacementRequested: false,
     notes: '',
   });
 
@@ -892,7 +899,15 @@ const StaffStudentWorkspace: React.FC = () => {
               <span className="block text-xs font-bold mb-1.5">Status</span>
               <select
                 value={form.status}
-                onChange={(e) => setForm({ ...form, status: e.target.value })}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setForm({
+                    ...form,
+                    status: next,
+                    absenceReasonCode:
+                      next === 'EXCUSED' ? 'STUDENT_EXCUSED' : form.absenceReasonCode,
+                  });
+                }}
                 className="input"
               >
                 <option value="PRESENT">Present</option>
@@ -901,6 +916,40 @@ const StaffStudentWorkspace: React.FC = () => {
                 <option value="EXCUSED">Excused</option>
               </select>
             </label>
+            {(form.status === 'ABSENT' || form.status === 'EXCUSED') && (
+              <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 p-3 bg-slate-50/50 dark:bg-slate-950/30">
+                <label className="block">
+                  <span className="block text-xs font-bold mb-1.5">Missed-Class Classification</span>
+                  <select
+                    value={form.absenceReasonCode}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        absenceReasonCode: e.target.value as AbsenceReasonCode,
+                      })
+                    }
+                    className="input"
+                  >
+                    {Object.entries(ABSENCE_REASON_LABELS).map(([k, lbl]) => (
+                      <option key={k} value={k}>
+                        {lbl}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.sameWeekReplacementRequested}
+                    onChange={(e) =>
+                      setForm({ ...form, sameWeekReplacementRequested: e.target.checked })
+                    }
+                    className="rounded border-slate-300 text-[#B91C1C]"
+                  />
+                  <span>Same-week replacement requested (Mon–Sun recovery window)</span>
+                </label>
+              </div>
+            )}
             <label className="block">
               <span className="block text-xs font-bold mb-1.5">Notes (optional)</span>
               <textarea
@@ -965,6 +1014,8 @@ const StaffStudentWorkspace: React.FC = () => {
           )}
         </section>
       </div>
+
+      <MissedClassBankPanel mode="staff" studentId={student.id} />
 
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-wrap gap-3">
         <Link

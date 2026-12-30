@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { db, auth } from '../../lib/firebase';
 import { PORTAL_BILLING_ROUTES } from '../../lib/portalRoutes';
 import { ParentProgressReportsSection } from '../../components/documents/ParentProgressReportsSection';
+import MissedClassBankPanel from '../../components/portal/MissedClassBankPanel';
 import {
   collection,
   getDocs,
@@ -114,6 +115,7 @@ import {
 } from '../../hooks/usePortalPageState';
 import { billingGet, billingPost, formatNaira } from '../../lib/billing';
 import {
+  filterGenuinePendingParentEnrollmentRequests,
   resolveEarliestPayableDueDate,
   resolveParentDisplayPaymentStatus,
 } from '../../../api/_lib/parent-billing-resolver';
@@ -923,19 +925,28 @@ const ParentDashboard: React.FC<ParentDashboardProps> = ({ viewMode = 'overview'
     });
 
     children.forEach((child) => {
-      const items = itemsByChild.get(child.id) || [];
-      const schoolSponsored = schoolByChild.get(child.id) || [];
-      if (items.length > 0) {
-        const totalDue = items.reduce(
-          (sum: number, fi: any) => (fi.status === 'PAID' ? sum : sum + Number(fi.amount || 0)),
+      const cAny = child as any;
+      const childAliases = Array.from(
+        new Set(
+          [child.id, cAny.studentDocId, cAny.linkedStudentId, cAny.firebaseUid]
+            .map((v) => String(v || '').trim())
+            .filter(Boolean)
+        )
+      );
+      const items = childAliases.flatMap((aid) => itemsByChild.get(aid) || []);
+      const dedupedItems = Array.from(new Map(items.map((fi: any) => [String(fi.id || fi.programId || ''), fi])).values());
+      const schoolSponsored = childAliases.flatMap((aid) => schoolByChild.get(aid) || []);
+      if (dedupedItems.length > 0) {
+        const totalDue = dedupedItems.reduce(
+          (sum: number, fi: any) => (String(fi.status || '').toUpperCase() === 'PAID' ? sum : sum + Math.max(0, Number(fi.amount || 0))),
           0
         );
-        const totalAgreed = items.reduce(
-          (sum: number, fi: any) => sum + Number(fi.contractAmount ?? fi.amount ?? 0),
+        const totalAgreed = dedupedItems.reduce(
+          (sum: number, fi: any) => sum + Math.max(0, Number(fi.contractAmount ?? fi.agreedFee ?? fi.amount ?? 0)),
           0
         );
-        const earliestDueDate = resolveEarliestPayableDueDate(items);
-        const statuses = items.map((fi: any) =>
+        const earliestDueDate = resolveEarliestPayableDueDate(dedupedItems);
+        const statuses = dedupedItems.map((fi: any) =>
           resolveParentDisplayPaymentStatus({
             billingSource: 'PARENT_FUNDED',
             isPaid: String(fi.status || '').toUpperCase() === 'PAID',
@@ -961,7 +972,7 @@ const ParentDashboard: React.FC<ParentDashboardProps> = ({ viewMode = 'overview'
           statusTone = 'upcoming';
         }
         map.set(child.id, {
-          items,
+          items: dedupedItems,
           schoolSponsored,
           totalDue,
           totalAgreed,
@@ -992,10 +1003,21 @@ const ParentDashboard: React.FC<ParentDashboardProps> = ({ viewMode = 'overview'
     return sum;
   }, [familyBillingByChild]);
 
-  const pendingEnrollmentCount = useMemo(
-    () => enrollments.filter((item) => String(item.status || '').toLowerCase() === 'pending').length,
-    [enrollments]
+  const genuinePendingEnrollments = useMemo(
+    () =>
+      filterGenuinePendingParentEnrollmentRequests({
+        requests: enrollments,
+        linkedChildren: children,
+      }),
+    [enrollments, children]
   );
+
+  const genuinePendingEnrollmentIdSet = useMemo(
+    () => new Set(genuinePendingEnrollments.map((item: any) => String(item.id || ''))),
+    [genuinePendingEnrollments]
+  );
+
+  const pendingEnrollmentCount = genuinePendingEnrollments.length;
 
   // Module completion chart data (only real records, zero fabricated points)
   const moduleComparisonData = useMemo(() => {
@@ -2238,6 +2260,10 @@ const ParentDashboard: React.FC<ParentDashboardProps> = ({ viewMode = 'overview'
         </section>
       )}
 
+      {!isChildrenView && children.length > 0 && (
+        <MissedClassBankPanel mode="parent" compact />
+      )}
+
       {/* Sent Tutor Progress Reports (Individualized Official A4 Updates) */}
       {children.length > 0 && (
         <ParentProgressReportsSection
@@ -2270,7 +2296,11 @@ const ParentDashboard: React.FC<ParentDashboardProps> = ({ viewMode = 'overview'
         ) : (
           <div className="divide-y divide-slate-200 dark:divide-slate-800">
             {enrollments.slice(0, 8).map((request) => {
-              const status = String(request.status || 'pending').toLowerCase();
+              const rawStatus = String(request.status || 'pending').toLowerCase();
+              const status =
+                rawStatus === 'pending' && !genuinePendingEnrollmentIdSet.has(String(request.id || ''))
+                  ? 'enrolled'
+                  : rawStatus;
               const dateDisplay = formatDateShort(request.createdAt);
               return (
                 <div
@@ -2300,7 +2330,7 @@ const ParentDashboard: React.FC<ParentDashboardProps> = ({ viewMode = 'overview'
                         </>
                       )}
                     </div>
-                    {status === 'approved' && request.accessCode && (
+                    {(status === 'approved' || status === 'enrolled') && request.accessCode && (
                       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono text-slate-700 dark:text-slate-300">
                         <span>Access Code: <strong>{request.accessCode}</strong></span>
                         {request.username && <span>@{request.username}</span>}
@@ -2308,8 +2338,8 @@ const ParentDashboard: React.FC<ParentDashboardProps> = ({ viewMode = 'overview'
                     )}
                   </div>
                   <div className="inline-flex items-center gap-1.5 font-semibold shrink-0 capitalize">
-                    {status === 'approved' ? (
-                      <CheckCircle2 size={13} className="text-slate-900 dark:text-white" aria-hidden="true" />
+                    {status === 'approved' || status === 'enrolled' ? (
+                      <CheckCircle2 size={13} className="text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                     ) : status === 'rejected' ? (
                       <AlertCircle size={13} className="text-brand-red" aria-hidden="true" />
                     ) : (

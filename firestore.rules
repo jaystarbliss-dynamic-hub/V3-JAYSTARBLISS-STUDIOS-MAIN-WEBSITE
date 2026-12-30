@@ -2168,6 +2168,51 @@ service cloud.firestore {
       allow update, delete: if isAnyAdmin();
     }
 
+    // =========================================================================
+    // MISSED CLASS BANK, COMPLIMENTARY MAKE-UP MONTHS & DST ALERTS (SERVER WRITES ONLY)
+    // =========================================================================
+    function canReadMissedClassRecord(data) {
+      return isAnyAdmin() || (
+        isAuth() && isActiveUserRecord() && (
+          data.get('studentId', '') == request.auth.uid ||
+          (userStudentDocId() != null && data.get('studentId', '') == userStudentDocId()) ||
+          isOwnLearner(data.get('studentId', '')) ||
+          data.get('parentId', '') == request.auth.uid ||
+          (userParentId() != null && data.get('parentId', '') == userParentId()) ||
+          isParentOfStudent(data.get('studentId', '')) ||
+          (isStaffRoleOnly() && (
+            data.get('tutorId', '') == request.auth.uid ||
+            isAssignedStaffToStudent(data.get('studentId', ''))
+          ))
+        )
+      );
+    }
+
+    match /missedClassAllowances/{allowanceId} {
+      allow read: if canReadMissedClassRecord(resource.data);
+      allow write: if false;
+    }
+
+    match /missedClassLedger/{entryId} {
+      allow read: if canReadMissedClassRecord(resource.data);
+      allow write: if false;
+    }
+
+    match /complimentaryMakeUpMonths/{awardId} {
+      allow read: if canReadMissedClassRecord(resource.data);
+      allow write: if false;
+    }
+
+    match /missedClassAuditLogs/{logId} {
+      allow read: if isAnyAdmin();
+      allow write: if false;
+    }
+
+    match /dstNotificationLogs/{logId} {
+      allow read: if isAnyAdmin();
+      allow write: if false;
+    }
+
     match /{document=**} { allow read, write: if false; }
   }
 }

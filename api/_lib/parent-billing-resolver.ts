@@ -393,7 +393,12 @@ export function isNonBillableOrHistoricalProgramme(
   }
 
   // Check if child explicitly lists this programme ID in completedProgramIds / historicalProgramIds
-  const entryProgramId = String(entry.programId || entry.id || "").trim();
+  const isChildSelfCheck = Boolean(child && entry === child);
+  const entryProgramId = String(
+    isChildSelfCheck
+      ? entry.currentBillableProgramId || entry.currentProgramId || entry.programId || ""
+      : entry.programId || entry.id || ""
+  ).trim();
   if (child && entryProgramId) {
     const completedSet = new Set<string>([
       ...(Array.isArray(child.completedProgramIds) ? child.completedProgramIds : []),
@@ -401,7 +406,19 @@ export function isNonBillableOrHistoricalProgramme(
       ...(Array.isArray(child.archivedProgramIds) ? child.archivedProgramIds : []),
     ].map((v) => String(v || "").trim()).filter(Boolean));
     if (completedSet.has(entryProgramId) && entry.isCurrent !== true) {
-      return true;
+      if (isChildSelfCheck) {
+        // Do NOT mark the whole student profile historical if they still have another
+        // uncompleted configured programme in selectedProgramIds or currentBillableProgramId.
+        const selectedIds = Array.isArray(child.selectedProgramIds)
+          ? child.selectedProgramIds.map((v: any) => String(v || "").trim()).filter(Boolean)
+          : [];
+        const hasOtherUncompletedStage = selectedIds.some((sid: string) => !completedSet.has(sid));
+        if (!hasOtherUncompletedStage) {
+          return true;
+        }
+      } else {
+        return true;
+      }
     }
   }
 
@@ -409,7 +426,14 @@ export function isNonBillableOrHistoricalProgramme(
   const endIso = toIsoDateOrNull(entry.sessionEndAt || entry.endDate || entry.expiredAt);
   if (endIso) {
     const endMs = Date.parse(endIso);
-    const renewedIso = toIsoDateOrNull(entry.renewedUntil || entry.paidThrough || entry.currentPeriodEndAt);
+    const renewedIso = toIsoDateOrNull(
+      entry.renewedUntil ||
+        entry.paidThrough ||
+        entry.currentPeriodEndAt ||
+        entry.nextDueDate ||
+        entry.validUntil ||
+        entry.paidUntil
+    );
     const renewedMs = renewedIso ? Date.parse(renewedIso) : NaN;
     const hasActiveRenewal = Number.isFinite(renewedMs) && renewedMs > now.getTime();
     if (Number.isFinite(endMs) && endMs < now.getTime() && !hasActiveRenewal && entry.isCurrent !== true) {
@@ -926,7 +950,14 @@ export function resolveStudentCanonicalBillingItems(params: {
             ""
         ).trim();
         if (!candidateId && !candidateTitle) return false;
-        if (candidateId && (completedIds.has(candidateId) || seenDedupKeys.has(`id:${candidateId.toLowerCase()}`))) {
+        if (
+          candidateId &&
+          (completedIds.has(candidateId) ||
+            seenDedupKeys.has(`pid:${candidateId}`) ||
+            seenDedupKeys.has(`pid:${candidateId.toLowerCase()}`) ||
+            seenDedupKeys.has(`id:${candidateId}`) ||
+            seenDedupKeys.has(`id:${candidateId.toLowerCase()}`))
+        ) {
           return false;
         }
         if (
@@ -968,6 +999,333 @@ export function resolveStudentCanonicalBillingItems(params: {
     complimentaryItems,
     excludedHistoricalCount,
   };
+}
+
+/**
+ * Canonical parent-billing summary totals computed strictly from active parent-payable
+ * programme fee items — NEVER substituting cumulative historical Paystack gateway-inclusive
+ * `payments` totals (`customerTotal`) as Total Programme Fee or Amount Paid!
+ *
+ * Guarantees the accounting identity:
+ *   totalAgreedFees = totalAmountPaid + totalOutstandingBalance (when not overpaid)
+ */
+export interface ParentBillingTotalsSummary {
+  totalAgreedFees: number;
+  totalAmountPaid: number;
+  totalOutstandingBalance: number;
+  progressPercent: number;
+}
+
+export function computeParentBillingTotals(
+  feeItems: Array<Record<string, any>> | null | undefined
+): ParentBillingTotalsSummary {
+  if (!Array.isArray(feeItems) || feeItems.length === 0) {
+    return {
+      totalAgreedFees: 0,
+      totalAmountPaid: 0,
+      totalOutstandingBalance: 0,
+      progressPercent: 0,
+    };
+  }
+
+  let totalAgreedFees = 0;
+  let totalAmountPaid = 0;
+  let totalOutstandingBalance = 0;
+
+  for (const item of feeItems) {
+    if (!item || typeof item !== "object") continue;
+    const source = String(item.billingSource || "").trim().toUpperCase();
+    const billedTo = String(item.billedTo || "").trim().toUpperCase();
+    if (source === "SCHOOL_FUNDED" || billedTo === "SCHOOL") continue;
+
+    const agreedRaw =
+      item.contractAmount !== undefined && item.contractAmount !== null
+        ? Number(item.contractAmount)
+        : item.agreedFee !== undefined && item.agreedFee !== null
+          ? Number(item.agreedFee)
+          : item.feeAmount !== undefined && item.feeAmount !== null
+            ? Number(item.feeAmount)
+            : Number(item.amount || 0);
+    const agreed = Number.isFinite(agreedRaw) && agreedRaw > 0 ? agreedRaw : 0;
+
+    const statusUpper = String(item.status || "").trim().toUpperCase();
+    const isPaid = statusUpper === "PAID" || statusUpper === "EXEMPT" || statusUpper === "COMPLIMENTARY" || item.isPaid === true;
+
+    const rawRemaining =
+      item.remainingBalance !== undefined && item.remainingBalance !== null
+        ? Number(item.remainingBalance)
+        : Number(item.amount || 0);
+    const remaining = isPaid
+      ? 0
+      : Number.isFinite(rawRemaining) && rawRemaining >= 0
+        ? rawRemaining
+        : agreed;
+
+    const rawExplicitPaid = Number(item.amountPaid || 0);
+    const explicitPaid = Number.isFinite(rawExplicitPaid) && rawExplicitPaid > 0 ? rawExplicitPaid : 0;
+    const paidForItem = isPaid
+      ? agreed > 0
+        ? agreed
+        : explicitPaid
+      : explicitPaid > 0
+        ? Math.min(agreed > 0 ? agreed : explicitPaid, explicitPaid)
+        : agreed > 0
+          ? Math.max(0, agreed - remaining)
+          : 0;
+
+    totalAgreedFees += agreed;
+    totalAmountPaid += paidForItem;
+    totalOutstandingBalance += remaining;
+  }
+
+  totalAgreedFees = Number(totalAgreedFees.toFixed(2));
+  totalAmountPaid = Number(totalAmountPaid.toFixed(2));
+  totalOutstandingBalance = Number(totalOutstandingBalance.toFixed(2));
+  const progressPercent =
+    totalAgreedFees > 0
+      ? Math.min(100, Math.max(0, Math.round((totalAmountPaid / totalAgreedFees) * 100)))
+      : totalOutstandingBalance === 0 && feeItems.length > 0
+        ? 100
+        : 0;
+
+  return {
+    totalAgreedFees,
+    totalAmountPaid,
+    totalOutstandingBalance,
+    progressPercent,
+  };
+}
+
+const RESOLVED_OR_INACTIVE_ENROLLMENT_REQUEST_STATUSES = new Set([
+  "APPROVED",
+  "ACTIVE",
+  "ENROLLED",
+  "ACCEPTED",
+  "CONFIRMED",
+  "CONVERTED",
+  "COMPLETED",
+  "PAID",
+  "FULFILLED",
+  "REJECTED",
+  "DECLINED",
+  "CANCELLED",
+  "CANCELED",
+  "WITHDRAWN",
+  "ARCHIVED",
+  "DELETED",
+  "REMOVED",
+  "DISAPPROVED",
+]);
+
+const GENERIC_ENROLLMENT_PLAN_TITLES = new Set([
+  "",
+  "pending programme confirmation",
+  "pending program confirmation",
+  "academy track",
+  "learning track",
+  "general",
+  "standard track",
+  "tbd",
+]);
+
+function normalizeMatchName(val: unknown): string {
+  return String(val || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Filters raw `enrollment_requests` documents so parents ONLY see genuinely pending,
+ * unfulfilled enrollment requests.
+ *
+ * Strictly excludes:
+ *  - Any request already approved, active, enrolled, completed, rejected, cancelled, or deleted.
+ *  - Any request linked via `enrollmentRequestId` / `studentId` to an already-enrolled child.
+ *  - Any stale `pending` onboarding request for a child who is already linked & actively
+ *    enrolled under the same parent (unless it is explicitly an additional-programme request
+ *    for a different programme that the child is not yet enrolled in).
+ */
+export function filterGenuinePendingParentEnrollmentRequests<T extends Record<string, any>>(params: {
+  requests: T[] | null | undefined;
+  linkedChildren: Array<Record<string, any>> | null | undefined;
+  programmeEnrollments?: Array<Record<string, any>> | null | undefined;
+}): T[] {
+  const requests = Array.isArray(params.requests) ? params.requests : [];
+  if (requests.length === 0) return [];
+
+  const children = Array.isArray(params.linkedChildren) ? params.linkedChildren : [];
+  const progEnrs = Array.isArray(params.programmeEnrollments) ? params.programmeEnrollments : [];
+
+  const linkedRequestIds = new Set<string>();
+  const childById = new Map<string, Record<string, any>>();
+  const childByNormName = new Map<string, Record<string, any>>();
+  const childProgramIds = new Map<string, Set<string>>();
+  const childProgramTitles = new Map<string, Set<string>>();
+
+  const registerChildProgram = (cid: string, progId?: unknown, progTitle?: unknown) => {
+    const pid = String(progId || "").trim().toLowerCase();
+    const ptitle = normalizeMatchName(progTitle);
+    if (pid && pid !== "core_program" && pid !== "school_core") {
+      if (!childProgramIds.has(cid)) childProgramIds.set(cid, new Set());
+      childProgramIds.get(cid)!.add(pid);
+    }
+    if (ptitle && !GENERIC_ENROLLMENT_PLAN_TITLES.has(ptitle)) {
+      if (!childProgramTitles.has(cid)) childProgramTitles.set(cid, new Set());
+      childProgramTitles.get(cid)!.add(ptitle);
+    }
+  };
+
+  for (const child of children) {
+    if (!child || typeof child !== "object") continue;
+    const cid = String(child.id || child.studentDocId || child.studentId || "").trim();
+    if (!cid) continue;
+
+    if (child.enrollmentRequestId) {
+      linkedRequestIds.add(String(child.enrollmentRequestId).trim());
+    }
+    [child.id, child.studentDocId, child.linkedStudentId, child.studentId, child.firebaseUid]
+      .map((v) => String(v || "").trim())
+      .filter(Boolean)
+      .forEach((alias) => childById.set(alias, child));
+
+    const normName = normalizeMatchName(child.fullName || child.studentName || child.name);
+    if (normName) childByNormName.set(normName, child);
+
+    [child.currentBillableProgramId, child.currentProgramId, child.programId, child.approvedProgramId].forEach((pid) =>
+      registerChildProgram(cid, pid, undefined)
+    );
+    if (Array.isArray(child.selectedProgramIds)) {
+      child.selectedProgramIds.forEach((pid: any) => registerChildProgram(cid, pid, undefined));
+    }
+    [
+      child.currentBillableProgramTitle,
+      child.currentBillableStageTitle,
+      child.programTitle,
+      child.programName,
+      child.approvedProgramTitle,
+      child.plan,
+      child.track,
+    ].forEach((t) => registerChildProgram(cid, undefined, t));
+
+    if (Array.isArray(child.enrolledPrograms)) {
+      child.enrolledPrograms.forEach((ep: any) => {
+        if (typeof ep === "string") {
+          registerChildProgram(cid, undefined, ep);
+        } else if (ep && typeof ep === "object") {
+          if (ep.enrollmentRequestId) linkedRequestIds.add(String(ep.enrollmentRequestId).trim());
+          registerChildProgram(cid, ep.programId || ep.id, ep.programTitle || ep.programName || ep.title || ep.name);
+        }
+      });
+    }
+  }
+
+  for (const enr of progEnrs) {
+    if (!enr || typeof enr !== "object") continue;
+    if (enr.enrollmentRequestId) linkedRequestIds.add(String(enr.enrollmentRequestId).trim());
+    const enrChildIds = [enr.studentDocId, enr.studentId, enr.childId, enr.studentUid]
+      .map((v) => String(v || "").trim())
+      .filter(Boolean);
+    for (const ecid of enrChildIds) {
+      const matched = childById.get(ecid);
+      const canonicalId = String(matched?.id || ecid);
+      registerChildProgram(canonicalId, enr.programId, enr.programTitle || enr.programName || enr.title);
+    }
+  }
+
+  return requests.filter((req) => {
+    if (!req || typeof req !== "object") return false;
+    if (
+      req.deleted === true ||
+      req.isDeleted === true ||
+      req.archived === true ||
+      req.isArchived === true ||
+      Boolean(req.deletedAt) ||
+      Boolean(req.archivedAt) ||
+      Boolean(req.approvedAt) ||
+      Boolean(req.convertedAt)
+    ) {
+      return false;
+    }
+
+    const reqStatus = String(req.status || req.approvalStatus || req.applicationStatus || "PENDING")
+      .trim()
+      .toUpperCase()
+      .replace(/[\s-]+/g, "_");
+    if (RESOLVED_OR_INACTIVE_ENROLLMENT_REQUEST_STATUSES.has(reqStatus)) {
+      return false;
+    }
+
+    const reqId = String(req.id || "").trim();
+    if (reqId && linkedRequestIds.has(reqId)) {
+      return false;
+    }
+
+    const reqStudentIds = [req.studentId, req.studentDocId, req.childId, req.linkedStudentId]
+      .map((v) => String(v || "").trim())
+      .filter(Boolean);
+    let matchedChild: Record<string, any> | undefined;
+    for (const sid of reqStudentIds) {
+      if (childById.has(sid)) {
+        matchedChild = childById.get(sid);
+        break;
+      }
+    }
+    if (!matchedChild) {
+      const reqName = normalizeMatchName(req.studentName || req.childName || req.fullName);
+      if (reqName) matchedChild = childByNormName.get(reqName);
+    }
+
+    if (!matchedChild) {
+      // Genuine pending request for a child not yet linked/enrolled under this parent
+      return true;
+    }
+
+    const cid = String(matchedChild.id || "").trim();
+    const existingProgIds = childProgramIds.get(cid) || new Set<string>();
+    const existingProgTitles = childProgramTitles.get(cid) || new Set<string>();
+    const childHasActiveProgram = existingProgIds.size > 0 || existingProgTitles.size > 0;
+
+    const reqProgIds = [
+      req.programId,
+      ...(Array.isArray(req.selectedProgramIds) ? req.selectedProgramIds : []),
+    ]
+      .map((v) => String(v || "").trim().toLowerCase())
+      .filter((v) => v && v !== "core_program");
+    const reqProgTitle = normalizeMatchName(req.programTitle || req.programName || req.plan || req.track);
+
+    const matchesExistingProgId = reqProgIds.some((pid) => existingProgIds.has(pid));
+    const matchesExistingProgTitle =
+      Boolean(reqProgTitle) &&
+      !GENERIC_ENROLLMENT_PLAN_TITLES.has(reqProgTitle) &&
+      Array.from(existingProgTitles).some(
+        (existing) => existing === reqProgTitle || existing.includes(reqProgTitle) || reqProgTitle.includes(existing)
+      );
+
+    if (matchesExistingProgId || matchesExistingProgTitle) {
+      return false;
+    }
+
+    if (GENERIC_ENROLLMENT_PLAN_TITLES.has(reqProgTitle) && reqProgIds.length === 0 && childHasActiveProgram) {
+      return false;
+    }
+
+    // If this was an initial child enrollment request (not explicitly flagged as an additional programme
+    // for an existing student) and the child already has an active enrolled programme, the request has
+    // already been fulfilled (e.g. linked/configured via Admin Billing without updating the legacy request doc).
+    const isExplicitAdditionalRequest =
+      req.isAdditionalProgramme === true ||
+      req.isAdditionalProgram === true ||
+      String(req.requestType || "").trim().toLowerCase().includes("additional");
+
+    if (!isExplicitAdditionalRequest && childHasActiveProgram) {
+      return false;
+    }
+
+    return true;
+  });
 }
 
 export { resolveCatalogProgramFee };

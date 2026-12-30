@@ -12,7 +12,12 @@ import {
 } from "../../api/_lib/billing";
 import { FieldValue } from "firebase-admin/firestore";
 import {
+  buildStudentRenewalAlignmentPatch,
+  dedupeAndFilterParentChildren,
   hasStructuredEmbeddedEnrollments,
+  normalizeRenewalAlignmentDate,
+  shouldAlignBillingSubscriptionRecord,
+  shouldAlignProgrammeEnrollmentRecord,
   shouldSynthesizeActiveConfiguredProgramme,
 } from "../../api/_lib/billing-account-hygiene";
 import {
@@ -45,6 +50,7 @@ import {
   type AccountRestrictionRecord,
   type BulkLockTargetInput,
   type RestrictionTargetAccountType,
+  isPaymentRestrictionRecord,
   isRestrictionActiveAt,
 } from "../../api/_lib/restriction-core";
 import {
@@ -2784,36 +2790,107 @@ export const handler: Handler = async event => {
         );
         const parentEmail = String(parentUser.email || parentProfile.email || "").trim().toLowerCase();
 
-        // Strictly load ONLY students whose student doc points to this parentUid
-        const [indByPId, indByPUid, stdByPId, stdByPUid] = await Promise.all([
-          adminDb.collection("individualStudents").where("parentId", "==", parentUid).limit(100).get().catch(() => ({ docs: [] as any[] })),
-          adminDb.collection("individualStudents").where("parentUid", "==", parentUid).limit(100).get().catch(() => ({ docs: [] as any[] })),
+        // Load all students belonging to this parent across canonical linkage fields (matching billing-data parity)
+        const childQueries: Promise<any>[] = [
           adminDb.collection("students").where("parentId", "==", parentUid).limit(100).get().catch(() => ({ docs: [] as any[] })),
           adminDb.collection("students").where("parentUid", "==", parentUid).limit(100).get().catch(() => ({ docs: [] as any[] })),
+          adminDb.collection("students").where("parentUserId", "==", parentUid).limit(100).get().catch(() => ({ docs: [] as any[] })),
+          adminDb.collection("students").where("guardianId", "==", parentUid).limit(100).get().catch(() => ({ docs: [] as any[] })),
+          adminDb.collection("individualStudents").where("parentId", "==", parentUid).limit(100).get().catch(() => ({ docs: [] as any[] })),
+          adminDb.collection("individualStudents").where("parentUid", "==", parentUid).limit(100).get().catch(() => ({ docs: [] as any[] })),
+          adminDb.collection("individualStudents").where("parentUserId", "==", parentUid).limit(100).get().catch(() => ({ docs: [] as any[] })),
+          adminDb.collection("individualStudents").where("guardianId", "==", parentUid).limit(100).get().catch(() => ({ docs: [] as any[] })),
+        ];
+        if (parentEmail) {
+          childQueries.push(
+            adminDb.collection("students").where("parentEmail", "==", parentEmail).limit(100).get().catch(() => ({ docs: [] as any[] })),
+            adminDb.collection("students").where("guardianEmail", "==", parentEmail).limit(100).get().catch(() => ({ docs: [] as any[] })),
+            adminDb.collection("individualStudents").where("parentEmail", "==", parentEmail).limit(100).get().catch(() => ({ docs: [] as any[] })),
+            adminDb.collection("individualStudents").where("guardianEmail", "==", parentEmail).limit(100).get().catch(() => ({ docs: [] as any[] }))
+          );
+        }
+        const explicitLinkedChildIds = Array.from(
+          new Set(
+            [
+              ...(Array.isArray(parentUser.children) ? parentUser.children : []),
+              ...(Array.isArray(parentUser.linkedStudentIds) ? parentUser.linkedStudentIds : []),
+              ...(Array.isArray(parentUser.linkedStudentUids) ? parentUser.linkedStudentUids : []),
+              ...(Array.isArray(parentUser.studentIds) ? parentUser.studentIds : []),
+              ...(Array.isArray(parentProfile.children) ? parentProfile.children : []),
+              ...(Array.isArray(parentProfile.linkedStudentIds) ? parentProfile.linkedStudentIds : []),
+              ...(Array.isArray(parentProfile.linkedStudentUids) ? parentProfile.linkedStudentUids : []),
+              ...(Array.isArray(parentProfile.studentIds) ? parentProfile.studentIds : []),
+            ]
+              .map((entry: any) =>
+                typeof entry === "string"
+                  ? entry.trim()
+                  : String(entry?.studentDocId || entry?.studentId || entry?.id || entry?.uid || "").trim()
+              )
+              .filter(Boolean)
+          )
+        );
+        const [querySnaps, explicitIndSnaps, explicitStdSnaps] = await Promise.all([
+          Promise.all(childQueries),
+          Promise.all(explicitLinkedChildIds.map((cid) => adminDb.collection("individualStudents").doc(cid).get().catch(() => null))),
+          Promise.all(explicitLinkedChildIds.map((cid) => adminDb.collection("students").doc(cid).get().catch(() => null))),
         ]);
 
-        const childMap = new Map<string, any>();
-        for (const colSnap of [stdByPId, stdByPUid, indByPId, indByPUid]) {
+        // Collect candidate student docs across both collections and filter/dedupe through the
+        // canonical hygiene resolver so nameless ghost stubs ("Student / Standard") are strictly
+        // excluded and cross-collection mirrors collapse into one child record.
+        const childCandidates: Array<{
+          docId: string;
+          data: Record<string, any>;
+          sourceCollection?: string;
+          allowExplicitLinkFallback?: boolean;
+        }> = [];
+        for (const colSnap of querySnaps) {
           for (const d of colSnap.docs || []) {
-            const raw = d.data() || {};
-            if (!doesStudentDocBelongToParentStrict(raw, parentUid)) continue;
-            const existing = childMap.get(d.id);
-            const merged = mergeNonEmptyStudentDocs(existing, {
-              ...raw,
-              id: d.id,
+            childCandidates.push({
+              docId: d.id,
+              data: d.data() || {},
+              sourceCollection: d.ref?.parent?.id || "",
+              allowExplicitLinkFallback: false,
             });
-            merged.id = d.id;
-            merged.schoolId = merged.schoolId || "";
-            merged.schoolName = merged.schoolName || "";
-            childMap.set(d.id, merged);
           }
         }
-        const verifiedChildren = Array.from(childMap.values());
+        for (const snap of explicitStdSnaps) {
+          if (snap && snap.exists) {
+            childCandidates.push({
+              docId: snap.id,
+              data: snap.data() || {},
+              sourceCollection: "students",
+              allowExplicitLinkFallback: true,
+            });
+          }
+        }
+        for (const snap of explicitIndSnaps) {
+          if (snap && snap.exists) {
+            childCandidates.push({
+              docId: snap.id,
+              data: snap.data() || {},
+              sourceCollection: "individualStudents",
+              allowExplicitLinkFallback: true,
+            });
+          }
+        }
+
+        const verifiedChildren = dedupeAndFilterParentChildren(childCandidates, {
+          parentUid,
+          parentEmail,
+          mergeDocs: mergeNonEmptyStudentDocs,
+        });
         const verifiedChildIds = verifiedChildren.map((c) => c.id);
         const verifiedChildLookupIds = Array.from(
           new Set(
             verifiedChildren
-              .flatMap((c) => [c.id, String(c.firebaseUid || "").trim()])
+              .flatMap((c) => [
+                c.id,
+                String(c.firebaseUid || "").trim(),
+                String(c.studentDocId || "").trim(),
+                String(c.linkedStudentId || "").trim(),
+                ...(Array.isArray(c._docAliases) ? c._docAliases : []),
+              ])
               .filter(Boolean)
           )
         );
@@ -6963,6 +7040,197 @@ export const handler: Handler = async event => {
       return response(200, {
         reallocated: true,
         ...result,
+      });
+    }
+
+    if (action === "align_active_billing_cycle") {
+      if (!isSuperAdmin) {
+        return response(403, { error: "Only a super administrator can align active billing cycles." });
+      }
+      const targetIso = normalizeRenewalAlignmentDate(body.nextDueDate || body.paidThrough);
+      if (!targetIso) {
+        return response(400, { error: "A valid renewal due date (YYYY-MM-DD) is required." });
+      }
+      const targetParentId = String(body.parentId || "").trim();
+      const reason = String(
+        body.reason || `Administrative billing cycle alignment — all active learners marked paid through ${targetIso.slice(0, 10)}`
+      ).trim();
+      const nowIso = new Date().toISOString();
+
+      const [indSnap, stdSnap, enrSnap, subSnap, restSnap] = await Promise.all([
+        adminDb.collection("individualStudents").limit(1000).get().catch(() => ({ docs: [] as any[] })),
+        adminDb.collection("students").limit(1000).get().catch(() => ({ docs: [] as any[] })),
+        adminDb.collection("programme_enrollments").limit(1000).get().catch(() => ({ docs: [] as any[] })),
+        adminDb.collection("billingSubscriptions").limit(1000).get().catch(() => ({ docs: [] as any[] })),
+        adminDb.collection("accountRestrictions").where("status", "==", "ACTIVE").limit(500).get().catch(() => ({ docs: [] as any[] })),
+      ]);
+
+      const matchesParentScope = (raw: any): boolean => {
+        if (!targetParentId) return true;
+        const refs = [raw?.parentId, raw?.parentUid, raw?.parentUserId, raw?.guardianId, raw?.linkedParentUid]
+          .map((v) => String(v || "").trim())
+          .filter(Boolean);
+        return refs.includes(targetParentId);
+      };
+
+      const commitOps: Array<() => Promise<unknown>> = [];
+      const touchedStudentIds = new Set<string>();
+      const touchedParentIds = new Set<string>(targetParentId ? [targetParentId] : []);
+      let updatedStudents = 0;
+      let updatedEnrollments = 0;
+      let updatedSubscriptions = 0;
+      let liftedRestrictions = 0;
+      let skippedGhostStubs = 0;
+
+      const processStudentCollection = (colName: "individualStudents" | "students", docs: any[]) => {
+        for (const d of docs) {
+          const raw = d.data() || {};
+          if (!matchesParentScope(raw)) continue;
+          const result = buildStudentRenewalAlignmentPatch(raw, targetIso, decoded.uid, nowIso);
+          if (result.skip || !("patch" in result)) {
+            if (result.skip && result.reason === "ghost_or_nameless") skippedGhostStubs += 1;
+            continue;
+          }
+          updatedStudents += 1;
+          touchedStudentIds.add(d.id);
+          if (raw.firebaseUid) touchedStudentIds.add(String(raw.firebaseUid).trim());
+          if (raw.studentDocId) touchedStudentIds.add(String(raw.studentDocId).trim());
+          const pId = String(raw.parentId || raw.parentUid || raw.parentUserId || raw.guardianId || "").trim();
+          if (pId) touchedParentIds.add(pId);
+          const patch = result.patch;
+          commitOps.push(() => adminDb.collection(colName).doc(d.id).set(patch, { merge: true }));
+        }
+      };
+
+      processStudentCollection("individualStudents", indSnap.docs || []);
+      processStudentCollection("students", stdSnap.docs || []);
+
+      for (const d of enrSnap.docs || []) {
+        const raw = d.data() || {};
+        if (!shouldAlignProgrammeEnrollmentRecord(raw)) continue;
+        if (targetParentId) {
+          const sid = String(raw.studentDocId || raw.studentId || raw.studentUid || "").trim();
+          if (!matchesParentScope(raw) && !touchedStudentIds.has(sid)) continue;
+        }
+        updatedEnrollments += 1;
+        const pId = String(raw.parentId || raw.parentUid || "").trim();
+        if (pId) touchedParentIds.add(pId);
+        commitOps.push(() =>
+          adminDb.collection("programme_enrollments").doc(d.id).set(
+            {
+              paymentStatus: "PAID",
+              status: "ACTIVE",
+              remainingBalance: 0,
+              paidThrough: targetIso,
+              nextDueDate: targetIso,
+              billingCycleAlignedAt: nowIso,
+              billingCycleAlignedBy: decoded.uid,
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          )
+        );
+      }
+
+      for (const d of subSnap.docs || []) {
+        const raw = d.data() || {};
+        if (!shouldAlignBillingSubscriptionRecord(raw)) continue;
+        if (targetParentId) {
+          const sid = String(raw.studentId || raw.accountId || "").trim();
+          if (!matchesParentScope(raw) && !touchedStudentIds.has(sid) && String(raw.accountId || "").trim() !== targetParentId) {
+            continue;
+          }
+        }
+        updatedSubscriptions += 1;
+        commitOps.push(() =>
+          adminDb.collection("billingSubscriptions").doc(d.id).set(
+            {
+              status: "ACTIVE",
+              remainingBalance: 0,
+              currentPeriodEndAt: targetIso,
+              nextDueAt: targetIso,
+              nextDueDate: targetIso,
+              billingCycleAlignedAt: nowIso,
+              billingCycleAlignedBy: decoded.uid,
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          )
+        );
+      }
+
+      for (const d of restSnap.docs || []) {
+        const raw = d.data() as AccountRestrictionRecord;
+        if (!isPaymentRestrictionRecord(raw)) continue;
+        if (targetParentId) {
+          const tId = String(raw.targetAccountId || "").trim();
+          if (tId !== targetParentId && !touchedStudentIds.has(tId)) continue;
+        }
+        liftedRestrictions += 1;
+        commitOps.push(() =>
+          adminDb.collection("accountRestrictions").doc(d.id).set(
+            {
+              status: "LIFTED",
+              liftedAt: nowIso,
+              liftedByUid: decoded.uid,
+              liftedByName: actorName,
+              unlockReason: reason,
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          )
+        );
+      }
+
+      for (const pUid of touchedParentIds) {
+        commitOps.push(async () => {
+          const uRef = adminDb.collection("users").doc(pUid);
+          const uSnap = await uRef.get().catch(() => null);
+          if (!uSnap || !uSnap.exists) return;
+          await uRef.set(
+            {
+              billing: {
+                status: "CLEAR",
+                remainingBalance: 0,
+                paidThrough: targetIso,
+                nextDueDate: targetIso,
+                updatedAt: nowIso,
+              },
+            },
+            { merge: true }
+          );
+        });
+      }
+
+      // Execute updates in bounded concurrent batches
+      for (let i = 0; i < commitOps.length; i += 25) {
+        await Promise.all(commitOps.slice(i, i + 25).map((fn) => fn()));
+      }
+
+      await adminDb.collection("adminAuditLogs").add({
+        action: "ALIGN_ACTIVE_BILLING_CYCLE",
+        actorUid: decoded.uid,
+        actorEmail: email,
+        actorName,
+        targetParentId: targetParentId || null,
+        nextDueDate: targetIso,
+        reason,
+        updatedStudents,
+        updatedEnrollments,
+        updatedSubscriptions,
+        liftedRestrictions,
+        skippedGhostStubs,
+        createdAt: nowIso,
+      }).catch(() => undefined);
+
+      return response(200, {
+        aligned: true,
+        nextDueDate: targetIso,
+        updatedStudents,
+        updatedEnrollments,
+        updatedSubscriptions,
+        liftedRestrictions,
+        skippedGhostStubs,
       });
     }
 

@@ -280,3 +280,24 @@ test('coding-lab-media server function never falls back to Firestore settings/cl
   assert.ok(mediaSrc.includes('process.env.CLOUDINARY_API_KEY'));
   assert.ok(mediaSrc.includes('process.env.CLOUDINARY_API_SECRET'));
 });
+
+test('missed-class bank and DST notification collections enforce scoped reads and deny all client writes', () => {
+  for (const header of [
+    'match /missedClassAllowances/{allowanceId} {',
+    'match /missedClassLedger/{entryId} {',
+    'match /complimentaryMakeUpMonths/{awardId} {',
+  ]) {
+    const block = extractMatchBlock(rules, header);
+    assert.ok(block.includes('canReadMissedClassRecord(resource.data)'), `${header} must use canReadMissedClassRecord`);
+    assert.ok(block.includes('allow write: if false;'), `${header} must deny all client writes`);
+  }
+
+  for (const header of [
+    'match /missedClassAuditLogs/{logId} {',
+    'match /dstNotificationLogs/{logId} {',
+  ]) {
+    const block = extractMatchBlock(rules, header);
+    assert.ok(block.includes('allow read: if isAnyAdmin();'), `${header} must restrict reads to admins`);
+    assert.ok(block.includes('allow write: if false;'), `${header} must deny all client writes`);
+  }
+});

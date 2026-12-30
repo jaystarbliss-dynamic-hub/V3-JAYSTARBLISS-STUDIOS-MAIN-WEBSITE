@@ -14,19 +14,19 @@ import {
   ORG_DEFAULT_TIME_ZONE,
   isValidIanaTimeZone,
   projectScheduleToViewerTimeZone,
-  type ScheduleTimeFields,
-} from "./timezone-core";
+} from "./timezone-core.ts";
 import {
   isConflictedSchedule,
   isScheduleActiveEligible,
-  type ScheduleRecordLike,
-} from "./schedule-link-planner";
+} from "./schedule-link-planner.ts";
 
 export type ScheduleNotificationKind =
   | "CONFIRMATION"
   | "REMINDER"
   | "CANCELLATION"
   | "RESCHEDULED"
+  | "TIME_ANCHOR_SHIFT"
+  | "DST_TRANSITION"
   | "CONFLICT_ADMIN_ALERT";
 
 export interface ScheduleNotificationEligibility {
@@ -66,7 +66,7 @@ export function buildScheduleNotificationDedupeId(
  * Authoritative guard deciding whether a schedule notification/reminder may be sent.
  */
 export function evaluateScheduleNotificationEligibility(
-  schedule: ScheduleRecordLike & {
+  schedule: Record<string, any> & {
     id?: string;
     date?: string;
     startTime?: string;
@@ -78,7 +78,7 @@ export function evaluateScheduleNotificationEligibility(
   },
   recipientId: string,
   kind: ScheduleNotificationKind,
-  now: Date = new Date()
+  _now: Date = new Date()
 ): ScheduleNotificationEligibility {
   const scheduleId = String(schedule.id || "unknown");
   const revToken =
@@ -96,8 +96,8 @@ export function evaluateScheduleNotificationEligibility(
     };
   }
 
-  if (kind === "CONFIRMATION" || kind === "REMINDER") {
-    if (!isScheduleActiveEligible(schedule, now)) {
+  if (kind === "CONFIRMATION" || kind === "REMINDER" || kind === "TIME_ANCHOR_SHIFT" || kind === "DST_TRANSITION") {
+    if (!isScheduleActiveEligible(schedule)) {
       return {
         eligible: false,
         reason: isConflictedSchedule(schedule)
@@ -156,7 +156,7 @@ export function evaluateScheduleNotificationEligibility(
  * Formats a schedule notification or email summary in the recipient's effective IANA time zone.
  */
 export function formatScheduleNotificationContent(
-  schedule: ScheduleTimeFields & {
+  schedule: Record<string, any> & {
     id?: string;
     title?: string;
     programTitle?: string;
@@ -198,6 +198,12 @@ export function formatScheduleNotificationContent(
   } else if (kind === "RESCHEDULED") {
     subject = `Class Rescheduled: ${title}`;
     summaryLine = `"${title}" originally scheduled for ${localLine} has been rescheduled.${sourceNote}`;
+  } else if (kind === "TIME_ANCHOR_SHIFT") {
+    subject = `Class Time Anchor Updated: ${title}`;
+    summaryLine = `Updated timetable time for "${title}": ${localLine}.${sourceNote}`;
+  } else if (kind === "DST_TRANSITION") {
+    subject = `Class Time Adjustment Notice: ${title}`;
+    summaryLine = `Upcoming seasonal daylight-saving time change adjusts "${title}" to ${localLine}.${sourceNote}`;
   } else if (kind === "CONFLICT_ADMIN_ALERT") {
     subject = `Scheduling Conflict Requires Review: ${title}`;
     summaryLine = `Action required: "${title}" (${localLine}) has a scheduling conflict.${sourceNote}`;

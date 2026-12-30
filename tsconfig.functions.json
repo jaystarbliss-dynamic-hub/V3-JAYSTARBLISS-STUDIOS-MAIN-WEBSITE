@@ -61,7 +61,19 @@
     "netlify/functions/paystack-webhook.ts",
     "netlify/functions/payment-due-reminders.mts",
     "netlify/functions/tutor-subject-review.ts",
-    "api/_lib/series-billing-progression.ts"
+    "netlify/functions/schedule-timezone-alerts.mts",
+    "netlify/functions/academic-attendance.ts",
+    "netlify/functions/missed-class-admin.ts",
+    "api/_lib/series-billing-progression.ts",
+    "api/_lib/timezone-core.ts",
+    "api/_lib/dst-alert-core.ts",
+    "api/_lib/schedule-lifecycle-notifications.ts",
+    "api/_lib/schedule-notification-helper.ts",
+    "api/_lib/schedule-conflict-core.ts",
+    "api/_lib/schedule-conflict-service.ts",
+    "api/_lib/missed-class-core.ts",
+    "api/_lib/missed-class-service.ts",
+    "api/_lib/programme-tutor-earnings-service.ts"
   ],
   "exclude": [
     "node_modules"

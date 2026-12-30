@@ -66,7 +66,7 @@ test('firebase.json registers storage.rules alongside firestore rules', () => {
 });
 
 test('legalDocuments publishes canonical domain, privacy contact, full NDPA/Terms/Cookie/Refund structure', () => {
-  assert.equal(LEGAL_POLICY_VERSION, '2026.1');
+  assert.equal(LEGAL_POLICY_VERSION, '2026.2');
   assert.ok(LEGAL_EFFECTIVE_DATE.length > 0);
   assert.equal(CANONICAL_LEGAL_IDENTITY.canonicalDomain, 'https://jaystarblissstudios.com');
   assert.equal(CANONICAL_LEGAL_IDENTITY.privacyEmail, 'privacy@jaystarblissstudios.com');
@@ -81,10 +81,14 @@ test('legalDocuments publishes canonical domain, privacy contact, full NDPA/Term
   assert.match(privacyText, /NDPA/i);
   assert.match(privacyText, /privacy@jaystarblissstudios\.com/i);
   assert.match(privacyText, /opt-in/i);
+  assert.match(privacyText, /Missed Class Bank/i);
 
   const termsSections = buildTermsOfServiceSections(resolved);
   assert.equal(termsSections.length, 21);
   assert.equal(SUPPLEMENTARY_LEGAL_SCHEDULES.length, 5);
+  const schedulesText = JSON.stringify(SUPPLEMENTARY_LEGAL_SCHEDULES);
+  assert.match(schedulesText, /Complimentary Make-Up Month/i);
+  assert.match(schedulesText, /counsel review/i);
 
   const cookieSections = buildCookiePolicySections(resolved);
   assert.ok(cookieSections.length >= 4);
@@ -95,6 +99,7 @@ test('legalDocuments publishes canonical domain, privacy contact, full NDPA/Term
   const refundText = JSON.stringify(refundSections);
   assert.match(refundText, /7\s*(calendar\s*)?days/i);
   assert.match(refundText, /Paystack/i);
+  assert.match(refundText, /non-cash/i);
 
   assert.ok(THIRD_PARTY_PROCESSORS.length >= 7);
   assert.ok(DATA_RETENTION_SCHEDULE.length >= 8);

@@ -35,6 +35,11 @@ import {
   loadMonthlyEmailUsage,
   recordMonthlyEmailUsageOutcome,
 } from "./email-quota.ts";
+import {
+  evaluateScheduleNotificationEligibility,
+  formatScheduleNotificationContent,
+  type ScheduleNotificationKind,
+} from "./schedule-notification-helper.ts";
 
 export { resolveDeliverableEmail, isSyntheticOrPlaceholderEmail };
 
@@ -3194,4 +3199,276 @@ export async function sendNewsletterWelcomeEmail(params: {
       ...templateParams,
     },
   });
+}
+
+// =============================================================================
+// WORKSTREAM D & H: SCHEDULE TIME-ZONE / DST ADJUSTMENT & LIFECYCLE EMAILS
+// =============================================================================
+
+export async function sendClassTimezoneAdjustmentEmail(params: {
+  to: string;
+  recipientUid?: string | null;
+  recipientName: string;
+  recipientRole: "parent" | "student" | "tutor" | "school" | string;
+  scheduleId: string;
+  scheduleGroupId: string;
+  classTitle: string;
+  programName: string;
+  studentName?: string;
+  tutorName?: string;
+  previousDateLabel: string;
+  previousLocalTimeRange: string;
+  newDateLabel: string;
+  newLocalTimeRange: string;
+  anchorTimeZone: string;
+  anchorLocalTimeRange: string;
+  recipientTimeZone: string;
+  portalPath?: string;
+  idempotencyKey: string;
+  fetchImpl?: typeof fetch;
+  dbOverride?: EmailDeliveryDbLike | null;
+}) {
+  const resolvedTpl = await resolveAdminConfiguredTemplate("class_timezone_adjustment", params.dbOverride);
+  const title = `Class Time Adjustment Notice: ${params.classTitle}`;
+  const greetingName = params.recipientName || "Valued Member";
+
+  const templateParams: BrandedEmailTemplateParams = {
+    title,
+    eyebrow: resolvedTpl.eyebrow || "SCHEDULE TIME-ZONE NOTICE",
+    layoutVariant: resolvedTpl.layoutVariant || "transactional_minimal",
+    heroImageUrl: resolvedTpl.heroImageUrl,
+    heroImageAlt: resolvedTpl.heroImageAlt,
+    accentColor: resolvedTpl.accentColor || "#B91C1C",
+    statusTone: "warning",
+    previewText: `${params.classTitle}: local start time shifts to ${params.newLocalTimeRange} starting ${params.newDateLabel}.`,
+    greeting: `Dear ${greetingName},`,
+    messageLines: [
+      `Due to a seasonal daylight-saving clock change, upcoming sessions for ${params.classTitle} (${params.programName}) will start at a shifted local time in your time zone (${params.recipientTimeZone}).`,
+      `Your previous local slot was ${params.previousLocalTimeRange}. Starting ${params.newDateLabel}, your local class time becomes ${params.newLocalTimeRange}, while the anchored programme schedule stays fixed at ${params.anchorLocalTimeRange}.`,
+      "Please check your portal schedule before joining your next session.",
+    ],
+    highlightBox: {
+      title: "Updated Local Timetable Details",
+      items: [
+        { label: "Class / Programme", value: `${params.classTitle} (${params.programName})` },
+        ...(params.studentName ? [{ label: "Learner", value: params.studentName }] : []),
+        ...(params.tutorName ? [{ label: "Assigned Tutor", value: params.tutorName }] : []),
+        { label: "Previous Local Time", value: `${params.previousLocalTimeRange}` },
+        { label: "New Local Time", value: `${params.newLocalTimeRange} (${params.recipientTimeZone})` },
+        { label: "Effective From", value: params.newDateLabel },
+        { label: "Anchored Reference", value: params.anchorLocalTimeRange },
+      ],
+    },
+    cta: {
+      text: resolvedTpl.ctaText || "View Updated Timetable",
+      url: sanitizeSafeUrl(params.portalPath || "/portal"),
+    },
+    footerNote:
+      resolvedTpl.footerNote ||
+      "This mandatory timetable adjustment notice ensures you never miss a live class during seasonal clock changes.",
+  };
+
+  return sendResendEmail({
+    to: params.to,
+    subject: `[Jaystarbliss Studios] ${title}`,
+    html: buildBrandedEmailHtml(templateParams),
+    text: buildPlainTextEmail(templateParams),
+    category: "schedule_change",
+    priority: 1,
+    recipientUid: params.recipientUid || null,
+    recipientRole: String(params.recipientRole || "student").toLowerCase(),
+    idempotencyKey: params.idempotencyKey,
+    templateKey: resolvedTpl.id || "class_timezone_adjustment",
+    templateName: resolvedTpl.name || "Class Time-Zone & DST Clock Shift Alert",
+    retryTemplateData: {
+      template: "branded_notice",
+      ...templateParams,
+    },
+    fetchImpl: params.fetchImpl,
+    dbOverride: params.dbOverride,
+  });
+}
+
+export interface ScheduleLifecycleRecipient {
+  uid?: string | null;
+  name: string;
+  email?: string | null;
+  role: "parent" | "student" | "tutor" | "school";
+  timeZone?: string | null;
+  portalPath?: string;
+}
+
+/**
+ * Dispatches mandatory schedule lifecycle notifications (portal + email) individually
+ * for confirmed sessions, cancellations, reschedules, and anchor/time changes.
+ * Non-fatal: individual recipient delivery issues never break schedule mutations.
+ */
+export async function sendScheduleLifecycleNotificationEmail(params: {
+  schedule: Record<string, any>;
+  kind: ScheduleNotificationKind;
+  recipients: ScheduleLifecycleRecipient[];
+  reason?: string;
+  replacementSummary?: string;
+  revisionToken?: string;
+  dbOverride?: EmailDeliveryDbLike | null;
+  fetchImpl?: typeof fetch;
+}): Promise<{ dispatchedCount: number; skippedCount: number }> {
+  let dispatchedCount = 0;
+  let skippedCount = 0;
+  const seenRecipientKeys = new Set<string>();
+  const now = new Date();
+  const scheduleId = String(params.schedule?.id || "schedule");
+
+  for (const recipient of params.recipients || []) {
+    const emailCheck = validateRecipientEmail(recipient.email);
+    const dedupeIdentity =
+      (recipient.uid && String(recipient.uid).trim()) ||
+      (emailCheck.normalized && emailCheck.normalized) ||
+      "";
+    if (!dedupeIdentity || seenRecipientKeys.has(dedupeIdentity.toLowerCase())) {
+      skippedCount += 1;
+      continue;
+    }
+    seenRecipientKeys.add(dedupeIdentity.toLowerCase());
+
+    const elig = evaluateScheduleNotificationEligibility(
+      params.schedule,
+      dedupeIdentity,
+      params.kind,
+      now
+    );
+    if (!elig.eligible) {
+      skippedCount += 1;
+      continue;
+    }
+
+    const formatted = formatScheduleNotificationContent(
+      params.schedule,
+      recipient.timeZone,
+      dedupeIdentity,
+      params.kind
+    );
+    const rev = params.revisionToken
+      ? `_${String(params.revisionToken).replace(/[^a-zA-Z0-9_-]/g, "_")}`
+      : "";
+    const dedupeKey = `${elig.dedupeKey}${rev}`;
+
+    const portalPath =
+      recipient.portalPath ||
+      (recipient.role === "tutor"
+        ? "/portal/staff"
+        : recipient.role === "parent"
+        ? "/portal/parent"
+        : recipient.role === "school"
+        ? "/portal/school"
+        : "/portal/student");
+
+    const title = String(params.schedule?.title || params.schedule?.programName || "Class Session").trim();
+    const extraLine = params.replacementSummary
+      ? `New schedule details: ${params.replacementSummary}.`
+      : params.reason
+      ? `Details: ${params.reason}`
+      : "";
+
+    const bodyLines = [
+      formatted.summaryLine,
+      ...(extraLine ? [extraLine] : []),
+      "All dates and times above are displayed in your local portal time zone.",
+    ];
+
+    if (recipient.uid) {
+      await createPortalNotification({
+        recipientId: String(recipient.uid),
+        title: formatted.subject,
+        message: [formatted.summaryLine, extraLine].filter(Boolean).join(" "),
+        type: "schedule_change",
+        category: "schedule_change",
+        actionUrl: portalPath,
+        actionText: "Open Class Schedule",
+        notificationDocId: dedupeKey,
+        sendEmail: false,
+        data: {
+          scheduleId,
+          scheduleGroupId: params.schedule?.scheduleGroupId || null,
+          kind: params.kind,
+          recipientTimeZone: formatted.recipientTimeZone,
+        },
+        dbOverride: params.dbOverride,
+      }).catch(() => null);
+    }
+
+    if (emailCheck.valid && emailCheck.normalized) {
+      const templateParams: BrandedEmailTemplateParams = {
+        title: formatted.subject,
+        eyebrow:
+          params.kind === "CANCELLATION"
+            ? "CLASS CANCELLED"
+            : params.kind === "RESCHEDULED"
+            ? "CLASS RESCHEDULED"
+            : params.kind === "CONFIRMATION"
+            ? "CLASS CONFIRMED"
+            : "TIMETABLE UPDATE",
+        layoutVariant: "transactional_minimal",
+        statusTone:
+          params.kind === "CANCELLATION"
+            ? "danger"
+            : params.kind === "RESCHEDULED" || params.kind === "TIME_ANCHOR_SHIFT"
+            ? "warning"
+            : "info",
+        previewText: formatted.summaryLine,
+        greeting: `Hello ${recipient.name || "there"},`,
+        messageLines: bodyLines,
+        highlightBox: {
+          title: "Class Schedule Summary",
+          items: [
+            { label: "Session", value: title },
+            { label: "Date (Your Time Zone)", value: formatted.recipientDateLabel },
+            {
+              label: "Time (Your Time Zone)",
+              value: `${formatted.recipientTimeRange} (${formatted.recipientTimeZone})`,
+            },
+            ...(formatted.differsFromSourceTimeZone
+              ? [
+                  {
+                    label: "Anchored Time",
+                    value: `${formatted.sourceDateLabel}, ${formatted.sourceTimeRange} (${formatted.sourceTimeZone})`,
+                  },
+                ]
+              : []),
+            ...(params.replacementSummary ? [{ label: "Updated Slot", value: params.replacementSummary }] : []),
+          ],
+        },
+        cta: {
+          text: "Open Class Schedule",
+          url: sanitizeSafeUrl(portalPath),
+        },
+        footerNote:
+          "You received this mandatory timetable notice because your class schedule was confirmed or updated.",
+      };
+
+      await sendResendEmail({
+        to: emailCheck.normalized,
+        subject: `[Jaystarbliss Studios] ${formatted.subject}`,
+        html: buildBrandedEmailHtml(templateParams),
+        text: buildPlainTextEmail(templateParams),
+        category: "schedule_change",
+        priority: 1,
+        recipientUid: recipient.uid || null,
+        recipientRole: recipient.role,
+        idempotencyKey: dedupeKey,
+        templateKey: "academic_notification",
+        templateName: formatted.subject,
+        retryTemplateData: {
+          template: "branded_notice",
+          ...templateParams,
+        },
+        fetchImpl: params.fetchImpl,
+        dbOverride: params.dbOverride,
+      }).catch(() => null);
+    }
+
+    dispatchedCount += 1;
+  }
+
+  return { dispatchedCount, skippedCount };
 }

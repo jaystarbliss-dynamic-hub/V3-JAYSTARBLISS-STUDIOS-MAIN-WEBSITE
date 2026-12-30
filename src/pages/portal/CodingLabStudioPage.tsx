@@ -72,6 +72,9 @@ import { TutorCodingLabProgressPanel } from '../../components/coding-lab/TutorCo
 import { AdminCodingLabAnalyticsPanel } from '../../components/coding-lab/AdminCodingLabAnalyticsPanel';
 import { MazeScene3D } from '../../components/coding-lab/game/MazeScene3D';
 import { BlocklyWorkspacePanel } from '../../components/coding-lab/game/BlocklyWorkspacePanel';
+import { CodeSurface } from '../../components/coding-lab/code-surface/CodeSurface';
+import { useTheme } from '../../contexts/ThemeContext';
+import { generatePythonLikeCodeFromAst } from '../../../api/_lib/coding-lab-game/codeTranspiler';
 
 import {
   arenaMazeImg,
@@ -157,6 +160,7 @@ const TILE_VISUAL_CLASSES: Record<MazeTileType, string> = {
 };
 
 const CodingLabStudioPage: React.FC = () => {
+  const { isDark } = useTheme();
   const location = useLocation();
   const navigate = useNavigate();
   const isAdminRoute = location.pathname.startsWith('/admin');
@@ -205,6 +209,7 @@ const CodingLabStudioPage: React.FC = () => {
   // Submission Code & 3D Replay Inspector modal state
   const [inspectingSubmission, setInspectingSubmission] =
     useState<StudioLearnerSubmissionRecord | null>(null);
+  const [inspectorProgramTab, setInspectorProgramTab] = useState<'blocks' | 'code'>('blocks');
   const [replayStepIdx, setReplayStepIdx] = useState(-1);
   const [replaying, setReplaying] = useState(false);
   const replayTimerRef = useRef<number | null>(null);
@@ -649,6 +654,22 @@ const CodingLabStudioPage: React.FC = () => {
       ] || null
     );
   }, [inspectedExecution, replayStepIdx]);
+
+  const inspectedGeneratedCode = useMemo(() => {
+    if (!inspectedExecution?.ast) return null;
+    try {
+      return generatePythonLikeCodeFromAst(inspectedExecution.ast);
+    } catch {
+      return null;
+    }
+  }, [inspectedExecution]);
+
+  const inspectedHighlightedLines = useMemo(() => {
+    if (!currentReplayStep?.blockId || !inspectedGeneratedCode?.lines) return [];
+    return inspectedGeneratedCode.lines
+      .filter((line) => line.blockId === currentReplayStep.blockId)
+      .map((line) => line.lineNumber);
+  }, [currentReplayStep?.blockId, inspectedGeneratedCode]);
 
   const startInspectionReplay = () => {
     if (!inspectedExecution?.result || inspectedExecution.result.trace.length === 0) return;
@@ -2144,25 +2165,68 @@ const CodingLabStudioPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Right: Learner's Submitted Blockly Code */}
-              <div className="lg:col-span-6 rounded-3xl bg-white border border-sky-100 shadow-xs overflow-hidden flex flex-col min-h-[360px]">
-                <div className="px-4 py-2.5 border-b border-sky-100 flex items-center justify-between text-xs font-extrabold text-slate-700">
-                  <span>Submitted Blockly Program (Read-Only)</span>
-                  <span className="text-sky-700">
+              {/* Right: Learner's Submitted Blockly & Code View */}
+              <div className="lg:col-span-6 rounded-3xl bg-white dark:bg-slate-900 border border-sky-100 dark:border-slate-800 shadow-xs overflow-hidden flex flex-col min-h-[360px]">
+                <div className="px-4 py-2.5 border-b border-sky-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold text-slate-700 dark:text-slate-100">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setInspectorProgramTab('blocks')}
+                      className={`px-2.5 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                        inspectorProgramTab === 'blocks'
+                          ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-sky-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      Blocks
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInspectorProgramTab('code')}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                        inspectorProgramTab === 'code'
+                          ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-sky-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <Code2 className="w-3.5 h-3.5" />
+                      <span>Code View</span>
+                    </button>
+                  </div>
+                  <span className="text-sky-700 dark:text-sky-300 tabular-nums">
                     {inspectingSubmission.totalBlocks} Blocks · {inspectingSubmission.stepsExecuted}{' '}
                     Steps
                   </span>
                 </div>
-                <div className="flex-1 min-h-[320px]">
-                  <BlocklyWorkspacePanel
-                    levelId={inspectingSubmission.challengeSnapshot.id}
-                    allowedBlocks={inspectingSubmission.challengeSnapshot.allowedBlocks}
-                    maxBlocks={inspectingSubmission.challengeSnapshot.maxBlocks}
-                    usedBlocks={inspectingSubmission.totalBlocks}
-                    initialWorkspace={inspectingSubmission.workspaceJson}
-                    highlightedBlockId={currentReplayStep?.blockId || null}
-                    readOnly
-                  />
+                <div className="flex-1 min-h-[320px] flex flex-col">
+                  {inspectorProgramTab === 'code' ? (
+                    <CodeSurface
+                      mode="view"
+                      language="python-lab"
+                      value={
+                        inspectedGeneratedCode?.code ||
+                        '# No generated code preview available for this submission.'
+                      }
+                      isDark={isDark}
+                      filename={`${inspectingSubmission.challengeSnapshot.id || 'submission'}.py`}
+                      languageLabel="Python-style"
+                      showWindowChrome
+                      showLineNumbers
+                      showCopyButton
+                      highlightedLines={inspectedHighlightedLines}
+                      className="flex-1 min-h-[320px] rounded-none border-0 shadow-none"
+                    />
+                  ) : (
+                    <BlocklyWorkspacePanel
+                      levelId={inspectingSubmission.challengeSnapshot.id}
+                      allowedBlocks={inspectingSubmission.challengeSnapshot.allowedBlocks}
+                      maxBlocks={inspectingSubmission.challengeSnapshot.maxBlocks}
+                      usedBlocks={inspectingSubmission.totalBlocks}
+                      initialWorkspace={inspectingSubmission.workspaceJson}
+                      highlightedBlockId={currentReplayStep?.blockId || null}
+                      readOnly
+                    />
+                  )}
                 </div>
               </div>
             </div>
@@ -2202,12 +2266,21 @@ const CodingLabStudioPage: React.FC = () => {
               Paste a JSON array of <code>CodingLabLevelDefinition</code> objects. Every level is
               automatically verified for schema integrity and BFS solvability before import.
             </p>
-            <textarea
-              rows={10}
+            <CodeSurface
+              mode="edit"
+              language="json"
               value={bulkJsonText}
-              onChange={(e) => setBulkJsonText(e.target.value)}
+              onChange={setBulkJsonText}
+              isDark={isDark}
+              filename="curriculum-import.json"
+              languageLabel="JSON"
+              showWindowChrome
+              showLineNumbers
+              showCopyButton
+              minHeight={240}
+              maxHeight={360}
               placeholder='[{"schemaVersion":"game-v2","id":"w1-l10",...}]'
-              className="w-full rounded-2xl border border-sky-200 bg-sky-50/30 p-3 font-mono text-xs"
+              ariaLabel="Bulk curriculum levels JSON editor"
             />
             <div className="flex justify-end gap-2">
               <button

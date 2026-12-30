@@ -3,6 +3,7 @@ import { adminAuth, adminDb, applyRequestDatabaseHeader } from '../../api/_lib/f
 import { enforceEntitlementOrLock } from '../../api/_lib/subscription-service';
 import { buildAttendanceRecordKey } from '../../api/_lib/jdi-assessment';
 import { isScheduleActiveEligible } from '../../api/_lib/schedule-link-planner';
+import { syncAttendanceToMissedClassBank } from '../../api/_lib/missed-class-service';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
   statusCode,
@@ -85,7 +86,7 @@ export const handler: Handler = async (event) => {
     if (!raw) return json(401, { error: 'Authentication required.' });
     const targetChildId = text(event.queryStringParameters?.studentId, 200) || null;
     const entitlementGuard = await enforceEntitlementOrLock(event, { targetChildId });
-    if (!entitlementGuard.ok) return entitlementGuard.response;
+    if (!entitlementGuard.ok) return (entitlementGuard as { ok: false; response: any }).response;
     const decoded = entitlementGuard.decoded;
     const profile = await user(decoded.uid);
     const role = roleOf(profile.role);
@@ -219,6 +220,8 @@ export const handler: Handler = async (event) => {
         if (!canAccess) continue;
 
         const recordKey = buildAttendanceRecordKey({ studentId, dateKey, scheduleId });
+        const absenceReasonCode = entry?.absenceReasonCode ? text(entry.absenceReasonCode, 80) : null;
+        const sameWeekReplacementRequested = Boolean(entry?.sameWeekReplacementRequested);
         const payload = {
           studentId,
           studentName:
@@ -234,12 +237,28 @@ export const handler: Handler = async (event) => {
           date: dateValue,
           dateKey,
           status,
+          ...(absenceReasonCode ? { absenceReasonCode } : {}),
+          ...(sameWeekReplacementRequested ? { sameWeekReplacementRequested: true } : {}),
           notes: text(entry?.notes, 1000),
           updatedAt: new Date(),
         };
         const ref = adminDb.collection('attendance').doc(recordKey);
         await ref.set({ ...payload, createdAt: new Date() }, { merge: true });
-        savedRecords.push({ id: recordKey, ...payload });
+        const bankSync = await syncAttendanceToMissedClassBank(adminDb, {
+          studentId,
+          scheduleId: scheduleId || null,
+          occurrenceDateKey: dateKey,
+          attendanceStatus: status as 'PRESENT' | 'ABSENT' | 'LATE' | 'EXCUSED',
+          absenceReasonCode,
+          sameWeekReplacementRequested,
+          notes: payload.notes,
+          actorUid: decoded.uid,
+          actorName: String(profile.fullName || profile.name || decoded.email || 'Tutor'),
+        }).catch((err) => {
+          console.warn('Missed class bank sync warning:', err);
+          return { synced: false };
+        });
+        savedRecords.push({ id: recordKey, ...payload, missedClassBank: bankSync });
       }
 
       return json(200, { records: savedRecords, count: savedRecords.length });
@@ -268,6 +287,8 @@ export const handler: Handler = async (event) => {
     }
     const dateKey = dateValue.toISOString().slice(0, 10);
     const recordKey = buildAttendanceRecordKey({ studentId, dateKey, scheduleId });
+    const absenceReasonCode = body.absenceReasonCode ? text(body.absenceReasonCode, 80) : null;
+    const sameWeekReplacementRequested = Boolean(body.sameWeekReplacementRequested);
 
     const payload = {
       studentId,
@@ -279,14 +300,33 @@ export const handler: Handler = async (event) => {
       date: dateValue,
       dateKey,
       status,
+      ...(absenceReasonCode ? { absenceReasonCode } : {}),
+      ...(sameWeekReplacementRequested ? { sameWeekReplacementRequested: true } : {}),
       notes: text(body.notes, 1000),
       updatedAt: new Date(),
     };
 
+    const runSync = () =>
+      syncAttendanceToMissedClassBank(adminDb, {
+        studentId,
+        scheduleId: scheduleId || null,
+        occurrenceDateKey: dateKey,
+        attendanceStatus: status as 'PRESENT' | 'ABSENT' | 'LATE' | 'EXCUSED',
+        absenceReasonCode,
+        sameWeekReplacementRequested,
+        notes: payload.notes,
+        actorUid: decoded.uid,
+        actorName: String(profile.fullName || profile.name || decoded.email || 'Tutor'),
+      }).catch((err) => {
+        console.warn('Missed class bank sync warning:', err);
+        return { synced: false };
+      });
+
     if (scheduleId) {
       const ref = adminDb.collection('attendance').doc(recordKey);
       await ref.set({ ...payload, createdAt: new Date() }, { merge: true });
-      return json(200, { record: { id: ref.id, ...payload } });
+      const missedClassBank = await runSync();
+      return json(200, { record: { id: ref.id, ...payload }, missedClassBank });
     }
 
     const existing = await adminDb
@@ -298,11 +338,13 @@ export const handler: Handler = async (event) => {
     if (existing.empty) {
       const ref = adminDb.collection('attendance').doc(recordKey);
       await ref.set({ ...payload, createdAt: new Date() });
-      return json(201, { record: { id: ref.id, ...payload } });
+      const missedClassBank = await runSync();
+      return json(201, { record: { id: ref.id, ...payload }, missedClassBank });
     }
     const ref = existing.docs[0].ref;
     await ref.update(payload);
-    return json(200, { record: { id: ref.id, ...payload } });
+    const missedClassBank = await runSync();
+    return json(200, { record: { id: ref.id, ...payload }, missedClassBank });
   } catch (error) {
     const code = error instanceof Error ? error.message : '';
     if (code === 'PROFILE_NOT_FOUND') {

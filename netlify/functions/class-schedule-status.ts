@@ -18,6 +18,7 @@ import {
   releaseScheduleSlotLocks,
   rescheduleOccurrenceWithConflictSafety,
 } from '../../api/_lib/schedule-conflict-service';
+import { dispatchScheduleLifecycleNotificationsSafe } from '../../api/_lib/schedule-lifecycle-notifications';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
   statusCode,
@@ -218,6 +219,14 @@ export const handler: Handler = async (event) => {
           preservedActiveBooking: true,
         });
       }
+      await dispatchScheduleLifecycleNotificationsSafe({
+        schedule: { ...schedule, id: scheduleId, status: 'RESCHEDULED', rescheduledToId: replacementId },
+        kind: 'RESCHEDULED',
+        reason: validation.reason,
+        replacementSummary: `${validation.newDate} ${validation.newStartTime}–${validation.newEndTime} (${validation.newTimeZone || schedule.scheduleTimeZone || 'Africa/Lagos'})`,
+        revisionToken: replacementId,
+      });
+
       return json(200, {
         ok: true,
         status: 'RESCHEDULED',
@@ -249,6 +258,13 @@ export const handler: Handler = async (event) => {
     }
 
     await scheduleRef.set(update, { merge: true });
+    if (validation.status === 'CANCELLED') {
+      await dispatchScheduleLifecycleNotificationsSafe({
+        schedule: { ...schedule, id: scheduleId, status: 'CANCELLED' },
+        kind: 'CANCELLATION',
+        reason: validation.reason,
+      });
+    }
     return json(200, {
       ok: true,
       scheduleId,

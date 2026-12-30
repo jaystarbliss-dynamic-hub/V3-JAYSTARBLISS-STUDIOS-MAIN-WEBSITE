@@ -40,6 +40,7 @@ export type SystemEmailTemplateId =
   | "subscription_overdue"
   | "access_restriction"
   | "academic_notification"
+  | "class_timezone_adjustment"
   | "performance_report"
   | "school_report"
   | "general_announcement"
@@ -917,6 +918,36 @@ export const SYSTEM_EMAIL_TEMPLATES: EmailTemplateDefinition[] = [
     footerNote: "Sent by Jaystarbliss Dynamic Institute Academic Operations.",
   },
   {
+    id: "class_timezone_adjustment",
+    systemKey: "class_timezone_adjustment",
+    name: "Class Time-Zone & DST Clock Shift Alert",
+    categoryGroup: "academic",
+    categoryLabel: "Academic & Reports",
+    layoutVariant: "transactional_minimal",
+    recipientTypes: ["Parent", "Student", "Tutor", "School"],
+    description:
+      "Automated mandatory alert sent ahead of seasonal daylight-saving clock changes when local class times shift for participants.",
+    status: "PUBLISHED",
+    isSystem: true,
+    version: 1,
+    subject: "Class Time Adjustment Notice (Daylight Saving / Time-Zone Update)",
+    previewText: "Upcoming seasonal clock adjustment affecting your local class start time.",
+    eyebrow: "SCHEDULE TIME-ZONE NOTICE",
+    heading: "Upcoming local class time adjustment",
+    greeting: "Dear {{recipientName}},",
+    bodyParagraphs: [
+      "Due to a seasonal daylight-saving time transition in one of the scheduled teaching regions, the local start time for upcoming sessions in your timetable will shift while the anchored programme time remains unchanged.",
+      "Please check the updated local date and time in your portal before your next session so you join smoothly on time.",
+    ],
+    heroImageUrl: CURATED_EMAIL_MEDIA_LIBRARY[12].url,
+    heroImageAlt: CURATED_EMAIL_MEDIA_LIBRARY[12].alt,
+    accentColor: "#B91C1C",
+    ctaText: "View Updated Timetable",
+    ctaUrl: "/portal",
+    footerNote:
+      "This mandatory timetable adjustment notice ensures you never miss a live class during daylight-saving transitions.",
+  },
+  {
     id: "performance_report",
     systemKey: "performance_report",
     name: "Academic Performance Report",
@@ -1221,6 +1252,14 @@ export const AUTOMATED_EMAIL_EVENT_SLOTS: AutomatedEmailEventSlot[] = [
     groupLabel: "Academic & Reports",
     description: "Used for classes, assignments, and assessment notices.",
     defaultTemplateId: "academic_notification",
+  },
+  {
+    eventKey: "class_timezone_adjustment",
+    label: "Class Time-Zone & DST Adjustment Alert",
+    group: "academic",
+    groupLabel: "Academic & Reports",
+    description: "Sent automatically ahead of DST clock changes when a participant's local class time shifts.",
+    defaultTemplateId: "class_timezone_adjustment",
   },
   {
     eventKey: "performance_report",

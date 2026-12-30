@@ -8,6 +8,7 @@ import PortalWorkspaceShell, {
 } from '../../components/portal/PortalWorkspaceShell';
 import { useSubscriptionEntitlement } from '../../contexts/SubscriptionEntitlementContext';
 import { PortalLockdownView } from '../../components/portal/PortalLockdownView';
+import MissedClassBankPanel from '../../components/portal/MissedClassBankPanel';
 
 const PortalCalendar = lazy(() => import('./PortalCalendar'));
 const StudentLiveClassrooms = lazy(() => import('./StudentLiveClassrooms'));
@@ -147,7 +148,10 @@ export const StudentClassesWorkspace: React.FC<StudentClassesWorkspaceProps> = (
       tabs={tabs}
       activeTabId={resolvedTab}
     >
-      <Suspense fallback={<TabLoadingFallback />}>{renderContent()}</Suspense>
+      <div className="space-y-6">
+        <Suspense fallback={<TabLoadingFallback />}>{renderContent()}</Suspense>
+        <MissedClassBankPanel mode="student" compact />
+      </div>
     </PortalWorkspaceShell>
   );
 };

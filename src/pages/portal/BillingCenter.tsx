@@ -40,6 +40,10 @@ import {
   type ParentPaymentQueryTarget,
 } from '../../components/portal/ParentPaymentQueryModal';
 import {
+  computeParentBillingTotals,
+  filterGenuinePendingParentEnrollmentRequests,
+  isNonBillableOrHistoricalProgramme,
+  resolveEarliestPayableDueDate,
   resolveParentDisplayPaymentStatus,
 } from '../../../api/_lib/parent-billing-resolver';
 import { auth, db } from '../../lib/firebase';
@@ -1005,62 +1009,25 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
   // -------------------------------------------------------------
   const parentFeeItems = useMemo<any[]>(() => {
     if (role !== 'parent') return [];
+    const validStudentIds = new Set((data.students || []).map((s: any) => s.id));
+    const items: any[] = [];
+    const coveredChildIds = new Set<string>();
     if (Array.isArray(data.feeItems) && data.feeItems.length > 0) {
-      const validStudentIds = new Set((data.students || []).map((s: any) => s.id));
-      return data.feeItems.filter(
-        (fi: any) =>
+      data.feeItems.forEach((fi: any) => {
+        if (
           validStudentIds.has(fi.childId) &&
           fi.billingSource !== 'SCHOOL_FUNDED' &&
           fi.billedTo !== 'SCHOOL'
-      );
+        ) {
+          items.push(fi);
+          coveredChildIds.add(String(fi.childId));
+        }
+      });
     }
-    const items: any[] = [];
     const nowMs = Date.now();
     const fourWeeksMs = 28 * 24 * 60 * 60 * 1000;
-    const NON_BILLABLE_STATUSES = new Set([
-      'COMPLETED',
-      'CONCLUDED',
-      'HISTORICAL',
-      'EXPIRED',
-      'CANCELLED',
-      'CANCELED',
-      'REJECTED',
-      'REASSIGNED',
-      'INACTIVE',
-      'ARCHIVED',
-      'DELETED',
-      'SUPERSEDED',
-    ]);
     const isRecordValidThrough = (rec: any): boolean =>
       isSubscriptionRecordCurrentlyCovered(rec, new Date(nowMs));
-    const isHistoricalEntry = (ep: any, activeIds: Set<string>, activeNames: Set<string>): boolean => {
-      if (!ep || typeof ep !== 'object') return true;
-      if (
-        ep.completed === true ||
-        ep.isCompleted === true ||
-        ep.manuallyCompleted === true ||
-        ep.archived === true ||
-        ep.isHistorical === true ||
-        ep.reassigned === true ||
-        ep.superseded === true ||
-        ep.isCurrent === false ||
-        ep.isActive === false ||
-        Boolean(ep.completedAt) ||
-        Boolean(ep.concludedAt)
-      ) {
-        return true;
-      }
-      const stList = [ep.status, ep.enrollmentStatus, ep.programmeStatus, ep.lifecycleStatus]
-        .map((s) => String(s || '').trim().toUpperCase())
-        .filter(Boolean);
-      if (stList.some((s) => NON_BILLABLE_STATUSES.has(s))) return true;
-      const id = String(ep.id || ep.programId || '').trim();
-      const name = String(ep.name || ep.programName || ep.title || '').trim().toLowerCase();
-      const matchesActive = (Boolean(id) && activeIds.has(id)) || (Boolean(name) && activeNames.has(name));
-      const endMs = ep.sessionEndAt || ep.endDate ? new Date(ep.sessionEndAt || ep.endDate).getTime() : NaN;
-      if (Number.isFinite(endMs) && endMs < nowMs && !matchesActive) return true;
-      return false;
-    };
 
     const catalogById = new Map<string, any>();
     const catalogByTitle = new Map<string, any>();
@@ -1078,7 +1045,9 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       return resolveCatalogProgramFee(hit, mode);
     };
 
+    // Synthesize active parent-payable programmes for any linked child not yet covered by data.feeItems
     (data.students || []).forEach((child: any) => {
+      if (coveredChildIds.has(String(child.id))) return;
       const isSchoolChild = isSchoolStudentRecord(child);
       const childName = child.fullName || child.studentName || child.name || 'Student';
       const childPlan = child.programTitle || child.programName || child.plan || child.track || 'Academy Track';
@@ -1101,6 +1070,7 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       // Never include pathway selection arrays (`selectedProgramIds` / `assignedProgramIds`) as active billable IDs
       const activeIds = new Set<string>(
         [
+          child.currentBillableProgramId,
           child.currentProgramId,
           child.programId,
           child.approvedProgramId,
@@ -1148,7 +1118,12 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       };
 
       const activeEnrolledPrograms = Array.isArray(child.enrolledPrograms)
-        ? child.enrolledPrograms.filter((ep: any) => ep && typeof ep === 'object' && !isHistoricalEntry(ep, activeIds, activeNames))
+        ? child.enrolledPrograms.filter(
+            (ep: any) =>
+              ep &&
+              typeof ep === 'object' &&
+              !isNonBillableOrHistoricalProgramme(ep, { nowMs, child, activeIds, activeNames })
+          )
         : [];
 
       if (activeEnrolledPrograms.length > 0) {
@@ -1224,10 +1199,10 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
         });
       } else {
         if (classifyProgrammeBillingSource(null, child) !== 'PARENT_FUNDED') return;
-        const coreProgId = String(child.currentProgramId || child.programId || 'core_program');
+        const coreProgId = String(child.currentBillableProgramId || child.currentProgramId || child.programId || 'core_program');
         const catalogFee = lookupCatalogFee(coreProgId, childPlan, child.teachingMode);
         const effectiveContractFee = childFee > 0 ? childFee : catalogFee;
-        const itemStatus = resolveItemStatus('core_program', childPlan);
+        const itemStatus = resolveItemStatus(coreProgId, childPlan);
         const effectiveAmt = resolveProgrammeRemainingBalance({
           contractFee: effectiveContractFee,
           amountPaid: childAmountPaid,
@@ -1318,8 +1293,13 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
         tutorId: t.tutorId,
         tutorName: t.tutorName,
         programs: t.programs,
-        totalAmount: t.programs.reduce((acc, p) => acc + p.amount, 0),
-        dueAmount: t.programs.filter(p => p.status === 'DUE' || p.status === 'PARTIALLY_PAID').reduce((acc, p) => acc + p.amount, 0)
+        totalAmount: t.programs.reduce(
+          (acc, p) => acc + Math.max(0, Number(p.contractAmount ?? p.agreedFee ?? p.amount ?? 0)),
+          0
+        ),
+        dueAmount: t.programs
+          .filter(p => String(p.status || '').toUpperCase() !== 'PAID')
+          .reduce((acc, p) => acc + Math.max(0, Number(p.amount || 0)), 0)
       }));
       const allPrograms = tutors.flatMap(t => t.programs);
       return {
@@ -1329,12 +1309,25 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
         childClass: c.childClass,
         tutors,
         allPrograms,
-        totalTuition: allPrograms.reduce((acc, p) => acc + p.amount, 0),
-        totalDue: allPrograms.filter(p => p.status === 'DUE' || p.status === 'PARTIALLY_PAID').reduce((acc, p) => acc + p.amount, 0),
-        allPaid: allPrograms.every(p => p.status === 'PAID')
+        totalTuition: allPrograms.reduce(
+          (acc, p) => acc + Math.max(0, Number(p.contractAmount ?? p.agreedFee ?? p.amount ?? 0)),
+          0
+        ),
+        totalDue: allPrograms
+          .filter(p => String(p.status || '').toUpperCase() !== 'PAID')
+          .reduce((acc, p) => acc + Math.max(0, Number(p.amount || 0)), 0),
+        allPaid: allPrograms.every(p => String(p.status || '').toUpperCase() === 'PAID')
       };
     });
   }, [parentFeeItems]);
+
+  const pendingParentEnrollments = useMemo(() => {
+    if (role !== 'parent') return [];
+    return filterGenuinePendingParentEnrollmentRequests({
+      requests: data.enrollments,
+      linkedChildren: data.students,
+    });
+  }, [role, data.enrollments, data.students]);
 
   const selectedItems = useMemo(() => {
     return parentFeeItems.filter(item => selectedFeeItemIds.includes(item.id));
@@ -2570,18 +2563,12 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
     0
   );
 
-  const parentTotalTuition = childGroups.reduce(
-    (acc, c) => acc + Math.max(0, Number(c.totalTuition || 0)),
-    0
-  );
-  const parentBalanceDue = childGroups.reduce(
-    (acc, c) => acc + Math.max(0, Number(c.totalDue || 0)),
-    0
-  );
-  const parentAmountPaid =
-    parentTotalTuition > 0
-      ? Math.max(0, parentTotalTuition - parentBalanceDue)
-      : verifiedPaidSum;
+  const parentTotals = computeParentBillingTotals(parentFeeItems);
+  const parentTotalTuition = parentTotals.totalAgreedFees;
+  const parentBalanceDue = parentTotals.totalOutstandingBalance;
+  const parentAmountPaid = parentTotals.totalAmountPaid;
+  const parentEarliestDueIso =
+    (data as any).earliestNextDueDate || resolveEarliestPayableDueDate(parentFeeItems) || null;
 
   const studentApprovedTotal = isManagedIndividualStudent
     ? individualOnboarding.applicationStatus === 'approved'
@@ -2624,9 +2611,11 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
   const studentNextDueIso =
     (isManagedIndividualStudent ? individualOnboarding.invoiceDueDate : null) ||
     programmeEnrollments.find((e) => e.nextDueDate)?.nextDueDate;
+  // For parents, ALWAYS compute Total Fees, Amount Paid, and Balance Due strictly from active parent-payable programmes
+  // (never fall back to cumulative historical Paystack totals or gateway-inclusive customerTotal).
   const roleTotalFees =
     role === 'parent'
-      ? Math.max(parentTotalTuition, parentAmountPaid + parentBalanceDue)
+      ? parentTotalTuition
       : Math.max(studentApprovedTotal, studentPaidTotal + studentBalanceDue);
   const roleAmountPaid = role === 'parent' ? parentAmountPaid : studentPaidTotal;
   const roleBalanceDue = role === 'parent' ? parentBalanceDue : studentBalanceDue;
@@ -2637,6 +2626,8 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
       ? individualOnboarding.agreementStatus !== 'signed'
         ? 'Agreement Pending'
         : 'Pending Invoice'
+      : role === 'parent' && parentEarliestDueIso
+      ? dateLabel(parentEarliestDueIso)
       : role === 'student' && studentNextDueIso
       ? dateLabel(studentNextDueIso)
       : dueDate
@@ -2696,16 +2687,6 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
     return (
       <section className="space-y-6" aria-label="Billing center">
         <SEO title="Billing Center | Jaystarbliss Studios" description="Payments, plans, receipts and staff wallet." noindex={true} />
-
-        <div className="flex items-center justify-end">
-          <button
-            type="button"
-            onClick={() => void load()}
-            className="min-h-10 inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-zinc-800 dark:hover:bg-zinc-700 px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer"
-          >
-            <RefreshCw size={14} /> Refresh Records
-          </button>
-        </div>
 
         {impersonationBanner}
 
@@ -3180,7 +3161,7 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                                               {dueDateDisplay}
                                             </span>
                                           </div>
-                                          {agreedFee > 0 && (paidAmt > 0 || agreedFee !== Number(prog.amount || 0)) && (
+                                          {agreedFee > 0 && (
                                             <div className="flex items-center justify-between gap-2">
                                               <span>Agreed Fee</span>
                                               <span className="font-mono tabular-nums text-slate-700 dark:text-zinc-300">
@@ -3188,11 +3169,11 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
                                               </span>
                                             </div>
                                           )}
-                                          {paidAmt > 0 && (
+                                          {(isPaid ? (paidAmt > 0 ? paidAmt : agreedFee) : paidAmt) > 0 && (
                                             <div className="flex items-center justify-between gap-2">
                                               <span>Amount Paid</span>
                                               <span className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-                                                {formatNaira(paidAmt)}
+                                                {formatNaira(isPaid ? (paidAmt > 0 ? paidAmt : agreedFee) : paidAmt)}
                                               </span>
                                             </div>
                                           )}
@@ -3382,42 +3363,72 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
             )}
           </div>
 
-          {/* Pending Enrollment Requests for Parents */}
-          {data.enrollments && data.enrollments.length > 0 && (
+          {/* Genuine Pending Enrollment Requests for Parents (never shows already-enrolled children or fallback plan prices) */}
+          {pendingParentEnrollments.length > 0 && (
             <div className="bg-white dark:bg-[#111114] border border-slate-200 dark:border-zinc-800 rounded-2xl p-5 sm:p-6 shadow-2xs">
               <div className="mb-4 flex items-center justify-between">
                 <div>
                   <h3 className="text-base font-bold text-[#14284B] dark:text-white">
-                    Pending Enrollment Requests ({data.enrollments.length})
+                    Pending Enrollment Requests ({pendingParentEnrollments.length})
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-zinc-400">
-                    Settle tuition online via Paystack for children currently awaiting admissions review.
+                    Requests awaiting admissions review and fee confirmation before payment is enabled.
                   </p>
                 </div>
               </div>
 
               <div className="space-y-2.5">
-                {data.enrollments.map((req: any) => {
-                  const matchedPlan = standardPlans.find(p => p.name === req.plan) || standardPlans[0];
+                {pendingParentEnrollments.map((req: any) => {
+                  const explicitApprovedFee = Math.max(0, Number(req.approvedFee || req.agreedFee || 0));
+                  const reqStatus = String(req.status || 'pending').trim().toLowerCase();
+                  const canPayApprovedRequest =
+                    explicitApprovedFee > 0 &&
+                    (reqStatus === 'approved' || reqStatus === 'payment_pending' || req.paymentReady === true);
+                  const matchedPlan = canPayApprovedRequest
+                    ? standardPlans.find(
+                        (p) =>
+                          String(p.name || '').trim().toLowerCase() ===
+                          String(req.plan || req.programName || '').trim().toLowerCase()
+                      ) || {
+                        id: String(req.programId || req.id || 'approved_enrollment'),
+                        name: String(req.plan || req.programName || 'Approved Programme'),
+                        baseAmount: explicitApprovedFee,
+                        durationWeeks: 4,
+                        teachingModes: ['online'],
+                        description: '',
+                        active: true,
+                        role: 'parent',
+                      }
+                    : null;
                   return (
                     <div key={req.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/60 dark:bg-[#18181B]">
                       <div>
                         <p className="text-xs font-bold text-[#14284B] dark:text-white">{req.studentName || 'Child'}</p>
-                        <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">{req.plan || 'Learning Track'} · {req.studentAge || 'Age not specified'}</p>
+                        <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
+                          {req.plan || req.programName || 'Learning Track'}
+                          {req.studentAge ? ` · ${req.studentAge}` : ''}
+                        </p>
                       </div>
-                      <button
-                        type="button"
-                        disabled={isMasqueradingActive()}
-                        onClick={() => startCheckout({ 
-                          plan: matchedPlan,
-                          planName: req.plan 
-                        })}
-                        className="px-4 py-2 rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-bold transition-all shrink-0 cursor-pointer tabular-nums"
-                      >
-                        {matchedPlan?.baseAmount
-                          ? `Pay Now · ${formatNaira(matchedPlan.baseAmount)}`
-                          : `Pay Now`}
-                      </button>
+                      {canPayApprovedRequest && matchedPlan ? (
+                        <button
+                          type="button"
+                          disabled={isMasqueradingActive()}
+                          onClick={() =>
+                            startCheckout({
+                              plan: { ...matchedPlan, baseAmount: explicitApprovedFee },
+                              planName: req.plan || req.programName,
+                            })
+                          }
+                          className="px-4 py-2 rounded-xl bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-bold transition-all shrink-0 cursor-pointer tabular-nums"
+                        >
+                          {`Pay Now · ${formatNaira(explicitApprovedFee)}`}
+                        </button>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 text-[11px] font-bold shrink-0">
+                          <Clock size={12} />
+                          Awaiting Admissions Review
+                        </span>
+                      )}
                     </div>
                   );
                 })}
@@ -3972,27 +3983,36 @@ const BillingCenter: React.FC<{ role: BillingCenterRole }> = ({ role }) => {
 
   const roleFeeSummaryItems: BillingFeeLineSummary[] =
     role === 'parent'
-      ? parentFeeItems.map((fi) => ({
-          id: fi.id,
-          title: fi.programName || 'Learning Track',
-          subtitle: `${fi.childName}${fi.tutorName ? ` · ${fi.tutorName}` : ''}`,
-          amount: Number(fi.contractAmount || fi.amount || 0),
-          paidAmount: fi.status === 'PAID' ? Number(fi.contractAmount || fi.amount || 0) : 0,
-          remainingAmount: fi.status === 'PAID' ? 0 : Number(fi.amount || 0),
-          durationLabel: fi.cycle === 'termly' ? '12 Weeks' : '4 Weeks',
-          statusLabel:
-            fi.status === 'PAID'
+      ? parentFeeItems.map((fi) => {
+          const agreed = Math.max(0, Number(fi.contractAmount ?? fi.agreedFee ?? fi.amount ?? 0));
+          const isPaidStatus = String(fi.status || '').toUpperCase() === 'PAID';
+          const remaining = isPaidStatus ? 0 : Math.max(0, Number(fi.amount || 0));
+          const explicitPaid = Math.max(0, Number(fi.amountPaid || 0));
+          const paid = isPaidStatus
+            ? agreed > 0
+              ? Math.min(agreed, explicitPaid > 0 ? explicitPaid : agreed)
+              : explicitPaid
+            : Math.min(agreed, Math.max(explicitPaid, agreed > remaining ? agreed - remaining : 0));
+          return {
+            id: fi.id,
+            title: fi.programName || 'Learning Track',
+            subtitle: `${fi.childName}${fi.tutorName ? ` · ${fi.tutorName}` : ''}`,
+            amount: agreed,
+            paidAmount: paid,
+            remainingAmount: remaining,
+            durationLabel: fi.cycle === 'termly' ? '12 Weeks' : '4 Weeks',
+            statusLabel: isPaidStatus
               ? 'Active'
               : fi.status === 'PARTIALLY_PAID'
               ? 'Partial Due'
               : 'Payment Due',
-          statusTone:
-            fi.status === 'PAID'
+            statusTone: isPaidStatus
               ? 'active'
               : fi.status === 'PARTIALLY_PAID'
               ? 'partial'
               : 'due',
-        }))
+          };
+        })
       : programmeEnrollments.length > 0
       ? programmeEnrollments.map((enr) => {
           const st = String(enr.enrollmentStatus || '').toUpperCase();

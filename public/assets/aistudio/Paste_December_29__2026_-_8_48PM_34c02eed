@@ -1,0 +1,1181 @@
+# MASTER IMPLEMENTATION PROMPT: V3 FINANCIAL RECONCILIATION, PAYMENT REVERSAL & BILLING INTEGRITY
+
+You are working on the existing **Jaystarbliss Studios V3 platform**.
+
+Repository: `jaystarbliss-dynamic-hub/V3-JAYSTARBLISS-STUDIOS-MAIN-WEBSITE`
+
+You have already been working on and studying this repository. You understand much of its architecture, database structure, existing financial workflows, components and business logic. **Use that existing understanding and the current repository state as your starting point. Do not treat this as a fresh project.**
+
+Your task is to implement a comprehensive improvement to the existing financial system, focusing on:
+
+1. Accurate payment-to-installment reconciliation.
+2. Correct calculation of outstanding fees and payment status.
+3. Protection of existing billing schedules and next-due dates.
+4. Reversal of mistakenly recorded manual payments.
+5. Proper handling of parent batch payments involving multiple children or programmes.
+6. Removal of reversed transactions from active financial records without destroying the audit trail.
+7. A reliable administrative workflow for identifying, investigating and resolving financial discrepancies.
+
+This is a **financial integrity implementation**, not merely a UI redesign.
+
+The most important objective is to ensure that V3 always tells the truth about money received, money allocated, fees paid, outstanding balances and upcoming billing dates.
+
+---
+
+# PART 1 — FIRST UNDERSTAND THE EXISTING IMPLEMENTATION
+
+Before changing anything, inspect the current repository state again. You have been working on this project, so there may already be changes that were introduced after earlier reviews.
+
+Do not overwrite or discard existing work.
+
+Do not introduce a parallel financial architecture if the existing implementation can be extended safely.
+
+The current financial architecture includes, among other things:
+
+- `payments`: the central transaction/payment records.
+- `programme_enrollments`: programme-specific fee, payment and enrollment information.
+- `billingSubscriptions`: subscription periods, payment totals, outstanding balances and next billing dates.
+- Student records containing embedded `enrolledPrograms` billing information.
+- Parent account billing and payment history.
+- School billing and payment workflows.
+- Individual student billing.
+- Manual payment recording.
+- Paystack payment processing and reconciliation.
+- Tutor earnings and payment allocations.
+- Fee agreements, deposits, access restrictions and unlock logic.
+- Administrative financial reporting.
+
+Use the existing architecture as the source of truth, but inspect how the different collections and embedded records currently interact. Identify which records are authoritative for each financial fact and which are only derived or mirrored representations.
+
+Pay particular attention to these existing files and components. Their current implementations may have changed, so inspect them before editing:
+
+### Backend and financial logic
+
+- `netlify/functions/billing-admin.ts`
+- `api/_lib/manual-payment-core.ts`
+- `api/_lib/payment-reconciliation.ts`
+- `api/_lib/subscription-core.ts`
+- `api/_lib/parent-billing-resolver.ts`
+- `api/_lib/billing-responsibility.ts`
+
+### Frontend and administrative interfaces
+
+- `src/components/admin/billing/ParentAccountWorkspace.tsx`
+- `src/components/admin/StudentProgrammePaymentsPanel.tsx`
+- `src/pages/admin/AdminBilling.tsx`
+- `src/pages/portal/ParentFinanceWorkspace.tsx`
+
+### Existing financial tests
+
+Review and extend relevant tests, including:
+
+- `tests/programme-payments-manual-reversal.test.mjs`
+- `tests/school-parent-billing-manual-payment.test.mjs`
+- `tests/student-parent-billing-carryover.test.mjs`
+- `tests/billing-payment-queries.test.mjs`
+- `tests/parent-fee-agreements-and-historical-billing.test.mjs`
+- `tests/financial-reconciliation.test.mjs`
+
+These are starting points, not an exhaustive file list. Follow the actual call paths and inspect any additional files required.
+
+**Important:** Do not assume that an earlier identified gap still exists in exactly the same form. Verify the current implementation and adapt the solution to the present code.
+
+---
+
+# PART 2 — THE CORE FINANCIAL PROBLEM
+
+We need to solve a situation where a parent may have paid a programme fee or installment, but the parent portal continues to show an outstanding amount.
+
+For example:
+
+- A parent has a child enrolled in a programme.
+- The parent makes a payment.
+- The payment is successfully recorded in the `payments` collection.
+- However, the corresponding programme enrollment or billing subscription does not correctly reflect that payment.
+- The parent portal may still show an outstanding fee.
+- The system may display an incorrect payment status or next billing date.
+- An administrator may then mistakenly believe the parent has not paid.
+
+This creates a serious financial integrity problem.
+
+The underlying issue to investigate is the relationship between:
+
+1. The actual payment transaction.
+2. The programme or subscription the payment was intended for.
+3. The specific installment or billing period the payment should settle.
+4. The enrollment balance and payment status.
+5. The student and parent financial summaries.
+6. The next scheduled billing date.
+
+A payment appearing in payment history must not automatically be interpreted as proof that a particular installment has been settled. Equally, a valid payment must not be ignored simply because another billing record failed to update.
+
+We need a reliable mechanism that connects an existing transaction to its intended financial obligation.
+
+## Required financial principle
+
+**Receiving money and allocating money are two related but distinct operations.**
+
+The `payments` record represents the transaction: money received or recorded.
+
+The installment, programme enrollment or subscription represents the financial obligation against which that money must be applied.
+
+The system must be able to establish the relationship between them and calculate the outstanding amount accurately.
+
+Do not solve this by simply marking every enrollment as paid whenever a payment exists. The correct student, parent, programme, amount and installment must all be verified.
+
+---
+
+# PART 3 — IMPLEMENT EXISTING PAYMENT RECONCILIATION
+
+We need a proper mechanism for reconciling payments already present in the database.
+
+This is particularly important when an administrator has recorded a payment, but the system has not correctly applied it to the intended programme or installment.
+
+## 3.1 Match an existing payment
+
+An authorized administrator must be able to locate an existing payment and associate it with the correct outstanding fee or installment.
+
+The workflow should support searching and identifying payments using relevant available fields, such as:
+
+- Payment reference.
+- Parent name or parent ID.
+- Student name or student ID.
+- Programme name.
+- Amount paid.
+- Payment date.
+- Payment method.
+- Payment status.
+
+Use the existing fields and actual data structure. Do not invent a new set of incompatible payment identifiers.
+
+When an administrator selects an existing payment, show sufficient information to verify that it belongs to the intended person and programme.
+
+The administrator should be able to inspect:
+
+- Original payment reference.
+- Amount received.
+- Payment date.
+- Payment method.
+- Parent and student association.
+- Programme or programmes associated with the payment.
+- Existing allocation information.
+- Current reconciliation status.
+- Outstanding installment or fee.
+
+## 3.2 Apply a payment to the correct installment
+
+Provide a controlled way to apply the existing transaction to the correct financial obligation.
+
+The reconciliation operation must:
+
+1. Identify the existing payment.
+2. Identify the correct parent, student and programme.
+3. Identify the intended installment or billing period.
+4. Validate the payment amount and the outstanding balance.
+5. Apply the eligible amount to the obligation.
+6. Recalculate the remaining balance.
+7. Update the relevant payment status.
+8. Synchronize the appropriate enrollment, subscription and student billing representations.
+9. Preserve the existing transaction reference.
+10. Record a reconciliation audit entry.
+
+**This operation must not create a second payment record.**
+
+It must reuse the existing transaction.
+
+For example, if a parent has already paid ₦30,000 and the transaction exists in `payments`, reconciliation must not create another ₦30,000 payment. It should apply the existing ₦30,000 to the appropriate outstanding obligation.
+
+## 3.3 Handle partial payments properly
+
+Do not assume that every payment settles an entire installment.
+
+A payment may be:
+
+- A full installment payment.
+- A partial installment payment.
+- A deposit.
+- A payment toward an agreed fee.
+- A contribution toward a multi-programme parent account.
+
+Calculate the remaining balance according to the actual fee agreement and the existing V3 payment rules.
+
+Do not accidentally treat a deposit as a full payment.
+
+Do not allow an installment to become fully paid when the valid allocated amount is less than the amount required.
+
+Where the existing system supports deposits and access unlocks, preserve those rules.
+
+## 3.4 Prevent duplicate reconciliation
+
+Reconciliation must be idempotent.
+
+The same payment must not be applied twice to the same installment because an administrator:
+
+- Clicks the button twice.
+- Refreshes the page.
+- Retries a failed request.
+- Opens the same payment in another browser session.
+- Submits a request after the first request has already succeeded.
+
+Use a stable reconciliation identifier or equivalent idempotency mechanism.
+
+Before applying a payment, check its current reconciliation and allocation state.
+
+A payment that has already been fully allocated must not be allocated again accidentally.
+
+If the payment has been partially allocated, only its genuinely unallocated amount should remain available for further allocation.
+
+## 3.5 Handle mismatches safely
+
+Do not automatically apply a payment when important information conflicts.
+
+Examples:
+
+- The payment amount exceeds the outstanding balance.
+- The payment belongs to a different student.
+- The payment is associated with a different programme.
+- The payment is already fully allocated.
+- The enrollment has been cancelled.
+- The payment has been reversed.
+- The payment source is incompatible with the intended operation.
+- The billing record contains conflicting fee or installment information.
+
+In these situations, present the discrepancy clearly and require an authorized decision where appropriate.
+
+Never silently force a financially inconsistent allocation.
+
+---
+
+# PART 4 — PROTECT INSTALLMENTS AND BILLING DATES
+
+This is one of the most important requirements.
+
+We must prevent a payment reconciliation operation from accidentally changing the billing schedule.
+
+Consider this example:
+
+A student's existing billing schedule is:
+
+- January installment: ₦30,000.
+- February installment: ₦30,000.
+- March installment: ₦30,000.
+
+The parent pays the January installment, but the transaction was not correctly applied.
+
+An administrator later reconciles that existing January payment.
+
+**The system must settle January. It must not treat that reconciliation as a new subscription renewal or move the billing schedule forward incorrectly.**
+
+We have specifically identified a potentially risky interaction between the existing payment transition logic and the use of `overrideEffectiveStartAt`.
+
+In particular, inspect:
+
+- `api/_lib/subscription-core.ts`
+- `calculateRenewedPeriod()`
+- `api/_lib/manual-payment-core.ts`
+- `computeManualPaymentRecordAndTransition()`
+- `src/components/admin/StudentProgrammePaymentsPanel.tsx`
+
+The existing renewal calculator distinguishes early renewals, grace-period renewals, and post-grace or first payments. Preserve that existing business logic for genuine renewals.
+
+However, **reconciliation of an existing installment must be a settlement operation, not an automatic renewal operation.**
+
+## 4.1 Separate settlement from renewal
+
+Implement or clearly separate these operations:
+
+**A. Payment reconciliation / installment settlement**
+
+This applies an already-existing payment to an existing obligation.
+
+It should update:
+
+- Amount paid toward that installment.
+- Remaining balance.
+- Installment payment status.
+- Appropriate payment/allocation history.
+
+It must not unnecessarily recalculate:
+
+- Original installment start date.
+- Original installment end date.
+- Existing billing cycle.
+- Established next billing date.
+- Agreed fee schedule.
+- Subscription period boundaries.
+
+**B. Genuine new payment or renewal**
+
+This is when a parent or student actually pays for a new billing period or renews a programme subscription.
+
+This operation should continue using the correct existing renewal logic.
+
+Do not force all new payments into the old installment. Similarly, do not treat old installment settlement as a new renewal.
+
+## 4.2 Use a stable installment identity
+
+Where the current architecture does not provide a sufficiently reliable way to identify installments, introduce a backward-compatible installment or billing-cycle identity.
+
+A reconciliation must be associated with a specific obligation, not simply with whichever billing record happens to be current.
+
+Use the existing schema wherever possible. If a new field is necessary, make it backward-compatible and define how historical records without that field are handled.
+
+Avoid broad destructive migrations.
+
+## 4.3 Next-due-date rules
+
+The next billing date must be derived from the actual agreed billing schedule and the state of the relevant installment.
+
+It must not be reset just because:
+
+- An old payment was reconciled.
+- A manual payment was corrected.
+- An administrator reopened a payment record.
+- A payment was moved between allocations.
+- A payment history item was edited or reversed.
+
+Only a genuine billing-cycle transition or an explicitly authorized schedule change should alter the schedule.
+
+**Acceptance example:** Reconciling an existing January installment must not accidentally turn February into March or shift the next billing date simply because the administrator performed the reconciliation in March.
+
+Add regression tests for this behaviour.
+
+---
+
+# PART 5 — IMPLEMENT A COMPLETE MANUAL PAYMENT REVERSAL WORKFLOW
+
+We also need a reliable way to correct an administrator's mistake when a manual payment is recorded as received even though the money was never actually received.
+
+For example:
+
+1. An administrator opens a student's or parent's billing account.
+2. The administrator mistakenly records a manual payment of ₦30,000.
+3. The system marks the fee as paid or partially paid.
+4. The outstanding balance decreases.
+5. The student's access or subscription status may change.
+6. The administrator later discovers that the payment was entered by mistake.
+
+There must be a proper way to reverse that operation.
+
+The current implementation already contains important building blocks:
+
+- `isReversibleManualPaymentRecord()`
+- `computeManualPaymentReversalAndTransition()`
+- `reverse_manual_payment` in `netlify/functions/billing-admin.ts`
+- Existing reversal metadata.
+- Existing tutor earnings reversal logic.
+- A Reverse action in `StudentProgrammePaymentsPanel.tsx`.
+
+Preserve and extend these mechanisms rather than replacing them unnecessarily.
+
+## 5.1 Reversing is not physically deleting the transaction
+
+We need to distinguish between removing a payment from active financial records and permanently destroying its database record.
+
+**Do not hard-delete the original financial transaction.**
+
+When an administrator reverses a mistakenly recorded manual payment:
+
+- Its financial effect must be undone.
+- It must no longer count as money received.
+- It must no longer reduce the outstanding balance.
+- It must no longer count toward active revenue or active payment totals.
+- Its contribution to the applicable installment must be removed.
+- The relevant enrollment and subscription state must be recalculated.
+- The original transaction must remain preserved for audit purposes.
+
+Mark it with appropriate reversal metadata, using the existing fields where possible, such as:
+
+- `reversed`
+- `reversalStatus`
+- `status`
+- `paymentStatus`
+- `reversedAt`
+- `reversedByUid`
+- `reversedByName`
+- `reversedByEmail`
+- `reversalReason`
+- `reversalAuditId`
+
+Use the existing schema and conventions after verifying their current implementation.
+
+The original transaction amount, reference and historical information must remain available.
+
+## 5.2 Required administrator experience
+
+Administrators should have a clear reversal action on eligible manual payments.
+
+The action should be available in the appropriate payment history or payment-management interface.
+
+At minimum, assess and update:
+
+- `ParentAccountWorkspace.tsx`
+- `StudentProgrammePaymentsPanel.tsx`
+- The relevant views in `AdminBilling.tsx`
+
+The reversal action should:
+
+1. Identify the exact payment.
+2. Show the amount and reference.
+3. Show the associated parent, student and programme.
+4. Explain that reversing it will remove its financial effect.
+5. Require an explicit confirmation.
+6. Require a reason for the reversal.
+7. Submit the request to the authorized backend.
+8. Display the result and refreshed financial information.
+
+Do not allow an administrator to reverse a payment accidentally with a single unconfirmed click.
+
+Continue respecting the existing permission model. The current reversal backend is Super Admin restricted; inspect the authorization implementation and maintain or deliberately extend it only if the established role permissions justify doing so.
+
+Do not allow ordinary parent or student clients to write reversal data directly to Firestore.
+
+## 5.3 Recalculate all affected financial records
+
+A reversal is not complete merely because the `payments` document has been marked `REVERSED`.
+
+The system must undo the payment's financial effect across all affected records.
+
+Depending on the payment's original destination, recalculate or update:
+
+- The associated programme enrollment.
+- The relevant billing subscription.
+- The student's embedded `enrolledPrograms` billing information.
+- Applicable parent billing summaries.
+- Outstanding balances.
+- Payment totals.
+- Installment settlement status.
+- Any access or subscription state affected by that payment.
+- Relevant tutor earnings or payment allocations.
+- Financial reporting totals.
+
+The recalculation must account for other valid payments.
+
+**Do not restore an installment to unpaid if another valid, non-reversed payment still settles it.**
+
+Do not automatically revoke access if the student remains eligible through another valid payment, deposit, fee agreement or applicable billing rule.
+
+Equally, if the reversed payment was the only reason an account was considered paid or unlocked, restore the correct state according to the existing access policy.
+
+All relevant financial mirrors must agree after reversal.
+
+## 5.4 Prevent double reversals
+
+A reversed payment must not be reversible again.
+
+An already reversed transaction must be rejected by the backend, even if someone bypasses the frontend or sends a direct request.
+
+The system must:
+
+- Validate the current payment status.
+- Confirm the payment is eligible for reversal.
+- Require a reason.
+- Reject repeated reversal requests.
+- Record the actor and reversal time.
+- Return a clear result.
+
+Do not rely on hiding a button as the only protection.
+
+## 5.5 Paystack payments must be treated differently
+
+Do not use the manual payment reversal workflow to reverse genuine online gateway transactions.
+
+Preserve the existing safeguard that prevents manual reversal of Paystack payments.
+
+A Paystack payment reversal or refund must follow the proper online-payment refund/reconciliation process.
+
+A manually entered payment that was never received and a genuine gateway payment that requires a refund are not the same operation.
+
+---
+
+# PART 6 — CRITICAL: SUPPORT PARENT BATCH PAYMENT REVERSALS
+
+This is an especially important gap identified during the earlier review.
+
+The existing parent batch payment operation:
+
+`record_manual_payment_batch`
+
+can record one parent payment covering multiple allocations.
+
+For example:
+
+A parent makes one ₦90,000 payment covering three items:
+
+| Child | Programme | Amount |
+|---|---|---:|
+| Child A | Coding | ₦30,000 |
+| Child A | Music | ₦30,000 |
+| Child B | Coding | ₦30,000 |
+| **Total** | | **₦90,000** |
+
+The system may create a single canonical payment document under `payments/{reference}`, with a `selectedItems` array describing the individual allocations.
+
+This is a valid design: one payment transaction can cover multiple programme obligations.
+
+However, the existing `reverse_manual_payment` path must not assume that every payment relates to only one student, one enrollment and one subscription.
+
+The earlier review identified that the existing reversal path primarily processes a single enrollment and subscription, while parent batch payments contain multiple allocations.
+
+**This must be corrected.**
+
+## 6.1 Full batch reversal
+
+When an entire mistaken parent batch payment must be reversed:
+
+- Read the original parent-level transaction.
+- Read and validate every affected allocation.
+- Identify every associated student.
+- Identify every programme enrollment.
+- Identify every affected subscription.
+- Reverse the financial effects of all applicable allocations.
+- Recalculate each individual enrollment and subscription.
+- Update each affected child's embedded billing records.
+- Recalculate the parent's relevant financial summaries.
+- Reverse associated tutor earnings correctly.
+- Mark the parent transaction as reversed.
+- Write one appropriate audit record that identifies the entire operation and its affected allocations.
+
+Do not reverse only the first child or the first programme.
+
+A full parent batch reversal must not leave some of its allocations active.
+
+## 6.2 Allocation-level correction
+
+Also assess whether the system should support reversing or correcting an individual allocation within a parent batch.
+
+This must be designed carefully because the top-level payment represents the actual transaction, while `selectedItems` represents how the transaction was allocated.
+
+Do not incorrectly declare that money was not received just because one of its programme allocations was wrong.
+
+Use these principles:
+
+**Case A: The entire payment was entered by mistake and no money was received.**
+
+Reverse the entire batch transaction and all its allocations.
+
+**Case B: The money was genuinely received, but one allocation was assigned to the wrong student or programme.**
+
+Prefer reallocating the existing payment to the correct obligation rather than reversing a genuine cash receipt and creating a duplicate transaction.
+
+**Case C: Only part of the payment was genuinely received or validly applied.**
+
+Handle the affected allocation with an auditable adjustment that correctly distinguishes:
+
+- Original amount received.
+- Amount still recognized as received.
+- Amount currently allocated.
+- Amount reversed or removed from an allocation.
+- Remaining unallocated amount.
+
+Do not alter a genuine transaction's cash-received history simply to make a programme allocation look correct.
+
+Where a partial allocation reversal is implemented, ensure parent-level transaction totals, allocation totals, payment history and tutor earnings remain mathematically consistent.
+
+If the existing schema cannot support safe partial allocation correction, implement full batch reversal and safe reallocation first, and make the limitation explicit in the UI rather than introducing an unreliable workaround.
+
+## 6.3 Tutor earnings
+
+The current payment architecture includes tutor earning allocations and a reversal hook.
+
+Parent batch payments may create earning allocations with:
+
+- The same payment reference.
+- Individual allocation identifiers such as `itemKey`.
+
+Inspect the existing `reverseProgrammeTutorEarningsForPayment` behaviour.
+
+Ensure a batch reversal correctly handles every related earning allocation without:
+
+- Reversing the same earning twice.
+- Leaving an affected earning active.
+- Reversing unrelated earnings.
+- Damaging earnings from other programme payments.
+
+Add tests specifically for parent batch payments.
+
+---
+
+# PART 7 — REVERSED TRANSACTIONS MUST DISAPPEAR FROM ACTIVE FINANCIAL RECORDS
+
+This requirement is very important to the day-to-day administrative experience.
+
+When an administrator reverses a mistaken manual payment, the transaction should no longer appear as a normal, valid payment.
+
+It should not continue misleading administrators or parents.
+
+## 7.1 Active history
+
+Update relevant payment queries and interfaces so reversed transactions do not count as active payments.
+
+Review:
+
+- Parent payment history.
+- Student programme payment history.
+- Parent finance workspace.
+- Admin billing history.
+- Payment totals.
+- Revenue calculations.
+- Outstanding balance calculations.
+- Any payment summaries or exports that use active payment data.
+
+Do not assume that changing the status field automatically removes a payment from every calculation.
+
+Inspect all queries and aggregation helpers.
+
+Use a consistent active-payment definition that excludes reversed records.
+
+Take care with historical records that may use different status values or lack newer fields.
+
+## 7.2 Administrative reversed-transactions archive
+
+Although reversed transactions should disappear from normal payment history, administrators still need to investigate what happened.
+
+Provide an admin-only **Reversed Transactions** view or archive within the appropriate financial administration area.
+
+It should show relevant information, including:
+
+- Original transaction reference.
+- Original amount.
+- Parent.
+- Student or students.
+- Programme or programmes.
+- Original payment date.
+- Payment method.
+- Reversal date.
+- Administrator who performed the reversal.
+- Reversal reason.
+- Reversal status.
+- Related allocation details, where applicable.
+
+The archive should allow authorized administrators to inspect the original transaction and the audit history.
+
+It must not accidentally restore a reversed payment to active financial calculations simply because someone opens it.
+
+Do not provide a casual "delete permanently" option for the original financial evidence.
+
+---
+
+# PART 8 — BUILD A FINANCIAL DISCREPANCY / RECONCILIATION WORKSPACE
+
+The solution should not depend entirely on an administrator discovering problems by chance.
+
+Introduce an appropriate financial reconciliation area within the existing admin billing experience.
+
+Reuse the current Admin Billing design and navigation. Do not unnecessarily redesign the entire dashboard.
+
+This can be an appropriately structured tab, section or workspace inside the existing financial administration interface.
+
+The workspace should help authorized administrators identify and resolve issues such as:
+
+1. Existing payments that have not been allocated to an installment.
+2. A valid payment that exists in history while the corresponding fee remains outstanding.
+3. Payments allocated to the wrong child or programme.
+4. A payment allocated more than once.
+5. Payment amounts that do not match the applicable fee obligation.
+6. Subscription balances that disagree with enrollment balances.
+7. Student billing summaries that disagree with authoritative enrollment records.
+8. Reversed payments still included in active payment calculations.
+9. Parent batch payments with missing or inconsistent allocations.
+10. Conflicting or unexpected next billing dates.
+11. Payment records without sufficient reconciliation information.
+
+Use the actual data available in the repository.
+
+Do not fabricate discrepancies or mark a record as problematic based on incomplete information.
+
+Where necessary, label an item as requiring investigation rather than automatically deciding that it is wrong.
+
+## 8.1 Useful status categories
+
+Use clear, consistent status terminology.
+
+For example:
+
+- **Reconciled:** The payment has been correctly allocated.
+- **Unallocated:** The payment exists but has not been applied to an obligation.
+- **Partially allocated:** Only part of the payment has been applied.
+- **Needs review:** Important details conflict or are incomplete.
+- **Reversed:** The payment's financial effect has been undone.
+- **Fully paid:** The applicable obligation has been settled.
+- **Partially paid:** A balance remains.
+- **Outstanding:** No sufficient valid payment has settled the obligation.
+
+Do not create unnecessary overlapping statuses. Fit them into the existing status conventions where possible.
+
+---
+
+# PART 9 — DATA CONSISTENCY, ATOMICITY AND SECURITY
+
+This implementation touches financial records and must be treated as a high-integrity operation.
+
+Do not implement reconciliation or reversal as a sequence of unrelated client-side updates.
+
+## 9.1 Backend authority
+
+All financial mutations must be validated and performed through the appropriate trusted backend functions.
+
+Use existing backend patterns, especially the current billing administration function and financial helper modules.
+
+The frontend should request a financial operation and then refresh the resulting authoritative data.
+
+Do not trust amounts, student IDs, enrollment IDs, subscription IDs or payment statuses supplied by the browser without server-side verification.
+
+## 9.2 Atomic operations and concurrency
+
+Use Firestore transactions or batched writes where appropriate.
+
+Respect Firestore transaction requirements, particularly reading all required documents before writing.
+
+Where the number of documents or writes may exceed Firestore transaction/batch limits, design a safe strategy rather than assuming everything can be updated in one unrestricted batch.
+
+A financial operation must not leave a payment reversed while one of its related enrollments remains paid because the process failed halfway through.
+
+Where a single atomic transaction is not practical, implement a recoverable operation with explicit states, idempotency, verification and safe retry behaviour.
+
+Never present an incomplete financial mutation as successful.
+
+## 9.3 Before-and-after validation
+
+Before reconciliation or reversal:
+
+- Validate the target payment.
+- Validate the payment's current status.
+- Validate all relevant allocations.
+- Validate the intended student, parent and programme.
+- Validate the applicable installment.
+- Validate permission to perform the operation.
+- Check for previous reconciliation or reversal operations.
+
+After the operation:
+
+- Re-read or verify the affected authoritative records.
+- Confirm the updated balances.
+- Confirm the installment status.
+- Confirm active payment totals.
+- Confirm relevant subscription dates.
+- Confirm the audit record exists.
+
+## 9.4 Audit trail
+
+Every financial correction must be traceable.
+
+Record:
+
+- Operation type.
+- Original payment reference.
+- Relevant allocation or installment identity.
+- Parent and student identifiers.
+- Programme identifier.
+- Amount involved.
+- Previous financial state.
+- Resulting financial state.
+- Administrator UID and identity.
+- Timestamp.
+- Required reason.
+- Related reconciliation or reversal identifier.
+
+Use the existing `adminAuditLogs` conventions.
+
+Do not store unnecessary sensitive information in audit logs.
+
+The original transaction and previous financial evidence must remain inspectable.
+
+## 9.5 Firestore security rules
+
+Inspect the existing rules.
+
+Ensure that clients cannot bypass the backend and directly:
+
+- Create reversal metadata.
+- Mark their own payments as reconciled.
+- Change authoritative balances.
+- Modify subscription periods.
+- Remove payment allocations.
+- Change payment status to paid or reversed without authorization.
+
+Do not weaken existing financial security rules to make the implementation easier.
+
+---
+
+# PART 10 — UPDATE THE RELEVANT USER INTERFACES
+
+The functionality must be practical for administrators. A technically correct backend without an accessible workflow is incomplete.
+
+Reuse the project's existing component structure, design language, permissions, loading states, error handling and responsive behaviour.
+
+Avoid unnecessary dashboard clutter, duplicate cards and excessive explanations.
+
+## 10.1 Admin Billing
+
+Within the existing `AdminBilling.tsx` experience, provide a sensible place to access:
+
+- Financial reconciliation.
+- Unallocated or partially allocated payments.
+- Financial discrepancies requiring review.
+- Reversed transactions.
+
+Use the existing design conventions.
+
+## 10.2 Parent Account Workspace
+
+Within `ParentAccountWorkspace.tsx`, review the existing payment history and batch payment workflow.
+
+Ensure administrators can:
+
+- Inspect the parent payment.
+- See the allocations covered by a batch transaction.
+- Identify its reconciliation state.
+- Reconcile an existing payment when appropriate.
+- Reverse an eligible mistaken manual payment.
+- Understand why a reversal is not permitted.
+- See refreshed outstanding balances and payment statuses.
+
+Do not make the parent-facing portal expose administrator-only reversal controls or audit information.
+
+## 10.3 Student Programme Payments Panel
+
+Within `StudentProgrammePaymentsPanel.tsx`:
+
+- Preserve and improve the existing manual payment workflow.
+- Preserve the existing eligible manual payment reversal functionality.
+- Ensure the displayed payment list excludes reversed entries from active history.
+- Ensure the reversal flow requests a reason and confirmation.
+- Ensure payment reconciliation does not unexpectedly reset dates.
+
+## 10.4 Parent Finance Workspace
+
+Within `ParentFinanceWorkspace.tsx`, make sure the parent sees accurate information after an administrative correction.
+
+The parent-facing financial summary should display the correct:
+
+- Amount paid.
+- Remaining balance.
+- Payment status.
+- Programme fee.
+- Due date.
+- Next billing date, where applicable.
+- Payment history.
+
+Do not expose internal administrator reversal notes, audit identifiers or reconciliation tools to parents.
+
+A reversed mistaken payment should not continue appearing as if the parent genuinely made that payment.
+
+Use appropriate existing error and empty states.
+
+---
+
+# PART 11 — BACKWARD COMPATIBILITY AND HISTORICAL RECORDS
+
+The V3 platform already contains financial records created under previous implementations.
+
+Do not assume every historical record has all the newer fields.
+
+Some records may lack:
+
+- Installment IDs.
+- Reconciliation IDs.
+- Allocation metadata.
+- Reversal metadata.
+- Explicit billing-cycle identifiers.
+- Consistent payment-source fields.
+
+Your implementation must handle these records safely.
+
+Use existing fields where they are reliable.
+
+Where a field needs to be introduced, make it optional initially and provide safe fallback logic for historical records.
+
+Do not perform destructive migrations.
+
+Do not silently change historical transaction amounts, dates or references.
+
+Do not automatically reconcile historical records using weak matching criteria.
+
+Where the system cannot establish a reliable match, flag the record for administrative review.
+
+---
+
+# PART 12 — REQUIRED TESTING
+
+This implementation is not complete until its financial behaviour has been tested.
+
+Extend the existing test suite and add focused tests for the new functionality.
+
+Use the project's current testing framework and conventions.
+
+Do not merely test whether a button renders. Test the financial calculations, backend validation and state transitions.
+
+## A. Reconciliation tests
+
+Test that:
+
+1. An existing payment can be matched to the correct installment.
+2. Reconciliation does not create a duplicate payment record.
+3. A fully settled installment becomes paid.
+4. A partial payment leaves the correct outstanding balance.
+5. A deposit follows the existing deposit rules.
+6. A payment cannot be allocated twice.
+7. A payment cannot be allocated beyond its remaining available amount.
+8. An incorrect student or programme match is rejected.
+9. A reversed payment cannot be reconciled.
+10. A failed request can be retried safely.
+11. Reconciliation creates an appropriate audit entry.
+12. Reconciliation does not accidentally alter unrelated programme records.
+
+## B. Billing-date and subscription tests
+
+Test that:
+
+1. Reconciling an old installment does not create a new subscription period.
+2. Reconciling a January installment does not incorrectly shift the existing February due date to March.
+3. Existing billing-cycle start and end dates remain unchanged after settlement of an existing installment.
+4. Genuine early renewals still follow the existing renewal rules.
+5. Genuine grace-period renewals still follow the existing renewal rules.
+6. Genuine post-grace renewals still follow the existing renewal rules.
+7. Explicitly authorized schedule changes still work correctly.
+8. The existing `overrideEffectiveStartAt` behaviour is only used where it is genuinely intended.
+
+Do not break existing renewal behaviour while protecting reconciliation.
+
+## C. Manual payment reversal tests
+
+Test that:
+
+1. A valid eligible manual payment can be reversed.
+2. A full manual payment reversal restores the correct outstanding balance.
+3. A partial manual payment reversal restores the correct balance.
+4. Other valid payments remain credited.
+5. The correct enrollment status is restored.
+6. The correct subscription status and financial totals are restored.
+7. Student billing mirrors are updated.
+8. Parent billing summaries are updated.
+9. Access is recalculated correctly.
+10. A reversal reason is mandatory.
+11. Double reversal is rejected.
+12. The original payment record is preserved.
+13. The reversal audit record is created.
+14. Paystack payments cannot be reversed through the manual reversal route.
+15. School-funded and complimentary payment restrictions continue to work as intended.
+16. Unrelated programme balances remain unaffected.
+
+## D. Parent batch payment tests
+
+These are mandatory.
+
+Test a single parent payment covering:
+
+- Two children.
+- Multiple programmes.
+- Multiple programme enrollments.
+- Multiple subscriptions.
+- Different allocation amounts.
+
+Verify that:
+
+1. Every allocation is processed.
+2. A full batch reversal reverses every affected allocation.
+3. No allocation is accidentally left active.
+4. All affected students' billing mirrors are updated.
+5. The parent account is recalculated correctly.
+6. Tutor earning allocations are reversed correctly.
+7. No unrelated student or programme is affected.
+8. The operation cannot be reversed twice.
+9. A partial allocation correction does not falsely represent a genuine cash receipt as nonexistent.
+10. Reallocation preserves the original payment reference and does not create duplicate cash receipts.
+
+## E. Active history and reporting tests
+
+Test that:
+
+1. Reversed payments are excluded from active payment history.
+2. Reversed payments are excluded from active payment totals.
+3. Reversed payments do not reduce outstanding balances.
+4. Reversed payments are excluded from active revenue totals.
+5. Reversed payments remain accessible in the authorized archive.
+6. Parents do not see a reversed mistaken payment as a valid payment.
+7. Reconciliation and reversal statuses are displayed consistently.
+
+## F. Regression tests
+
+Run all relevant existing tests, not just the newly created ones.
+
+In particular, protect existing:
+
+- Parent billing.
+- School billing.
+- Individual student billing.
+- Programme payment recording.
+- Parent batch payments.
+- Subscription renewals.
+- Deposits and access unlocking.
+- Paystack payment flows.
+- Tutor earnings.
+- Fee agreements.
+- Historical billing and carryover behaviour.
+
+Fix regressions introduced by your changes.
+
+---
+
+# PART 13 — IMPLEMENTATION APPROACH
+
+Work in controlled stages, but complete the implementation rather than stopping after producing a plan.
+
+## Stage 1: Financial integrity and reconciliation
+
+Implement:
+
+- Existing payment matching and reconciliation.
+- Correct allocation to existing installments.
+- Duplicate prevention and idempotency.
+- Accurate balance and payment status calculation.
+- Stable installment identity where required.
+- Separation of reconciliation from renewal.
+- Protection of existing billing dates.
+- Audit logging.
+
+## Stage 2: Complete manual payment reversal
+
+Implement:
+
+- Improved manual payment reversal.
+- Required reversal reason.
+- Authorization and backend validation.
+- Correct reversal of enrollment and subscription state.
+- Student and parent financial mirror updates.
+- Correct access recalculation.
+- Reversal of related tutor earnings.
+- Parent batch payment reversal.
+- Safe reallocation or allocation correction where supported.
+- Prevention of repeated reversal.
+
+## Stage 3: Financial administration experience
+
+Implement:
+
+- Financial reconciliation workspace.
+- Unallocated payments and discrepancy review.
+- Reversal actions in the appropriate administrative interfaces.
+- Reversed Transactions archive.
+- Accurate active payment history.
+- Updated parent financial summaries.
+
+## Stage 4: Verification and regression protection
+
+Implement and run the tests described above.
+
+Review the final changes for:
+
+- Duplicate financial logic.
+- Incorrect balance calculations.
+- Incorrect date transitions.
+- Unprotected backend actions.
+- Missing audit records.
+- Inconsistent batch allocation handling.
+- Incorrect reporting filters.
+- Unnecessary schema changes.
+
+---
+
+# PART 14 — IMPORTANT DEVELOPMENT RULES
+
+Follow these rules throughout the implementation.
+
+1. **Work on the existing V3 repository only.** Do not switch to another repository or create a fresh project.
+
+2. **Preserve all existing user work.** Inspect the current changes before editing. Do not reset, overwrite or discard unrelated modifications.
+
+3. **Do not redesign the entire platform.** Keep this task focused on financial integrity and the relevant interfaces.
+
+4. **Reuse existing financial helpers.** Extend the current payment and subscription logic where appropriate.
+
+5. **Do not create duplicate payment systems.** Maintain one coherent financial architecture.
+
+6. **Never create a second payment record during reconciliation.** Reconcile the existing transaction.
+
+7. **Never hard-delete financial evidence during reversal.** Reverse its financial effect and preserve its audit history.
+
+8. **Never treat a reconciliation as a renewal by default.** Settlement and renewal must remain separate.
+
+9. **Never assume a parent payment relates to only one child or one programme.** Handle all allocations correctly.
+
+10. **Never reverse genuine Paystack payments through the manual reversal workflow.**
+
+11. **Never allow a reversed transaction to count as active revenue or an active payment.**
+
+12. **Never rely solely on frontend validation for financial operations.** Enforce authorization and validation on the backend.
+
+13. **Never silently resolve conflicting financial records.** Flag ambiguous cases for review.
+
+14. **Preserve existing fee agreements, deposits, carryovers, payment restrictions and access rules.**
+
+15. **Use the project's existing naming, coding, validation and error-handling conventions.**
+
+16. **Do not weaken Firestore security rules.**
+
+17. **Do not introduce destructive data migrations.**
+
+18. **Do not hardcode demo financial records or test data into production code.**
+
+19. **Do not claim an operation succeeded until the backend has successfully completed and verified it.**
+
+20. **Do not commit, push or deploy these changes without explicit authorization.** Make the implementation in the working repository and report its status.
+
+---
+
+# PART 15 — DEFINITION OF DONE
+
+The task is complete only when all of the following are true:
+
+- An administrator can identify an existing payment that has not been properly applied.
+- The administrator can safely reconcile that payment to the correct outstanding installment.
+- The existing payment is reused; no duplicate transaction is created.
+- The correct amount paid and outstanding balance are displayed.
+- Parent, student, enrollment and subscription financial records remain consistent.
+- Reconciling an old installment does not accidentally change the next billing date.
+- Genuine new subscription renewals still work as before.
+- An administrator can reverse a mistaken eligible manual payment.
+- The reversal requires authorization, confirmation and a reason.
+- The original transaction remains available for audit.
+- The reversed payment no longer counts as active money received.
+- Reversed payments disappear from normal active payment history and active financial totals.
+- Authorized administrators can inspect reversed transactions in a separate archive.
+- Parent batch payments can be reversed without leaving individual allocations active.
+- Genuine payments assigned incorrectly can be safely reallocated rather than falsely treated as money never received.
+- Tutor earnings and relevant access states are handled correctly.
+- The system prevents duplicate reconciliation and duplicate reversal.
+- Existing security protections remain intact.
+- Relevant new tests pass.
+- Existing financial regression tests pass.
+
+---
+
+# FINAL INSTRUCTIONS
+
+Do not respond with only a proposal, architecture diagram, checklist or explanation of what should be done.
+
+**Inspect the current code, determine the exact implementation gaps, and carry out the implementation.**
+
+Use the repository's existing architecture and the context you have built up from your previous work.
+
+Make sensible engineering decisions where the current implementation requires them. Do not stop to ask me to approve every small implementation detail. However, do not make destructive changes, erase historical financial records, weaken security or deploy/commit/push without authorization.
+
+If an existing design decision makes a particular operation unsafe, implement the safest reliable version and clearly document the limitation rather than introducing a financially incorrect workaround.
+
+When finished, provide a clear implementation report covering:
+
+1. What was already present in V3.
+2. What you changed.
+3. Which backend files and frontend components were modified.
+4. Any schema changes or backward-compatibility measures.
+5. How payment reconciliation now works.
+6. How manual payment reversal now works.
+7. How parent batch reversals are handled.
+8. How billing dates are protected.
+9. How reversed transactions are excluded from active records but preserved for audit.
+10. Which tests you added or updated.
+11. Which tests passed and which failed.
+12. Any remaining limitations or work that genuinely requires further attention.
+
+**The ultimate objective is financial accuracy, traceability and administrative control. V3 must never show a parent as owing an installment that has already been validly paid, must never count a payment that has been reversed, and must never corrupt an established billing schedule while correcting a payment record.**

@@ -1,0 +1,1533 @@
+# JAYSTARBLISS STUDIOS DYNAMIC HUB
+# MASTER IMPLEMENTATION PROMPT — PLATFORM-WIDE SCHEDULING, ATTENDANCE, TIME-ZONE, TUTOR COMPENSATION AND NOTIFICATION SYSTEM
+
+**Repository:** `https://github.com/jaystarbliss-dynamic-hub/V3-JAYSTARBLISS-STUDIOS-MAIN-WEBSITE`
+
+**Development environment:** Google AI Studio
+
+**Technology:** React, TypeScript, Firebase Authentication, Firestore and Netlify Functions.
+
+## CRITICAL INSTRUCTION: PRESERVE THE CURRENT GOOGLE AI STUDIO WORKING STATE
+
+The developer has already started implementing the Global Time-Zone Support feature in Google AI Studio. Those changes have not yet been pushed to GitHub.
+
+Therefore:
+
+1. Inspect the current Google AI Studio working files before modifying anything.
+2. Identify all changes already made to the time-zone implementation, including partially completed work.
+3. Treat the current working project as the primary source of truth.
+4. Do not replace working or partially completed code with an older GitHub implementation.
+5. Do not discard, reset, overwrite or recreate existing changes.
+6. Do not assume that functionality absent from the last GitHub commit is absent from the current working project.
+7. Preserve useful existing implementation and extend it consistently.
+8. Inspect the latest available GitHub version only for comparison, missing dependencies and historical context.
+9. Do not commit, push, publish or deploy without explicit authorisation.
+
+The first task is to establish exactly what has already been implemented and what remains.
+
+---
+
+# 1. PROJECT OBJECTIVE
+
+Implement and properly integrate five interconnected platform capabilities:
+
+1. Programme-specific tutor assignment and compensation.
+2. Global time-zone support, recurring schedule anchoring and daylight-saving notifications.
+3. Conflict-safe class scheduling.
+4. Student missed-class tracking, annual missed-class allowance and complimentary make-up month entitlements.
+5. Integrated portal notifications, branded email templates and updated educational policies.
+
+These are not five independent projects.
+
+They must operate as one coherent scheduling, enrolment, attendance, notification and compensation system.
+
+Every implementation must extend the existing architecture and integrate with the appropriate existing pages, workflows, collections and server-side services.
+
+Do not create scattered features, redundant services, duplicate dashboards or competing sources of truth.
+
+## Existing repository findings to verify against the current working tree
+
+The last committed repository already contains:
+
+- `netlify/functions/academic-attendance.ts`
+- `netlify/functions/class-schedule-status.ts`
+- `netlify/functions/class-schedules.ts`
+- `api/_lib/schedule-link-planner.ts`
+- `api/_lib/class-schedules-core.ts`
+- `src/components/portal/StaffClassSchedulesManager.tsx`
+- `src/pages/portal/PortalCalendar.tsx`
+- `src/contexts/NotificationContext.tsx`
+- `src/components/notifications/NotificationDrawer.tsx`
+- `api/_lib/notification-policy.ts`
+- `api/_lib/email.ts`
+- `api/_lib/email-templates.ts`
+- `src/components/admin/EmailTemplateStudio.tsx`
+- `src/pages/admin/AdminNotifications.tsx`
+- `api/_lib/programme-tutor-earnings-service.ts`
+- `api/_lib/programme-tutor-earnings-core.ts`
+- `api/_lib/billing.ts`
+- `src/lib/legalDocuments.ts`
+- `src/pages/PrivacyPolicy.tsx`
+- `src/pages/TermsOfService.tsx`
+- `src/pages/RefundPolicy.tsx`
+
+Use these as starting points. Follow all actual dependencies rather than limiting the implementation to this list.
+
+---
+
+# 2. MANDATORY ARCHITECTURAL PRINCIPLES
+
+Before implementing the features, establish the proper ownership of each responsibility.
+
+Use or consolidate the following authoritative services:
+
+| Responsibility | Required central authority |
+|---|---|
+| Programme enrolment and tutor resolution | Trusted enrolment resolver |
+| Tutor compensation | Existing programme tutor earnings and billing services, extended where necessary |
+| Event time and time-zone conversion | Shared time-zone/event-time service |
+| Recurring schedule expansion | Shared recurrence engine |
+| Schedule eligibility and status | Authoritative schedule-status service |
+| Tutor/class conflict detection | Central scheduling conflict service |
+| Attendance and missed-class accounting | Authoritative attendance and entitlement service |
+| Notifications | Existing portal notification infrastructure |
+| Email delivery | Existing Resend email infrastructure |
+| Email template resolution | Existing automated email template system |
+| Policy documents | Existing central legal-document definitions |
+
+These are architectural responsibilities, not instructions to create a separate service for every row.
+
+Reuse existing implementations where possible.
+
+All financial, scheduling, attendance-entitlement and permission decisions must be enforced on the server.
+
+The frontend should display and interact with authoritative results, not independently invent business rules.
+
+---
+
+# 3. WORKSTREAM A — PROGRAMME-SPECIFIC TUTOR ASSIGNMENT AND COMPENSATION
+
+## 3.1 Distinguish public group programmes from private mentorship
+
+The platform must explicitly distinguish between:
+
+**PUBLIC_GROUP**
+
+A learner participates in a shared group programme. Where the programme has multiple assigned tutors, their earnings follow the programme's configured percentage allocations.
+
+**PRIVATE_MENTORSHIP**
+
+A learner receives individually assigned instruction or mentorship. The applicable tutor receives the authorised fixed Naira payout per billing cycle for that specific enrolment.
+
+Never use the same compensation method for both arrangements by accident.
+
+Determine delivery model from the authoritative enrolment record, not a catalogue label or client-submitted flag.
+
+## 3.2 Public group tutor allocations
+
+Preserve the existing programme-level tutor percentage configuration.
+
+Administrators must be able to:
+
+- Assign tutors to a programme.
+- Set individual percentage allocations.
+- Validate the total allocation.
+- Review the platform's retained share.
+- Modify future allocations without rewriting historical earnings.
+
+Retain internal tutor settings in the appropriate protected internal programme data.
+
+Snapshot the applicable percentage allocation at payment time.
+
+Preserve existing deterministic earnings records, wallet crediting, payment idempotency and refund reversals.
+
+## 3.3 Private mentorship assignments
+
+A student can have different tutors for different programmes.
+
+Every private programme enrolment must independently identify:
+
+- Student.
+- Programme.
+- Programme enrolment.
+- Assigned tutor.
+- Fixed tutor payout in Naira per billing cycle.
+- Applicable billing-cycle identity.
+- Assignment status.
+- Effective date.
+- Historical compensation snapshots.
+
+Do not rely on a generic student-level tutor field to represent several unrelated programme assignments.
+
+Administrators must manage these assignments within the existing student/enrolment administration workflow.
+
+Changing the tutor for one programme must not change another programme's tutor.
+
+## 3.4 Missing tutor assignments
+
+If a private mentorship enrolment lacks a valid tutor assignment:
+
+- Never distribute its payout among public programme tutors.
+- Never select the tutor from another programme.
+- Never guess.
+- Record the payment accurately.
+- Place the tutor compensation into a pending administrative-resolution state.
+
+Do not lose the underlying payment or duplicate compensation when an administrator eventually resolves the assignment.
+
+## 3.5 Partial payments
+
+A fixed tutor payout is a billing-cycle entitlement, not an amount that should be credited fully for each instalment.
+
+Use cumulative collection and cumulative earning calculations.
+
+For example, if the learner pays 50% of an eligible cycle, the tutor may become eligible for 50% of the authorised fixed payout, subject to the established compensation contract.
+
+Further instalments should credit only the incremental amount.
+
+Cumulative tutor earnings must never exceed the authorised per-cycle payout.
+
+Track separate billing cycles independently.
+
+## 3.6 Integrate all payment pathways
+
+Use one trusted compensation resolver across:
+
+- Paystack initialisation.
+- Paystack webhooks.
+- Payment reconciliation.
+- Parent checkout.
+- Multi-programme checkout.
+- Offline/manual payments.
+- Administrative payment adjustments.
+- Refunds and reversals.
+
+Resolve each programme item independently during multi-item checkout.
+
+Keep school/institutional compensation separate from ordinary public group and private mentorship compensation.
+
+Preserve existing wallet and financial integrity.
+
+---
+
+# 4. WORKSTREAM B — GLOBAL TIME-ZONE SUPPORT
+
+## 4.1 User time-zone settings
+
+Complete the existing time-zone implementation started in Google AI Studio.
+
+Create or extend the appropriate account/profile setting called **Time Zone & Region**.
+
+Make it available to students, parents, tutors, staff and administrators.
+
+Use IANA time-zone identifiers, for example:
+
+- `Africa/Lagos`
+- `Europe/London`
+- `Europe/Paris`
+- `America/New_York`
+- `America/Los_Angeles`
+- `Asia/Dubai`
+
+Detect the browser time zone and offer it for confirmation.
+
+Users must be able to select another time zone manually.
+
+Do not request GPS or unnecessary location permissions.
+
+Use a clear precedence policy:
+
+1. Explicitly saved user preference.
+2. Administrator-assigned default.
+3. Detected browser time zone.
+4. Organisation default: `Africa/Lagos`.
+
+Allow student overrides unless an explicit administrator-enforced policy exists.
+
+Use one canonical profile preference rather than duplicating contradictory time-zone settings.
+
+## 4.2 Store actual event instants
+
+Do not merely convert displayed strings.
+
+Represent new events using:
+
+- Absolute start instant.
+- Absolute end instant.
+- Original scheduling time zone.
+- Recurrence information where applicable.
+- Local recurrence date/time information.
+- Appropriate status and occurrence identity.
+
+Use Firestore Timestamps for absolute event instants.
+
+For recurring classes, retain the intended local wall-clock time, weekday and recurrence zone.
+
+A weekly Monday class at 4:00 PM Europe/London must remain at 4:00 PM London time across UK daylight-saving transitions when the London clock is the schedule's anchor.
+
+Do not use fixed UTC hours for a recurrence whose intention is to preserve a local clock time.
+
+Use a reliable IANA-aware conversion implementation.
+
+## 4.3 Backward compatibility
+
+Legacy schedules containing `date`, `startTime` and `endTime` without a time-zone identifier must continue to mean Africa/Lagos time.
+
+Safely derive their absolute instants.
+
+Do not reinterpret legacy times using a viewer's browser time zone.
+
+Make migrations repeatable and idempotent.
+
+Preserve historical attendance, meeting links, completed occurrences and all existing schedule relationships.
+
+## 4.4 Integrate all displays
+
+The same event must appear consistently in:
+
+- Student dashboards.
+- Parent dashboards.
+- Tutor dashboards.
+- Staff dashboards.
+- Administrator dashboards.
+- Portal calendar.
+- Weekly/monthly timetable.
+- Live classrooms.
+- Meeting information.
+- Class countdowns.
+- Attendance.
+- Schedule notifications.
+- Exam dates and deadlines.
+- Assignment deadlines.
+- Other time-dependent features.
+
+Convert date labels, weekday labels, grouping, ordering and filtering alongside times.
+
+Support cross-midnight date changes.
+
+Preserve the semantics of date-only records and all-day events.
+
+---
+
+# 5. WORKSTREAM C — RECURRING TIME ANCHOR AND DAYLIGHT-SAVING PREFERENCES
+
+This is a major part of the implementation.
+
+## 5.1 Tutors choose which local time remains constant
+
+For applicable private recurring classes, introduce an explicit schedule preference.
+
+### Option 1 — Preserve the tutor's local class time
+
+Internal value: `TUTOR_LOCAL_TIME`
+
+The tutor's local clock time remains constant.
+
+When the student's time zone changes its offset due to daylight saving, the student's displayed class time changes accordingly.
+
+Example:
+
+- Tutor: 4:00 PM Lagos.
+- UK student in winter: 3:00 PM.
+- UK student in summer: 4:00 PM.
+
+The tutor continues at 4:00 PM Lagos.
+
+### Option 2 — Preserve the student's local class time
+
+Internal value: `STUDENT_LOCAL_TIME`
+
+The student's local clock time remains constant.
+
+When the student's local time-zone offset changes, the system recalculates the occurrence to preserve the student's local class time.
+
+The tutor's local teaching time may therefore shift.
+
+Example:
+
+- Student: 3:00 PM London.
+- Tutor's local teaching time adjusts when London changes between standard and daylight-saving time.
+- Student continues to see 3:00 PM.
+
+## 5.2 Default behaviour
+
+For existing schedules, preserve the established original organiser/tutor time as the initial anchor unless the current implementation already contains an explicit user-approved preference.
+
+Do not silently change existing class routines.
+
+For new private schedules, allow the tutor to choose the anchor policy.
+
+Explain the consequence clearly before saving.
+
+## 5.3 Different time zones in group programmes
+
+Do not attempt to preserve the local clock time for multiple students across unrelated time zones simultaneously.
+
+Public group and school schedules should use an explicit common organiser, school or tutor anchor.
+
+The student-anchored option is suitable for private mentorship or appropriately defined groups sharing the same intended local-time requirement.
+
+## 5.4 Daylight-saving calculations
+
+Test:
+
+- UK winter/summer transitions.
+- US transitions.
+- European transitions.
+- Non-DST regions.
+- Half-hour-offset zones.
+- Midnight crossings.
+- Nonexistent local times during clock advancement.
+- Ambiguous local times during clock reversal.
+
+Define a deterministic policy for ambiguous or nonexistent recurring times.
+
+Never silently create duplicate occurrences.
+
+Changing a user's display time zone must not change the actual schedule policy for everyone else.
+
+---
+
+# 6. WORKSTREAM D — AUTOMATIC TIME-ZONE CHANGE NOTIFICATIONS AND EMAILS
+
+## 6.1 Reuse the existing notification system
+
+Do not create another notification centre.
+
+Extend:
+
+- `NotificationContext.tsx`
+- `NotificationDrawer.tsx`
+- `notification-policy.ts`
+- `email.ts`
+- `email-templates.ts`
+- `AdminNotifications.tsx`
+- `EmailTemplateStudio.tsx`
+
+Use the existing portal notification creation and Resend email delivery infrastructure.
+
+The current system already supports individual portal notifications, branded emails, delivery records, recipient validation and idempotency.
+
+Do not duplicate these capabilities.
+
+## 6.2 Automatically detect upcoming changes
+
+Implement a reliable scheduled server-side process that checks for upcoming changes in recurring class times resulting from time-zone offset transitions.
+
+It must:
+
+1. Identify recurring series whose next occurrences are affected.
+2. Compare their previous and recalculated times.
+3. Determine which recipients will actually see a changed local time.
+4. Identify the tutor, student and linked parent/guardian.
+5. Generate individual portal notifications.
+6. Send individual personalised emails.
+7. Persist delivery results.
+8. Suppress duplicate dispatches.
+
+Use the existing scheduled Netlify Function pattern where appropriate.
+
+Do not build a separate approximate daylight-saving calendar.
+
+Use the authoritative recurrence engine.
+
+Send advance notifications using a configurable period, with prompt notices when an unexpected or late-detected change occurs.
+
+## 6.3 Recipients
+
+For affected private tutoring sessions:
+
+- Tutor receives a portal notification and email.
+- Student receives a portal notification and email where a real deliverable address exists.
+- Linked parent/guardian receives a portal notification and email.
+
+Resolve actual linked relationships.
+
+For minors, prioritise the verified parent/guardian contact where appropriate.
+
+Deduplicate multiple records that refer to the same account.
+
+Do not send notifications to unrelated parents or all users.
+
+Each recipient's message must show the class time relevant to that recipient.
+
+## 6.4 Explain what actually changed
+
+Do not misrepresent a display-only time shift as a rescheduling of the actual teaching event.
+
+Each notification must distinguish between:
+
+- An actual change in the scheduled UTC instant.
+- A change in the recipient's displayed local clock time.
+- A change in the recurrence anchor.
+- A manual tutor rescheduling operation.
+
+For each recipient, include:
+
+- Class title.
+- Programme.
+- Tutor and learner names where appropriate.
+- Effective date.
+- Previous local time.
+- New local time.
+- Recipient's time-zone name.
+- Anchor policy.
+- A link to the updated timetable.
+
+## 6.5 Create a dedicated automated email template
+
+Add a system email template:
+
+**Class Time-Zone Adjustment Notice**
+
+Register it within the existing automated email event system, not as a disconnected template.
+
+Proposed event key:
+
+`class_timezone_adjustment`
+
+The template should have:
+
+- Clear subject.
+- Personalised greeting.
+- Explanation of the time-zone adjustment.
+- Previous and updated local class time.
+- Effective date.
+- Programme/session information.
+- Explanation of whether the tutor's or student's clock time is preserved.
+- Link to the updated portal schedule.
+- Appropriate Jaystarbliss branding.
+
+It must work for students, parents and tutors.
+
+Use recipient-specific token values.
+
+Add the corresponding template to the existing Email Template Studio so an authorised administrator can inspect, preview and manage its default template.
+
+Retain a safe system fallback if an administrator's custom template is invalid.
+
+## 6.6 Mandatory notification delivery policy
+
+Introduce an appropriate operational email category, such as `schedule_change`.
+
+Important operational schedule changes must not be silently suppressed by ordinary optional academic or marketing-email preferences.
+
+However:
+
+- Continue to honour invalid-email validation.
+- Honour hard bounce and complaint suppression.
+- Preserve delivery idempotency.
+- Track Resend acceptance separately from confirmed delivery.
+- Never repeatedly resend an already-accepted message.
+- Retain delivery failure records.
+
+Do not make every academic email mandatory simply to accommodate this one requirement.
+
+---
+
+# 7. WORKSTREAM E — CONFLICT-SAFE CLASS SCHEDULING
+
+## 7.1 Prevent double booking
+
+Before a class is activated, validate that the assigned tutor is not already committed to another overlapping class.
+
+Compare actual event instants, not display strings.
+
+Check:
+
+- Existing confirmed schedules.
+- Tutor reassignment.
+- Multiple tutors.
+- Recurring occurrences.
+- Single occurrence edits.
+- Substitute tutor assignments.
+- Relevant student, room and physical-resource conflicts.
+
+Do not apply restrictions to unrelated participants or resources.
+
+## 7.2 Preserve valid existing bookings
+
+If a new class conflicts with an existing confirmed class:
+
+- Keep the existing confirmed booking.
+- Reject activation of the new conflicting booking.
+- Record the attempted conflict.
+- Do not silently replace the existing class.
+
+If editing an active class creates a conflict, preserve the last valid schedule and require a safe resolution.
+
+## 7.3 Conflict state
+
+Use or extend the existing lifecycle with a clear unresolved state such as `CONFLICTED`.
+
+A conflicted class record may remain stored for audit purposes, but it must not count as an active confirmed class.
+
+Keep its conflict reason and the conflicting schedule reference.
+
+## 7.4 Central schedule eligibility
+
+Create or consolidate one authoritative eligibility rule.
+
+An unresolved conflicted class must not:
+
+- Appear in ordinary student or parent calendars.
+- Appear as a confirmed tutor commitment.
+- Count towards upcoming classes.
+- Become an active live classroom.
+- Generate normal attendance sessions.
+- Trigger ordinary reminders.
+- Be automatically completed.
+- Produce misleading schedule analytics.
+
+It must remain visible to authorised administrators in the conflict-resolution workflow.
+
+## 7.5 Recurring conflicts
+
+Evaluate individual occurrences.
+
+One conflict must not invalidate every otherwise valid occurrence in a recurring series.
+
+Maintain occurrence identity and recurrence history.
+
+Do not create duplicate occurrences when regenerating a series.
+
+## 7.6 Concurrency
+
+Conflict validation must be enforced server-side.
+
+Use appropriate Firestore transactions or an atomic reservation strategy.
+
+Prevent two administrators from independently passing separate checks and booking the same tutor at overlapping times.
+
+A browser-only conflict check is insufficient.
+
+## 7.7 Administrative resolution
+
+Integrate conflict resolution into the existing scheduling administration area.
+
+Allow authorised administrators to:
+
+- Change the tutor.
+- Change the time.
+- Change the date.
+- Cancel the proposed booking.
+- Restore a class after successful validation.
+
+Maintain audit history.
+
+Do not silently bypass double-booking protection through an override.
+
+---
+
+# 8. WORKSTREAM F — STUDENT MISSED-CLASS TRACKER AND ANNUAL MAKE-UP ENTITLEMENT
+
+This is a new feature and a significant business-policy change.
+
+Implement it as an extension of the existing programme enrolment, scheduling and attendance system.
+
+Do not create an unrelated attendance application.
+
+## 8.1 Existing functionality
+
+The current system already supports:
+
+- Per-student attendance entries.
+- Attendance values: `PRESENT`, `ABSENT`, `LATE`, `EXCUSED`.
+- Schedule-level status changes.
+- Class rescheduling.
+- Replacement schedule records.
+
+Extend these capabilities.
+
+Do not confuse:
+
+- A student being absent from a class.
+- A tutor being absent.
+- A class being cancelled.
+- A session not being held.
+- A class being rescheduled.
+- An individual learner being excused.
+
+These are different events with different financial and contractual consequences.
+
+## 8.2 Introduce a Missed Class Bank
+
+Provide a feature called **Missed Class Allowance** or **Missed Class Bank**.
+
+It must be attached to the specific student-programme enrolment.
+
+Do not maintain one global counter for a student who participates in multiple programmes.
+
+For each eligible enrolment, show:
+
+- Standard number of sessions per billing month.
+- Annual missed-class allowance.
+- Missed classes accumulated.
+- Remaining allowance.
+- Whether a complimentary make-up month has been earned.
+- Number of make-up sessions available.
+- Make-up month status.
+- Sessions already used.
+- Relevant entitlement period.
+- Relevant attendance history.
+
+The display should make the allowance understandable to students, parents and tutors.
+
+## 8.3 Annual allowance calculation
+
+The annual missed-class allowance must not exceed the student's normal monthly class allocation.
+
+Example:
+
+| Programme entitlement | Value |
+|---|---:|
+| Normal monthly classes | 15 |
+| Annual missed-class cap | 15 |
+| Required accumulated missed classes | 15 |
+| Complimentary make-up entitlement | 1 month |
+| Make-up classes available | Up to 15 |
+
+This is an illustrative calculation.
+
+Read the actual programme/enrolment fee agreement and timetable configuration.
+
+Use the canonical `sessionsPerBillingCycle` or equivalent contractual entitlement if available.
+
+Do not derive the permanent cap from a random calendar month that happens to contain an unusual number of weekdays.
+
+Where a programme has no explicit session allowance, require an administrator to configure it before activating missed-class tracking.
+
+## 8.4 Entitlement year
+
+Establish one authoritative entitlement year for each enrolment.
+
+Prefer an enrolment/service-year-based period, with a clear start and end date, unless the existing programme contract explicitly defines a calendar year.
+
+The platform must show the period to which the counter applies.
+
+The annual allowance must reset only when the next authorised entitlement year begins.
+
+Do not reset the counter merely because someone changes a payment date or edits the timetable.
+
+Allow administrators to review historical entitlement periods.
+
+## 8.5 Which absences count?
+
+The annual bank is intended for learner-caused missed sessions, not tutor or platform failures.
+
+Eligible events should include a tutor-confirmed student no-show or qualifying learner-initiated missed lesson where no same-week replacement is successfully completed.
+
+Use explicit reason classifications.
+
+For example:
+
+- `STUDENT_NO_SHOW`
+- `STUDENT_LATE_CANCELLATION`
+- `STUDENT_EXCUSED`
+- `TUTOR_UNAVAILABLE`
+- `TUTOR_CANCELLED`
+- `STUDIO_CANCELLED`
+- `SCHOOL_CLOSURE`
+- `SAME_WEEK_MAKEUP_PENDING`
+- `SAME_WEEK_MAKEUP_DELIVERED`
+- `MISSED_CLASS_CREDITED`
+- `MISSED_CLASS_FORFEITED`
+
+Determine which reasons count from the approved policy configuration.
+
+A tutor-caused cancellation, tutor absence, studio failure, system outage or other provider-caused non-delivery must never consume the student's missed-class allowance.
+
+Such cases remain subject to the existing obligation to provide the replacement session or other agreed remedy.
+
+Do not use a broad class-level `ABSENT` status as proof that every learner was absent.
+
+For group schedules, assess each learner's individual attendance.
+
+## 8.6 Same-week rescheduling exception
+
+This rule is essential.
+
+Where a learner misses a class but the tutor is able to rearrange and successfully deliver the replacement within the same defined teaching week:
+
+- Do not count the missed class against the annual allowance.
+- Link the replacement to the original logical class occurrence.
+- Do not count the replacement as an additional contracted class.
+- Do not deduct two classes from the student's entitlement.
+- Preserve the original attendance and rescheduling audit trail.
+
+Define the week using the authoritative scheduling time zone, with a clear week-start convention.
+
+If a replacement is merely proposed but has not been delivered by the end of the eligible week, it must not be treated as successfully completed.
+
+Where a replacement is scheduled but the student misses that replacement, treat it as one logical missed class, not two.
+
+The system must prevent double-counting.
+
+A sensible implementation is to keep a missed occurrence in a pending same-week resolution state and finalise its missed-class accounting once the allowed same-week replacement window closes.
+
+## 8.7 When a missed class is counted
+
+When a tutor confirms a learner no-show or qualifying absence:
+
+1. Record the student-specific attendance event.
+2. Identify the exact programme enrolment.
+3. Check the applicable missed-class policy.
+4. Check whether a same-week replacement was completed.
+5. Determine whether the event is eligible for the missed-class bank.
+6. Apply the entitlement change exactly once.
+7. Update the student's missed-class summary.
+8. Notify relevant participants according to policy.
+
+If the absence is eligible and no same-week replacement is completed, add one missed class to that enrolment's annual counter, subject to the cap.
+
+## 8.8 Reaching the annual cap earns one complimentary make-up month
+
+When the accumulated qualifying missed classes reach the annual cap, award exactly one complimentary make-up month for that enrolment and entitlement year.
+
+For example:
+
+- Normal programme entitlement: 15 sessions monthly.
+- Student accumulates 15 qualifying missed sessions.
+- The system awards one complimentary make-up month.
+- The make-up month provides up to the corresponding normal monthly session entitlement.
+
+This is a service entitlement, not a cash payment or refundable wallet balance.
+
+Create a clear entitlement record such as `COMPLIMENTARY_MAKEUP_MONTH`.
+
+It must include:
+
+- Student.
+- Programme.
+- Enrolment.
+- Entitlement year.
+- Number of eligible missed sessions.
+- Authorised session allocation.
+- Awarded date.
+- Make-up month status.
+- Scheduled session references.
+- Sessions delivered.
+- Sessions still remaining.
+- Administrative adjustments.
+
+The award must be created only once.
+
+A repeated attendance save, duplicate request or webhook must never produce a second free month.
+
+## 8.9 Complimentary make-up month delivery
+
+The earned make-up month must be schedulable through the existing class scheduling system.
+
+Administrators and tutors should be able to coordinate the month and create its sessions without charging additional tuition.
+
+The make-up sessions must:
+
+- Be linked to the originating enrolment.
+- Be linked to the missed-class entitlement.
+- Have their own occurrence IDs.
+- Preserve the original missed-session references.
+- Use the same time-zone and conflict-validation rules as normal sessions.
+- Appear in the appropriate calendars.
+- Support attendance recording.
+- Be identifiable as complimentary make-up sessions.
+
+Do not create a separate calendar.
+
+Do not create sessions that bypass tutor availability or normal conflict validation.
+
+Do not create repeated paid class entitlements from the same missed-class bank.
+
+## 8.10 Attendance during the complimentary make-up month
+
+A complimentary make-up month is a limited recovery entitlement.
+
+If the student misses a scheduled make-up session:
+
+- Record the attendance normally.
+- Do not automatically award another missed-class credit for that session.
+- Do not generate another complimentary month.
+- Do not automatically reschedule it indefinitely.
+- Apply the disclosed make-up month policy.
+
+The tutor is not automatically responsible for providing unlimited additional sessions resulting from repeated student no-shows during an already-earned complimentary month.
+
+Provider-caused failures during the complimentary month must still be handled fairly and separately.
+
+## 8.11 Annual cap and forfeiture
+
+The bank must never exceed the configured annual limit.
+
+Once the cap is reached and the one complimentary make-up month is awarded:
+
+- Stop accumulating further make-up credits under that entitlement year.
+- Continue recording attendance accurately.
+- Record additional eligible misses as `MISSED_CLASS_FORFEITED` or an equivalent auditable classification.
+- Do not allow those additional absences to create another complimentary month.
+- Do not create an unlimited rescheduling obligation.
+
+The user-facing interface must explain that the allowance is capped and that additional uncredited student-caused absences are forfeited under the published programme policy.
+
+The next entitlement year receives its own separately tracked allowance.
+
+## 8.12 Financial integration
+
+The free make-up month must be genuinely free to the learner.
+
+Integrate the entitlement with the existing programme billing/subscription and service-entitlement model.
+
+Requirements:
+
+- Do not charge additional tuition for the awarded make-up month.
+- Prevent an ordinary renewal from charging the learner for a cycle that has been granted as complimentary.
+- Correctly account for the complimentary service period.
+- Preserve the student's original payment history.
+- Do not generate a fake Paystack payment.
+- Do not fabricate revenue or cash-wallet credits.
+- Do not accidentally cancel an entire subscription.
+- Do not allow duplicate complimentary credits.
+- Ensure billing dates, `paidThrough`, `nextDueAt` or equivalent service periods are updated consistently.
+
+Inspect the actual Paystack recurring-billing implementation before choosing the mechanism.
+
+If an automatic billing pause or cycle deferral cannot be performed safely through the existing integration, flag the entitlement for authorised billing administration rather than claiming that a remote subscription has been paused.
+
+The learner must not be charged twice or lose their earned make-up service entitlement because of a billing implementation detail.
+
+## 8.13 Tutor compensation integration
+
+A complimentary student make-up month must not accidentally produce duplicate tutor compensation.
+
+Use the applicable programme compensation agreement:
+
+- Public group programme: authorised programme compensation model.
+- Private mentorship: assigned tutor's authorised fixed payout model.
+- School arrangements: existing institutional compensation rules.
+
+Ensure the system does not pay the tutor twice for the same logical session simply because a replacement occurrence exists.
+
+Do not automatically reduce an authorised tutor payout because the original session was missed by the student.
+
+Any compensation for delivering the complimentary period must follow an explicit authorised arrangement.
+
+## 8.14 Admin controls
+
+Integrate missed-class settings into the existing student/programme enrolment administration workflow.
+
+Administrators should be able to:
+
+- View each enrolment's allowance.
+- Set the normal sessions-per-month entitlement.
+- Enable or disable missed-class tracking where contractually appropriate.
+- Set the annual cap within authorised limits.
+- Review pending same-week make-ups.
+- Review recorded absences.
+- Inspect the entitlement ledger.
+- Review the one complimentary month.
+- Schedule the complimentary sessions.
+- Correct an erroneous attendance classification.
+- Reverse an erroneous missed-class credit.
+- Record an authorised exception.
+
+Every manual adjustment must include a reason, administrator identity and timestamp.
+
+Do not permit tutors to secretly alter the annual cap or create complimentary billing credits.
+
+Tutors may record attendance and the legitimate session outcome. Financial and policy overrides remain restricted.
+
+## 8.15 User visibility
+
+Create a naturally integrated section within the existing programme, student and parent views.
+
+Students and parents should be able to see:
+
+- Their normal monthly class entitlement.
+- Missed classes recorded.
+- Annual allowance.
+- Number of remaining eligible missed classes before the make-up entitlement is earned.
+- Whether their complimentary make-up month has been awarded.
+- The make-up timetable.
+- Completed and remaining make-up sessions.
+
+Tutors should be able to see the relevant attendance and make-up information for students assigned to them.
+
+Administrators should have the complete entitlement and audit view.
+
+Do not overcrowd the main dashboard with a large new collection of cards. Integrate this within existing programme or attendance information.
+
+---
+
+# 9. WORKSTREAM G — UPDATE THE LEGAL AND PROGRAMME POLICIES
+
+## 9.1 Existing policy must be reconciled
+
+The current Education Programme Terms already say:
+
+- Private 1-on-1 learners or parents should give at least 24 hours' notice to reschedule.
+- If a Jaystarbliss tutor cancels or reschedules a class, a replacement is provided at no extra charge.
+
+Preserve these valid protections and reconcile them with the new missed-class bank.
+
+Do not introduce contradictory clauses.
+
+## 9.2 Update the correct legal documents
+
+Use the central legal definitions in:
+
+`src/lib/legalDocuments.ts`
+
+Update the following:
+
+**A. Terms of Service — Education & Programme Terms**
+
+Expand the existing `Missed Lessons & Rescheduling` clause to explain the missed-class allowance, eligibility, same-week replacement rule, annual cap, complimentary make-up month and forfeiture of excess student-caused absences.
+
+**B. Refund & Cancellation Policy**
+
+Where relevant, explain that a complimentary make-up month is an educational service credit and is not a cash refund or withdrawable wallet balance.
+
+Clarify how this interacts with paid billing cycles and service dates.
+
+**C. Privacy Policy**
+
+Explain that attendance records, absence reasons, rescheduling records, missed-class allowance balances, make-up entitlement records and related notifications may be processed to administer educational services, enforce agreed programme entitlements, manage billing and communicate with authorised parents/guardians.
+
+Do not put the entire contractual attendance policy into the Privacy Policy.
+
+**D. Parent/Guardian information**
+
+Ensure parents are properly informed where the learner is under 18.
+
+## 9.3 Legal and fairness safeguards
+
+The new attendance policy must not absolve tutors or Jaystarbliss Studios of responsibility for tutor-caused cancellations, failures to deliver a class, technical failures attributable to the provider or other contractual service failures.
+
+It must not retroactively remove entitlements already earned by existing learners.
+
+Publish material changes with a new document version and effective date.
+
+Apply the new arrangement prospectively to applicable enrolments, with an appropriate notice and acceptance process where necessary.
+
+Do not silently change existing contractual rights.
+
+Have the final legal wording reviewed by an appropriately qualified Nigerian legal professional before treating it as legally approved.
+
+---
+
+# 10. WORKSTREAM H — UNIFIED NOTIFICATIONS AND EMAIL FOR ALL NEW EVENTS
+
+Use the existing NotificationContext, NotificationDrawer, admin notification dispatch, Resend delivery service and automated email template system.
+
+Do not add another email centre or notification engine.
+
+Add appropriate event definitions for:
+
+- Class time-zone adjustment.
+- Class manually rescheduled.
+- Class cancelled.
+- Tutor-related schedule change.
+- Same-week make-up scheduled.
+- Student absence recorded.
+- Missed-class allowance updated.
+- Complimentary make-up month awarded.
+- Complimentary make-up sessions scheduled.
+- Make-up entitlement completed.
+- Other essential schedule changes.
+
+Not every event needs an email.
+
+Create appropriate category rules:
+
+- Important schedule changes must be delivered consistently.
+- Individual absence updates can use portal notifications and configured email rules.
+- Important entitlement milestones should notify the student and linked parent/guardian.
+- Tutor recipients should receive relevant teaching-workflow notifications.
+- Optional marketing preferences must not suppress mandatory operational notices.
+- Hard bounces and complaints must remain respected.
+
+For minors, resolve the actual verified parent/guardian relationship.
+
+For every notification, ensure:
+
+- Correct recipient.
+- Correct role.
+- Correct class/programme relationship.
+- Correct local time.
+- Correct event status.
+- Appropriate link.
+- Idempotency key.
+- Delivery tracking.
+
+Never send a notification merely because a record exists. Confirm that the underlying event genuinely occurred.
+
+---
+
+# 11. WORKSTREAM I — INTEGRATION OF ALL SCHEDULING SYSTEMS
+
+Every new schedule or replacement occurrence must be processed through the same authoritative scheduling rules.
+
+This includes:
+
+- Normal classes.
+- Private mentorship.
+- Public group classes.
+- School classes.
+- Recurring sessions.
+- Same-week make-ups.
+- Complimentary make-up sessions.
+- Rescheduled occurrences.
+- Time-zone-adjusted occurrences.
+
+## 11.1 No duplicate class counting
+
+A replacement session must remain associated with its original logical class entitlement.
+
+A rescheduled class must not be counted as two contracted sessions.
+
+A time-zone recalculation must not create a second class.
+
+A missed-class entitlement must not create another paid session entitlement.
+
+## 11.2 No duplicate attendance
+
+Attendance must remain associated with the correct student and logical session.
+
+Repeated saves must update the relevant authoritative record rather than creating a second missed class.
+
+Where a replacement occurrence is delivered, maintain the original and replacement relationship.
+
+## 11.3 Historical protection
+
+Preserve completed classes, attendance history, previously paid tutor earnings and prior entitlements.
+
+Do not rewrite historical records when the recurrence rule, tutor assignment or time-zone preference changes.
+
+Use snapshots and audit history.
+
+## 11.4 Conflict validation
+
+Every generated, manually edited, replacement or make-up occurrence must pass the authoritative tutor and resource conflict checks.
+
+A conflicted occurrence must not be activated.
+
+It must not trigger normal calendars, reminders, attendance or live-class access.
+
+## 11.5 Status consistency
+
+Maintain clear distinctions between:
+
+- Scheduled.
+- Ongoing.
+- Completed.
+- Student attended.
+- Student absent.
+- Tutor cancelled.
+- Class cancelled.
+- Rescheduled.
+- Same-week make-up pending.
+- Conflicted.
+- Complimentary make-up session.
+- Forfeited missed-class credit.
+
+Do not reuse one status to represent two different business events.
+
+---
+
+# 12. ADMINISTRATIVE USER EXPERIENCE
+
+Integrate all configuration into existing management workflows.
+
+Avoid creating a separate unrelated administration section for every capability.
+
+Recommended placement:
+
+| Function | Natural location |
+|---|---|
+| Tutor percentage allocations | Existing programme tutor earnings configuration |
+| Private tutor assignment and fixed payout | Student programme enrolment administration |
+| Personal time zone | Account/profile settings |
+| Tutor time-anchor preference | Existing class scheduling workflow |
+| Schedule conflict review | Existing administration scheduling workflow |
+| Missed-class allowance settings | Programme/enrolment administration |
+| Attendance and no-show recording | Existing attendance interface |
+| Complimentary month management | Existing programme, schedule and billing workflows |
+| Notification template defaults | Existing Email Template Studio |
+| Notification delivery monitoring | Existing Notifications & Email Centre |
+| Legal policy changes | Existing central legal documents |
+
+Create new subsections only when existing page structure genuinely requires them.
+
+Keep the normal user experience simple.
+
+---
+
+# 13. DATA INTEGRITY, PERMISSIONS AND AUDIT TRAILS
+
+Every financial, attendance and schedule operation must validate the relevant user, enrolment, role and permissions.
+
+Do not trust browser-provided:
+
+- Tutor IDs.
+- Attendance entitlements.
+- Missed-class counters.
+- Billing amounts.
+- Class time-zone identifiers.
+- Schedule statuses.
+- Complimentary-month grants.
+- Wallet amounts.
+
+Use server-side validation.
+
+Prefer transactional updates for:
+
+- Missed-class counter increments.
+- Complimentary entitlement grants.
+- Missed-class ledger reversals.
+- Tutor wallet credits.
+- Schedule activation.
+- Conflict reservations.
+- Billing-cycle service credits.
+
+Use deterministic IDs and idempotency.
+
+Maintain audit trails for:
+
+- Attendance changes.
+- Absence confirmation.
+- Same-week make-up creation and completion.
+- Missed-class credits.
+- Forfeitures.
+- Complimentary-month awards.
+- Tutor reassignment.
+- Payout adjustments.
+- Time-zone preference changes.
+- Schedule recalculation.
+- Time-zone notifications.
+- Conflict creation and resolution.
+- Billing adjustments.
+
+Do not delete historical financial or attendance evidence to make a new calculation easier.
+
+---
+
+# 14. MIGRATION PLAN
+
+Before introducing new Firestore fields or collections, inspect the existing data model.
+
+Use the existing authoritative programme enrolment and attendance structures wherever possible.
+
+If a separate entitlement ledger is required, relate it to the canonical enrolment and do not duplicate the student's source-of-truth information.
+
+Migrate carefully:
+
+1. Add compatible fields.
+2. Establish shared server-side services.
+3. Introduce new records for new functionality.
+4. Backfill eligible existing records where safe.
+5. Verify historical results.
+6. Switch authoritative readers and writers.
+7. Retire old logic only when its dependencies have been handled.
+
+All migrations must be safe to rerun.
+
+Do not retroactively charge missed-class penalties, create free-month entitlements from incomplete historical data or modify previous tutor earnings.
+
+---
+
+# 15. TESTING REQUIREMENTS
+
+The implementation is incomplete until the major interactions are tested.
+
+## 15.1 Tutor compensation
+
+Test:
+
+- Public group with one tutor.
+- Public group with multiple tutors.
+- Different private tutors across programmes.
+- Missing private tutor.
+- Partial payments.
+- Multiple billing cycles.
+- Parent checkout containing multiple programme items.
+- Duplicate webhooks.
+- Refunds and reversals.
+- Tutor reassignment.
+- Complimentary month.
+- School payment exclusions.
+
+## 15.2 Global time zones
+
+Test:
+
+- Lagos to London.
+- Lagos to New York.
+- Lagos to Los Angeles.
+- Lagos to Paris.
+- Lagos to Dubai.
+- Manual time-zone selection.
+- Browser detection.
+- Student override.
+- Administrator default.
+- Cross-midnight events.
+- DST changes.
+- Half-hour offsets.
+- Recurring schedule expansion.
+- Legacy Lagos records.
+- Multiple participants seeing the same event differently.
+
+## 15.3 Time-anchor modes
+
+Test:
+
+- Tutor-anchored schedule.
+- Student-anchored schedule.
+- UK winter transition.
+- UK summer transition.
+- Tutor-zone transition.
+- Student-zone transition.
+- Different local times for tutor and student.
+- Different time zones for two students in a group.
+
+Confirm that the selected local clock remains constant.
+
+## 15.4 Notifications
+
+Test:
+
+- Tutor receives a change notice.
+- Student receives a change notice.
+- Linked parent receives a change notice.
+- Each recipient receives the correct local class time.
+- One recipient has no deliverable email.
+- One recipient has an optional academic-email opt-out.
+- One address is suppressed.
+- Duplicate scheduled runs.
+- Email failure and retry.
+- Rescheduled class.
+- Make-up entitlement.
+- Same-week replacement.
+- Correct template fallback.
+
+## 15.5 Class conflicts
+
+Test:
+
+- New class overlapping a tutor's existing class.
+- Tutor reassignment conflict.
+- Recurring occurrence conflict.
+- Multiple tutor class.
+- Concurrent administrator booking attempts.
+- Different time zones for the overlapping classes.
+- Conflict resolution.
+- Conflicted occurrence excluded from calendars and normal workflows.
+- Historical schedule protection.
+
+## 15.6 Missed-class allowance
+
+Test:
+
+- Normal attendance.
+- Student no-show.
+- Excused absence.
+- Tutor cancellation.
+- Studio cancellation.
+- Student late cancellation.
+- Same-week replacement successfully delivered.
+- Same-week replacement not delivered.
+- Student misses the replacement.
+- Absence counted exactly once.
+- Monthly session entitlement of 15.
+- Annual cap of 15.
+- Cap reached and complimentary month awarded.
+- Duplicate attendance save.
+- Duplicate complimentary grant.
+- Additional absence after the annual cap.
+- New entitlement year.
+- Complimentary make-up month scheduled.
+- Student misses a complimentary make-up session.
+- Provider-caused failure during make-up month.
+- Billing cycle adjustment.
+- Tutor compensation.
+- Parent visibility.
+
+## 15.7 Legal documents
+
+Verify that:
+
+- The Education Terms accurately describe the new policy.
+- The Refund Policy does not contradict the complimentary service entitlement.
+- The Privacy Policy accurately describes the personal data processing.
+- Existing legal sections remain intact.
+- Version and effective dates are correct.
+- Previously earned rights are preserved.
+
+## 15.8 Regression testing
+
+Preserve and run the existing schedule, attendance, billing, notification and programme tutor earnings test suites.
+
+Do not delete or weaken tests to make the new features appear successful.
+
+---
+
+# 16. DESIGN AND CODE ORGANISATION REQUIREMENTS
+
+Follow the permanent project custom instructions.
+
+The interface must remain restrained and professional.
+
+Specifically:
+
+- Do not introduce unnecessary pill badges.
+- Do not give every card a different colour.
+- Do not add decorative colour blocks to ordinary information.
+- Do not overload dashboards with cards.
+- Do not create unnecessary navigation items.
+- Do not duplicate related settings.
+- Do not scatter functionality across unrelated pages.
+- Do not create another notification centre.
+- Do not create another email template manager.
+- Do not create another calendar.
+- Do not create multiple competing scheduling engines.
+
+Preserve the established Jaystarbliss Dynamic Hub theme.
+
+Use the brand colours consistently:
+
+- `#1E293B`
+- `#B91C1C`
+- `#F8FAFC`
+
+Use neutral surfaces and semantic colour only when it communicates something important.
+
+Prioritise consistent typography, spacing, component styling, navigation and responsive layouts.
+
+Reuse existing components when appropriate.
+
+Keep the implementation modular without overengineering.
+
+---
+
+# 17. IMPLEMENTATION ORDER
+
+Implement in this order so the features build on one another and do not produce scattered patches.
+
+**Phase 1 — Working-state audit**
+
+Inspect the Google AI Studio working tree, current modifications, existing time-zone implementation, GitHub baseline, data structures and test coverage.
+
+Document what is already implemented and what is missing.
+
+**Phase 2 — Domain and data-model foundation**
+
+Establish authoritative enrolment, compensation, event-time, recurrence, attendance-entitlement and schedule-conflict models.
+
+Resolve legacy compatibility.
+
+**Phase 3 — Shared server-side services**
+
+Implement or extend the compensation resolver, time-zone resolver, recurrence service, conflict validator and missed-class entitlement service.
+
+**Phase 4 — Core scheduling and attendance workflows**
+
+Integrate recurring anchor preferences, time-zone conversions, conflict-safe creation/editing, attendance outcomes, same-week replacement and missed-class accounting.
+
+**Phase 5 — Compensation and billing integration**
+
+Integrate public tutor percentage allocations, private fixed payouts, partial payments and complimentary make-up service credits.
+
+**Phase 6 — Notifications and email**
+
+Extend the existing notification infrastructure, add the new system email templates and implement automatic time-zone notifications and relevant attendance-entitlement notices.
+
+**Phase 7 — User interfaces**
+
+Integrate the updated controls into the existing programme, scheduling, attendance, account settings, parent and student experiences.
+
+**Phase 8 — Legal documents and migration**
+
+Update central policy definitions, implement safe migration and preserve previously established entitlements.
+
+**Phase 9 — Comprehensive testing**
+
+Run unit, integration, end-to-end and regression tests.
+
+Resolve failures before claiming completion.
+
+**Phase 10 — Clean-up and report**
+
+Remove redundant logic introduced by the implementation and prepare a detailed delivery report.
+
+Do not leave multiple unfinished versions of the same feature.
+
+---
+
+# 18. FINAL ACCEPTANCE CRITERIA
+
+The implementation is complete only when:
+
+1. A student can have different private tutors across different programmes.
+2. Public group and private mentorship compensation are calculated differently and correctly.
+3. Every relevant user sees class times in their own time zone.
+4. Tutors can choose whether their own local class time or the student's local class time remains constant.
+5. Daylight-saving transitions are handled through the authoritative recurrence engine.
+6. Affected tutors, students and linked parents receive accurate portal notifications and emails.
+7. The new time-zone email template appears in the existing Email Template Studio.
+8. Class conflicts are detected and cannot create overlapping confirmed tutor commitments.
+9. Conflicted classes are excluded from active calendar and normal class workflows.
+10. The existing attendance system records student-specific absences correctly.
+11. Eligible missed classes accumulate in a per-programme annual allowance.
+12. A successfully delivered same-week make-up does not consume the allowance.
+13. Tutor-caused cancellations do not consume student allowances.
+14. The annual missed-class cap is never exceeded.
+15. Reaching the configured cap awards exactly one complimentary make-up month.
+16. The complimentary month does not result in an unintended student tuition charge.
+17. Make-up sessions use the same calendar, time-zone, attendance and conflict rules as ordinary sessions.
+18. Repeated requests cannot create duplicate attendance credits, complimentary months or tutor payments.
+19. The legal documents accurately describe the new policy.
+20. Existing working Google AI Studio changes are preserved.
+21. The new features fit naturally into the existing platform without unnecessary new pages, duplicated systems or visual clutter.
+22. Relevant tests pass and all remaining limitations are disclosed.
+
+---
+
+# 19. FINAL DELIVERY REPORT
+
+Provide:
+
+- What the Google AI Studio workspace contained before implementation.
+- Which existing time-zone changes were preserved.
+- What was already working.
+- What was missing.
+- Architectural changes.
+- Files modified.
+- New services and data structures.
+- Firestore schema changes.
+- Migration results.
+- Compensation changes.
+- Recurring schedule and time-zone changes.
+- Notification and email template changes.
+- Conflict-prevention changes.
+- Attendance and missed-class entitlement changes.
+- Legal document changes.
+- Tests executed and their actual results.
+- Outstanding configuration.
+- Remaining limitations and risks.
+
+Clearly separate implemented, tested, partially implemented and unimplemented work.
+
+Do not report features as completed merely because their interfaces were created.
+
+Do not push or deploy production changes without authorisation.
+
+---
+
+# FINAL DEVELOPMENT DIRECTIVE
+
+Build this as one reliable educational platform, not as a series of disconnected feature additions.
+
+An absence must be correctly distinguished from a tutor cancellation. A rescheduled class must not be counted twice. A student must not lose an entitlement because of a tutor's failure. A free make-up month must not accidentally trigger another tuition charge. A daylight-saving transition must not silently move a class to an unexpected time. A tutor must not be double-booked. An unresolved conflict must not continue behaving like a confirmed class.
+
+All payment, attendance, entitlement, schedule, notification and policy decisions must agree with one authoritative set of business rules.
+
+Preserve existing functionality, integrate carefully with the work already in progress in Google AI Studio, maintain historical integrity, and test the complete end-to-end workflows.
+
+**The goal is not merely to add these features. The goal is to make the entire system work together correctly.**

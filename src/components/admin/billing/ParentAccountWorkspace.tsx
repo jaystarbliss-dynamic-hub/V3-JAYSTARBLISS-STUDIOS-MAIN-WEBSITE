@@ -32,6 +32,7 @@ import {
   type StudentProgrammeSetupStudent,
 } from './StudentProgrammeSetup';
 import type { AccountDrawerTarget } from '../AdminAccountBillingDrawer';
+import { resolveEarliestPayableDueDate } from '../../../../api/_lib/parent-billing-resolver';
 
 type WorkspaceTab =
   | 'overview'
@@ -483,7 +484,32 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
   const activityHistory: any[] = Array.isArray(details?.activityHistory) ? details.activityHistory : [];
 
   const totalParentPayable = Number(summary.totalParentPayable || 0);
-  const earliestDueDate = account.earliestNextDueDate || summary.earliestNextDueDate || null;
+  const earliestDueDate =
+    details?.earliestNextDueDate ||
+    account.earliestNextDueDate ||
+    summary.earliestNextDueDate ||
+    resolveEarliestPayableDueDate(
+      childrenList.flatMap((c: any) =>
+        Array.isArray(c.programmes) && c.programmes.length > 0
+          ? c.programmes.map((p: any) => ({
+              billingSource: p.billingSource,
+              nextDueDate: p.nextDueDate,
+              status: p.status,
+              amount: p.remainingBalance,
+            }))
+          : !c.isSchoolStudent && c.earliestNextDueDate
+            ? [
+                {
+                  billingSource: 'PARENT_FUNDED',
+                  nextDueDate: c.earliestNextDueDate,
+                  status: c.subscriptionStatus,
+                  amount: c.parentPayableBalance,
+                },
+              ]
+            : []
+      )
+    ) ||
+    null;
   const unresolvedQueries = Number(
     account.unresolvedQueryCount ?? summary.unresolvedQueryCount ?? 0
   );

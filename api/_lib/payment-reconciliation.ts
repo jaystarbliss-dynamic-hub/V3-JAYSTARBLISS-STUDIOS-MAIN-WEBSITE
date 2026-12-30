@@ -1067,6 +1067,20 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
       }
     }
 
+    const existingIndStudentSet = new Set<string>();
+    const existingStdStudentSet = new Set<string>();
+    if ((role === "parent" || role === "student") && targetStudentIds.length > 0) {
+      for (const cid of targetStudentIds) {
+        if (!cid) continue;
+        const [indExistsSnap, stdExistsSnap] = await Promise.all([
+          transaction.get(adminDb.collection("individualStudents").doc(cid)),
+          transaction.get(adminDb.collection("students").doc(cid)),
+        ]);
+        if (indExistsSnap.exists) existingIndStudentSet.add(cid);
+        if (stdExistsSnap.exists) existingStdStudentSet.add(cid);
+      }
+    }
+
     const existingSchoolProgSubMap = new Map<string, Record<string, any> | null>();
     if (role === "school" && verifiedSchoolAllocations.length > 0) {
       for (const alloc of verifiedSchoolAllocations) {
@@ -1563,12 +1577,25 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
           paidThrough: childPaidThroughIso,
           nextDueDate: childPaidThroughIso
         };
-        transaction.set(indRef, studentPaidPayload, { merge: true });
-        transaction.set(stdRef, studentPaidPayload, { merge: true });
+        // Only update existing student documents so we NEVER create a nameless ghost stub doc in the mirror collection
+        if (existingIndStudentSet.has(targetSid)) {
+          transaction.set(indRef, studentPaidPayload, { merge: true });
+        }
+        if (existingStdStudentSet.has(targetSid)) {
+          transaction.set(stdRef, studentPaidPayload, { merge: true });
+        }
 
         if (role === "parent") {
           const childSubId = `parent_${userId}_child_${targetSid}`;
-          const childAmt = Number(itemForChild?.amount || plan.baseAmount);
+          const paidForChild = Number(itemForChild?.amount || (targetStudentIds.length === 1 ? plan.baseAmount : 0));
+          const childContractAmt = Number(
+            (itemForChild as any)?.contractAmount ||
+              (itemForChild as any)?.agreedFee ||
+              childPriorSub?.agreedFee ||
+              childPriorSub?.amount ||
+              paidForChild ||
+              0
+          );
           transaction.set(
             adminDb.collection("billingSubscriptions").doc(childSubId),
             buildCanonicalSubscriptionWritePayload({
@@ -1585,8 +1612,8 @@ export async function reconcileSuccessfulCharge(tx: any, verifiedUserId?: string
               planId,
               planName: asString(itemForChild?.programName || plan.name),
               programmeName: asString(itemForChild?.programName || plan.name),
-              amount: childAmt,
-              amountPaid: childAmt,
+              amount: childContractAmt > 0 ? childContractAmt : paidForChild,
+              amountPaid: paidForChild > 0 ? paidForChild : childContractAmt,
               remainingBalance: 0,
               currency: "NGN",
               billingCycle: childDurationWeeks >= 12 ? "termly" : "monthly",

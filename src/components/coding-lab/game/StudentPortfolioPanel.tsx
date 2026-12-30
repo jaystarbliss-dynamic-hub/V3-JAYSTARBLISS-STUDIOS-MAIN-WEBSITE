@@ -14,6 +14,7 @@ import type {
   StudentPortfolioProject,
 } from '../../../../api/_lib/coding-lab-game/types';
 import { comparePortfolioVersions } from '../../../services/codingLab/CodingLabPortfolioService';
+import { CodeSurface } from '../code-surface/CodeSurface';
 
 export interface StudentPortfolioPanelProps {
   projects: StudentPortfolioProject[];
@@ -261,7 +262,7 @@ export const StudentPortfolioPanel: React.FC<StudentPortfolioPanelProps> = ({
           }}
         >
           <div
-            className={`w-full max-w-3xl my-auto rounded-2xl border shadow-2xl overflow-hidden ${cardSurface}`}
+            className={`w-full max-w-5xl my-auto rounded-2xl border shadow-2xl overflow-hidden ${cardSurface}`}
           >
             <div
               className={`px-5 py-4 border-b flex items-center justify-between gap-3 ${
@@ -362,21 +363,30 @@ export const StudentPortfolioPanel: React.FC<StudentPortfolioPanelProps> = ({
                         <strong>Note:</strong> {ver.note}
                       </p>
                     )}
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
                       <div className={`inline-flex items-center gap-1 text-[11px] font-bold ${subtleText}`}>
                         <Code2 className="w-3.5 h-3.5" />
                         <span>Code Snapshot</span>
                       </div>
-                      <pre
-                        className={`rounded-lg border p-2.5 text-[11px] font-mono overflow-x-auto max-h-48 leading-relaxed ${
-                          isDark
-                            ? 'bg-slate-900 border-slate-800 text-sky-200'
-                            : 'bg-white border-slate-200 text-slate-800'
-                        }`}
-                      >
-                        {ver.sourceCode?.trim() ||
-                          JSON.stringify(ver.workspaceJson || {}, null, 2).slice(0, 600)}
-                      </pre>
+                      <CodeSurface
+                        mode="view"
+                        language={ver.sourceCode?.trim() ? 'python-lab' : 'json'}
+                        value={
+                          ver.sourceCode?.trim() ||
+                          JSON.stringify(ver.workspaceJson || {}, null, 2)
+                        }
+                        isDark={isDark}
+                        filename={
+                          ver.sourceCode?.trim()
+                            ? `v${ver.version}.py`
+                            : `v${ver.version}.workspace.json`
+                        }
+                        showWindowChrome
+                        showLineNumbers
+                        showCopyButton
+                        maxHeight={240}
+                        wordWrap
+                      />
                     </div>
                   </div>
                 ))}

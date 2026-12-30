@@ -4,7 +4,7 @@ import {
   RefreshCw, School, Users, User, Trash2, XCircle, Search,
   Eye, Calendar, AlertTriangle, Check, Layers,
   Copy, ChevronDown, ChevronRight, Split, ChevronUp,
-  Video, ExternalLink, Link2, Globe, ShieldAlert
+  Video, ExternalLink, Link2, Globe, ShieldAlert, Gift
 } from 'lucide-react';
 import SEO from '../../components/ui/SEO';
 import { LearningOperationsWorkspaceNav } from '../../components/admin/ui/AdminWorkspacePrimitives';
@@ -32,11 +32,14 @@ import {
 import {
   ORG_DEFAULT_TIME_ZONE,
   getSupportedTimeZoneOptions,
+  previewAnchorDstTransitions,
   projectScheduleToViewerTimeZone,
+  type RecurrenceAnchorMode,
 } from '../../../api/_lib/timezone-core';
 import ScheduleConflictResolutionPanel, {
   type ConflictScheduleRecord,
 } from '../../components/admin/ScheduleConflictResolutionPanel';
+import MissedClassBankPanel from '../../components/portal/MissedClassBankPanel';
 
 const CLASS_OPTIONS: string[] = [...CANONICAL_CLASSES];
 
@@ -260,7 +263,7 @@ const addDaysToDateStr = (dateStr: string, daysToAdd: number): string => {
 const AdminClassSchedules: React.FC = () => {
   const { toast } = useToast();
   const { effectiveTimeZone, effectiveTimeZoneAbbr, orgDefaultTimeZone } = useTimeZone();
-  const [adminViewTab, setAdminViewTab] = useState<'timetables' | 'conflicts'>('timetables');
+  const [adminViewTab, setAdminViewTab] = useState<'timetables' | 'conflicts' | 'makeup-bank'>('timetables');
   const [conflictedSchedules, setConflictedSchedules] = useState<ConflictScheduleRecord[]>([]);
   const tzOptions = useMemo(() => getSupportedTimeZoneOptions(), []);
   const [schools, setSchools] = useState<SchoolItem[]>([]);
@@ -336,6 +339,7 @@ const AdminClassSchedules: React.FC = () => {
     recurring: boolean;
     weeks: string;
     scheduleTimeZone: string;
+    recurrenceAnchorMode: RecurrenceAnchorMode;
   }>({
     targetType: 'school',
     schoolId: '',
@@ -361,6 +365,7 @@ const AdminClassSchedules: React.FC = () => {
     recurring: true,
     weeks: '12',
     scheduleTimeZone: ORG_DEFAULT_TIME_ZONE,
+    recurrenceAnchorMode: 'TUTOR_LOCAL_TIME',
   });
 
   // Load all schedules and directory data directly from Firestore
@@ -832,6 +837,7 @@ const AdminClassSchedules: React.FC = () => {
       recurring: true,
       weeks: '12',
       scheduleTimeZone: orgDefaultTimeZone || ORG_DEFAULT_TIME_ZONE,
+      recurrenceAnchorMode: 'TUTOR_LOCAL_TIME',
     });
     setShowForm(true);
   };
@@ -902,6 +908,12 @@ const AdminClassSchedules: React.FC = () => {
       recurring: calculatedWeeks > 1 || distinctDates.length > 1,
       weeks: String(calculatedWeeks || 12),
       scheduleTimeZone: firstOcc?.scheduleTimeZone || orgDefaultTimeZone || ORG_DEFAULT_TIME_ZONE,
+      recurrenceAnchorMode:
+        g.targetType === 'school'
+          ? 'TUTOR_LOCAL_TIME'
+          : (String((firstOcc as any)?.recurrenceAnchorMode || '').toUpperCase() === 'STUDENT_LOCAL_TIME'
+              ? 'STUDENT_LOCAL_TIME'
+              : 'TUTOR_LOCAL_TIME'),
     });
     setShowForm(true);
   };
@@ -1200,6 +1212,8 @@ const AdminClassSchedules: React.FC = () => {
         throw new Error('Administrator authentication is required to save timetables.');
       }
 
+      const effectiveAnchorMode: RecurrenceAnchorMode =
+        form.targetType === 'school' ? 'TUTOR_LOCAL_TIME' : form.recurrenceAnchorMode;
       const apiRes = await fetch('/.netlify/functions/class-schedules', {
         method: 'POST',
         headers: {
@@ -1210,8 +1224,16 @@ const AdminClassSchedules: React.FC = () => {
         body: JSON.stringify({
           scheduleGroupId,
           scheduleTimeZone: chosenTimeZone,
+          recurrenceAnchorMode: effectiveAnchorMode,
+          recurrenceAnchorTimeZone: chosenTimeZone,
           occurrences: newOccDocs.map((item) =>
-            Object.fromEntries(Object.entries(item.data).filter(([_, v]) => v !== undefined))
+            Object.fromEntries(
+              Object.entries({
+                ...item.data,
+                recurrenceAnchorMode: effectiveAnchorMode,
+                recurrenceAnchorTimeZone: chosenTimeZone,
+              }).filter(([_, v]) => v !== undefined)
+            )
           ),
         }),
       });
@@ -1558,6 +1580,18 @@ const AdminClassSchedules: React.FC = () => {
               </span>
             )}
           </button>
+          <button
+            type="button"
+            onClick={() => setAdminViewTab('makeup-bank')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+              adminViewTab === 'makeup-bank'
+                ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Gift size={13} />
+            <span>Make-Up Bank</span>
+          </button>
         </div>
 
         <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-800">
@@ -1574,6 +1608,13 @@ const AdminClassSchedules: React.FC = () => {
           tutors={tutors}
           loading={loading}
           onRefresh={load}
+        />
+      )}
+
+      {adminViewTab === 'makeup-bank' && (
+        <MissedClassBankPanel
+          mode="admin"
+          tutors={tutors.map((t) => ({ id: t.id, name: t.name }))}
         />
       )}
 
@@ -2204,6 +2245,45 @@ const AdminClassSchedules: React.FC = () => {
                 </div>
               </div>
 
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start pt-1 border-t border-slate-100 dark:border-slate-800/80">
+                <div className="md:col-span-6">
+                  <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 mb-1">
+                    <Clock3 size={13} className="text-[#B91C1C]" />
+                    Recurring Clock Anchor Policy
+                  </label>
+                  {form.targetType === 'school' ? (
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 px-3 py-2 text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                      Locked to Tutor / Organiser Local Time ({form.scheduleTimeZone || ORG_DEFAULT_TIME_ZONE}) for shared school &amp; group cohorts.
+                    </div>
+                  ) : (
+                    <select
+                      value={form.recurrenceAnchorMode}
+                      onChange={e =>
+                        setForm({
+                          ...form,
+                          recurrenceAnchorMode: e.target.value as RecurrenceAnchorMode,
+                        })
+                      }
+                      className={inputClass}
+                    >
+                      <option value="TUTOR_LOCAL_TIME">
+                        Anchor to Tutor / Studio Local Time across DST
+                      </option>
+                      <option value="STUDENT_LOCAL_TIME">
+                        Anchor to Student / Parent Local Time across DST
+                      </option>
+                    </select>
+                  )}
+                </div>
+                <div className="md:col-span-6 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed pt-5">
+                  {form.targetType === 'school'
+                    ? 'Cohort schedules never shift individually per student; if a learner joins from a DST region, they receive automated advance clock-shift alerts.'
+                    : form.recurrenceAnchorMode === 'STUDENT_LOCAL_TIME'
+                    ? 'Keeps the student’s local lesson hour constant even when daylight-saving clocks change. The tutor’s local hour shifts if the regions diverge.'
+                    : 'Keeps the tutor’s local teaching hour constant across seasons. Private learners in DST regions receive advance alerts if their local clock shifts.'}
+                </div>
+              </div>
+
               {form.daySchedules.find((d) => d.active) && form.startDate && (() => {
                 const sampleDay = form.daySchedules.find((d) => d.active)!;
                 const previewZones = Array.from(
@@ -2215,35 +2295,55 @@ const AdminClassSchedules: React.FC = () => {
                     'America/New_York',
                   ])
                 ).slice(0, 4);
+                const dstWatchZone =
+                  previewZones.find((z) => z !== (form.scheduleTimeZone || ORG_DEFAULT_TIME_ZONE) && z !== 'Africa/Lagos') ||
+                  (form.scheduleTimeZone === 'Africa/Lagos' ? 'Europe/London' : 'Africa/Lagos');
+                const dstPreview = form.recurring
+                  ? previewAnchorDstTransitions({
+                      startDate: form.startDate,
+                      startTime: sampleDay.startTime,
+                      endTime: sampleDay.endTime,
+                      anchorTimeZone: form.scheduleTimeZone || ORG_DEFAULT_TIME_ZONE,
+                      otherTimeZone: dstWatchZone,
+                      weeks: Number(form.weeks) || 12,
+                    })
+                  : null;
                 return (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 pt-1">
-                    {previewZones.map((tz) => {
-                      const proj = projectScheduleToViewerTimeZone(
-                        {
-                          date: form.startDate,
-                          startTime: sampleDay.startTime,
-                          endTime: sampleDay.endTime,
-                          scheduleTimeZone: form.scheduleTimeZone || ORG_DEFAULT_TIME_ZONE,
-                        },
-                        tz
-                      );
-                      return (
-                        <div
-                          key={tz}
-                          className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 px-3 py-2 text-[11px]"
-                        >
-                          <p className="font-mono font-bold text-slate-700 dark:text-slate-200 truncate">
-                            {tz} ({proj.displayTimeZoneAbbr})
-                          </p>
-                          <p className="text-slate-600 dark:text-slate-300 font-semibold mt-0.5">
-                            {proj.displayTimeRange12}
-                          </p>
-                          <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                            {proj.displayFormattedDate}
-                          </p>
-                        </div>
-                      );
-                    })}
+                  <div className="space-y-2.5 pt-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                      {previewZones.map((tz) => {
+                        const proj = projectScheduleToViewerTimeZone(
+                          {
+                            date: form.startDate,
+                            startTime: sampleDay.startTime,
+                            endTime: sampleDay.endTime,
+                            scheduleTimeZone: form.scheduleTimeZone || ORG_DEFAULT_TIME_ZONE,
+                          },
+                          tz
+                        );
+                        return (
+                          <div
+                            key={tz}
+                            className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 px-3 py-2 text-[11px]"
+                          >
+                            <p className="font-mono font-bold text-slate-700 dark:text-slate-200 truncate">
+                              {tz} ({proj.displayTimeZoneAbbr})
+                            </p>
+                            <p className="text-slate-600 dark:text-slate-300 font-semibold mt-0.5">
+                              {proj.displayTimeRange12}
+                            </p>
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                              {proj.displayFormattedDate}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {dstPreview?.hasDstShift && (
+                      <div className="rounded-xl border border-amber-300/80 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200">
+                        <span className="font-bold">DST Shift Preview:</span> {dstPreview.summary}
+                      </div>
+                    )}
                   </div>
                 );
               })()}

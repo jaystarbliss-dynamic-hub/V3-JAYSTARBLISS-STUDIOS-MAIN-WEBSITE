@@ -3,36 +3,15 @@ import { Code2, BookOpen } from 'lucide-react';
 import {
   BLOCK_METADATA_REGISTRY,
   generatePythonLikeCodeFromAst,
-  tokenizePythonLikeLine,
 } from '../../../../api/_lib/coding-lab-game/codeTranspiler';
 import type { CompiledProgramAst } from '../../../../api/_lib/coding-lab-game/types';
+import { CodeSurface } from '../code-surface/CodeSurface';
 
 interface CodeRevealPanelProps {
   compiledAst: CompiledProgramAst;
   conceptLabel?: string;
   patternNote?: string;
   isDark?: boolean;
-}
-
-function tokenClassName(kind: string, isDark: boolean): string {
-  switch (kind) {
-    case 'keyword':
-      return isDark ? 'text-amber-300 font-bold' : 'text-amber-700 font-bold';
-    case 'fn':
-      return isDark ? 'text-sky-300 font-semibold' : 'text-blue-700 font-semibold';
-    case 'number':
-      return isDark ? 'text-emerald-300' : 'text-emerald-700';
-    case 'string':
-      return isDark ? 'text-rose-300' : 'text-rose-700';
-    case 'operator':
-      return isDark ? 'text-violet-300 font-bold' : 'text-violet-700 font-bold';
-    case 'comment':
-      return isDark ? 'text-slate-500 italic' : 'text-slate-400 italic';
-    case 'punct':
-      return isDark ? 'text-slate-400' : 'text-slate-500';
-    default:
-      return isDark ? 'text-slate-100' : 'text-slate-800';
-  }
 }
 
 export const CodeRevealPanel: React.FC<CodeRevealPanelProps> = ({
@@ -95,44 +74,23 @@ export const CodeRevealPanel: React.FC<CodeRevealPanelProps> = ({
             )}
           </div>
         </div>
-        <span
-          className={`text-[10px] font-mono font-bold uppercase tracking-wider shrink-0 ${
-            isDark ? 'text-slate-400' : 'text-slate-500'
-          }`}
-        >
-          Python-style
-        </span>
       </div>
 
-      {/* Syntax-Highlighted Code Block */}
-      <div
-        className={`px-3 py-3 font-mono text-xs leading-6 overflow-x-auto max-h-52 overflow-y-auto ${
-          isDark ? 'bg-[#091121]' : 'bg-white'
-        }`}
-      >
-        {generated.lines.length === 0 ? (
-          <div className="text-slate-400 italic"># Run a program to see its code</div>
-        ) : (
-          generated.lines.map((entry) => (
-            <div key={entry.lineNumber} className="flex items-start gap-3">
-              <span
-                className={`select-none w-5 text-right shrink-0 tabular-nums ${
-                  isDark ? 'text-slate-600' : 'text-slate-400'
-                }`}
-              >
-                {entry.lineNumber}
-              </span>
-              <span className="whitespace-pre">
-                {tokenizePythonLikeLine(entry.code).map((tok, idx) => (
-                  <span key={idx} className={tokenClassName(tok.kind, isDark)}>
-                    {tok.text}
-                  </span>
-                ))}
-              </span>
-            </div>
-          ))
-        )}
-      </div>
+      {/* VS Code-Framed Syntax-Highlighted Code Block */}
+      <CodeSurface
+        mode="view"
+        language="python-lab"
+        value={generated.code}
+        isDark={isDark}
+        filename="mission.py"
+        languageLabel="Python-style"
+        showWindowChrome
+        showLineNumbers
+        showCopyButton
+        maxHeight={220}
+        placeholder="# Run a program to see its code"
+        className="rounded-none border-x-0 border-t-0 shadow-none"
+      />
 
       {/* Block-to-Code Connection */}
       {uniqueMappings.length > 0 && (
@@ -188,3 +146,4 @@ export const CodeRevealPanel: React.FC<CodeRevealPanelProps> = ({
     </div>
   );
 };
+

@@ -37,7 +37,9 @@ import {
   expandWeeklyOccurrencesInTimeZone,
   isValidIanaTimeZone,
   normalizeIanaTimeZone,
+  recalculateAnchoredOccurrences,
   resolveEffectiveTimeZone,
+  resolveRecurrenceAnchorConfig,
 } from '../../api/_lib/timezone-core';
 import {
   createScheduleOccurrencesWithConflictSafety,
@@ -48,6 +50,7 @@ import {
   updateScheduleWithConflictSafety,
   type ConflictResolutionAction,
 } from '../../api/_lib/schedule-conflict-service';
+import { dispatchScheduleLifecycleNotificationsSafe } from '../../api/_lib/schedule-lifecycle-notifications';
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
   statusCode,
@@ -975,11 +978,22 @@ export const handler: Handler = async (event) => {
           }
           const itemMode = String(item?.deliveryMode || 'online').toLowerCase() === 'physical' ? 'physical' : 'online';
           const occId = String(item?.id || '').trim() || adminDb.collection('classSchedules').doc().id;
+          const anchorCfg = resolveRecurrenceAnchorConfig({
+            targetType: item?.targetType,
+            requestedAnchorMode: item?.recurrenceAnchorMode ?? body.recurrenceAnchorMode,
+            requestedAnchorTimeZone: item?.recurrenceAnchorTimeZone ?? body.recurrenceAnchorTimeZone ?? itemTz,
+            scheduleTimeZone: itemTz,
+            orgDefaultTimeZone,
+          });
           prepared.push({
             ...item,
             id: occId,
             scheduleGroupId: String(item?.scheduleGroupId || batchGroupId),
-            scheduleTimeZone: itemTz,
+            scheduleTimeZone: anchorCfg.recurrenceAnchorTimeZone,
+            recurrenceAnchorMode: anchorCfg.recurrenceAnchorMode,
+            recurrenceAnchorTimeZone: anchorCfg.recurrenceAnchorTimeZone,
+            baseStartTime: String(item?.baseStartTime || itemStart),
+            baseEndTime: String(item?.baseEndTime || itemEnd),
             deliveryMode: itemMode,
             meetingLink: itemMode === 'online' ? itemLinkCheck.normalizedUrl : '',
             defaultMeetingLink: itemMode === 'online' ? itemLinkCheck.normalizedUrl : '',
@@ -1001,6 +1015,15 @@ export const handler: Handler = async (event) => {
           quarantineOnConflict: body.quarantineOnConflict !== false,
           defaultTimeZone: scheduleTimeZone,
         });
+
+        const firstConfirmedBatch = prepared.find((_, i) => result.outcomes[i]?.status === 'SCHEDULED');
+        if (firstConfirmedBatch && body.sendConfirmationNotification !== false) {
+          await dispatchScheduleLifecycleNotificationsSafe({
+            schedule: firstConfirmedBatch,
+            kind: 'CONFIRMATION',
+            revisionToken: batchGroupId,
+          });
+        }
 
         return json(201, {
           created: true,
@@ -1069,13 +1092,22 @@ export const handler: Handler = async (event) => {
         }
       }
 
+      const anchorCfg = resolveRecurrenceAnchorConfig({
+        targetType,
+        requestedAnchorMode: body.recurrenceAnchorMode,
+        requestedAnchorTimeZone: body.recurrenceAnchorTimeZone || scheduleTimeZone,
+        scheduleTimeZone,
+        orgDefaultTimeZone,
+      });
+      const effectiveSeriesTimeZone = anchorCfg.recurrenceAnchorTimeZone;
+
       const groupId = String(body.scheduleGroupId || '').trim() || adminDb.collection('classSchedules').doc().id;
       const count = recurring ? weeks : 1;
       const expanded = expandWeeklyOccurrencesInTimeZone({
         startDate,
         startTime,
         endTime,
-        scheduleTimeZone,
+        scheduleTimeZone: effectiveSeriesTimeZone,
         selectedDays: recurring ? selectedDays : undefined,
         weeks: count,
       });
@@ -1106,7 +1138,11 @@ export const handler: Handler = async (event) => {
             }
           : {}),
         startDate,
-        scheduleTimeZone,
+        scheduleTimeZone: effectiveSeriesTimeZone,
+        recurrenceAnchorMode: anchorCfg.recurrenceAnchorMode,
+        recurrenceAnchorTimeZone: effectiveSeriesTimeZone,
+        baseStartTime: startTime,
+        baseEndTime: endTime,
         recurring,
         recurrence: recurring ? 'WEEKLY' : 'ONCE',
         ...(selectedDays?.length ? { selectedDays } : {}),
@@ -1218,8 +1254,17 @@ export const handler: Handler = async (event) => {
         actor,
         conflictSource: 'CREATION',
         quarantineOnConflict: body.quarantineOnConflict !== false,
-        defaultTimeZone: scheduleTimeZone,
+        defaultTimeZone: effectiveSeriesTimeZone,
       });
+
+      const firstConfirmed = occurrencesToCreate.find((_, i) => result.outcomes[i]?.status === 'SCHEDULED');
+      if (firstConfirmed && body.sendConfirmationNotification !== false) {
+        await dispatchScheduleLifecycleNotificationsSafe({
+          schedule: firstConfirmed,
+          kind: 'CONFIRMATION',
+          revisionToken: groupId,
+        });
+      }
 
       return json(201, {
         created: true,
@@ -1229,7 +1274,9 @@ export const handler: Handler = async (event) => {
         conflictedCount: result.conflictedCount,
         conflictedOccurrences: result.conflictedOccurrences,
         outcomes: result.outcomes,
-        scheduleTimeZone,
+        scheduleTimeZone: effectiveSeriesTimeZone,
+        recurrenceAnchorMode: anchorCfg.recurrenceAnchorMode,
+        recurrenceAnchorTimeZone: anchorCfg.recurrenceAnchorTimeZone,
       });
     }
 
@@ -1483,6 +1530,13 @@ export const handler: Handler = async (event) => {
                 preservedActiveBooking: true,
               });
             }
+            await dispatchScheduleLifecycleNotificationsSafe({
+              schedule: { ...record, id: scheduleId, status: 'RESCHEDULED', rescheduledToId: validation.replacementId },
+              kind: 'RESCHEDULED',
+              reason: validation.reason,
+              replacementSummary: `${validation.newDate} ${validation.newStartTime}–${validation.newEndTime} (${validation.newTimeZone || record.scheduleTimeZone || 'Africa/Lagos'})`,
+              revisionToken: validation.replacementId,
+            });
             return json(200, {
               updated: true,
               scheduleId,
@@ -1506,6 +1560,13 @@ export const handler: Handler = async (event) => {
             await releaseScheduleSlotLocks(adminDb, { id: scheduleId, ...record });
           }
           await ref.set(updateData, { merge: true });
+          if (validation.status === 'CANCELLED') {
+            await dispatchScheduleLifecycleNotificationsSafe({
+              schedule: { ...record, id: scheduleId, status: 'CANCELLED' },
+              kind: 'CANCELLATION',
+              reason: validation.reason,
+            });
+          }
           return json(200, { updated: true, scheduleId, status: validation.status });
         }
 
@@ -1580,6 +1641,20 @@ export const handler: Handler = async (event) => {
             status: safeEdit.status,
           });
         }
+        if (
+          editable.date !== undefined ||
+          editable.startTime !== undefined ||
+          editable.endTime !== undefined ||
+          editable.scheduleTimeZone !== undefined
+        ) {
+          const updatedSnap = await ref.get().catch(() => null);
+          const updatedSchedule = updatedSnap?.exists ? { id: scheduleId, ...(updatedSnap.data() || {}) } : { ...record, ...editable, id: scheduleId };
+          await dispatchScheduleLifecycleNotificationsSafe({
+            schedule: updatedSchedule,
+            kind: 'TIME_ANCHOR_SHIFT',
+            revisionToken: String(updatedSchedule.startAtIso || `${updatedSchedule.date}_${updatedSchedule.startTime}`),
+          });
+        }
         return json(200, { updated: true, scheduleId, changed: 1, status: safeEdit.status });
       }
 
@@ -1642,6 +1717,19 @@ export const handler: Handler = async (event) => {
         }
         updateData.scheduleTimeZone = nextTz;
       }
+      const anchorChanged = body.recurrenceAnchorMode !== undefined || body.recurrenceAnchorTimeZone !== undefined;
+      if (anchorChanged) {
+        const anchorCfg = resolveRecurrenceAnchorConfig({
+          targetType: first.targetType,
+          requestedAnchorMode: body.recurrenceAnchorMode ?? first.recurrenceAnchorMode,
+          requestedAnchorTimeZone:
+            body.recurrenceAnchorTimeZone ?? body.scheduleTimeZone ?? first.recurrenceAnchorTimeZone ?? first.scheduleTimeZone,
+          scheduleTimeZone: updateData.scheduleTimeZone ?? first.scheduleTimeZone,
+        });
+        updateData.recurrenceAnchorMode = anchorCfg.recurrenceAnchorMode;
+        updateData.recurrenceAnchorTimeZone = anchorCfg.recurrenceAnchorTimeZone;
+        updateData.scheduleTimeZone = anchorCfg.recurrenceAnchorTimeZone;
+      }
       if (isAdminUser) {
         if (body.tutorId !== undefined) updateData.tutorId = String(body.tutorId || '').trim();
         if (body.tutorName !== undefined) updateData.tutorName = String(body.tutorName || '').trim();
@@ -1656,11 +1744,14 @@ export const handler: Handler = async (event) => {
           : []
       );
       if (scheduleId) selectedIdSet.add(scheduleId);
-      const lagosNow = getLagosNowParts(new Date());
+      const nowObj = new Date();
+      const lagosNow = getLagosNowParts(nowObj);
       const affectsAvailability = Boolean(
         updateData.startTime !== undefined ||
           updateData.endTime !== undefined ||
           updateData.scheduleTimeZone !== undefined ||
+          updateData.recurrenceAnchorMode !== undefined ||
+          updateData.recurrenceAnchorTimeZone !== undefined ||
           updateData.tutorId !== undefined ||
           updateData.deliveryMode !== undefined ||
           updateData.locationRoom !== undefined
@@ -1669,23 +1760,50 @@ export const handler: Handler = async (event) => {
       let changed = 0;
       let conflictedCount = 0;
       const conflictedIds: string[] = [];
+      let sampleShiftedSchedule: Record<string, any> | null = null;
 
       if (affectsAvailability) {
-        for (const d of groupSnap.docs) {
+        const targetDocs = groupSnap.docs.filter((d) => {
           const rec = d.data() || {};
           const resolved = resolveAuthoritativeScheduleStatus(rec, lagosNow);
           const recDate = String(rec.date || '').slice(0, 10);
           const isPastOrCompleted =
             ['COMPLETED', 'ATTENDED', 'NOT_COMPLETED'].includes(resolved.status) ||
             (recDate && recDate < lagosNow.dateKey);
-          if (isPastOrCompleted && d.id !== scheduleId) continue;
+          if (isPastOrCompleted && d.id !== scheduleId) return false;
+          if (editScope === 'SELECTED_FUTURE' && !selectedIdSet.has(d.id)) return false;
+          if (editScope === 'FUTURE_FROM_DATE' && anchorDate && recDate < anchorDate) return false;
+          return true;
+        });
 
-          if (editScope === 'SELECTED_FUTURE' && !selectedIdSet.has(d.id)) continue;
-          if (editScope === 'FUTURE_FROM_DATE' && anchorDate && recDate < anchorDate) continue;
+        const recalcById = new Map<string, ReturnType<typeof recalculateAnchoredOccurrences>[number]>();
+        if (anchorChanged || updateData.scheduleTimeZone) {
+          const recalcItems = recalculateAnchoredOccurrences({
+            occurrences: targetDocs.map((d) => ({ id: d.id, ...(d.data() || {}) })),
+            anchorMode: updateData.recurrenceAnchorMode || first.recurrenceAnchorMode || 'TUTOR_LOCAL_TIME',
+            anchorTimeZone:
+              updateData.recurrenceAnchorTimeZone ||
+              updateData.scheduleTimeZone ||
+              first.recurrenceAnchorTimeZone ||
+              first.scheduleTimeZone ||
+              ORG_DEFAULT_TIME_ZONE,
+            baseStartTime: updateData.startTime,
+            baseEndTime: updateData.endTime,
+            targetType: first.targetType,
+            now: nowObj,
+          });
+          for (const item of recalcItems) {
+            recalcById.set(item.id, item);
+          }
+        }
+
+        for (const d of targetDocs) {
+          const recalc = recalcById.get(d.id);
+          const perDocPatch = recalc?.patch ? { ...updateData, ...recalc.patch } : updateData;
 
           const safeRes = await updateScheduleWithConflictSafety(adminDb, {
             scheduleId: d.id,
-            patch: updateData,
+            patch: perDocPatch,
             actor,
           });
           if (safeRes.conflictDetected) {
@@ -1693,8 +1811,20 @@ export const handler: Handler = async (event) => {
             conflictedIds.push(d.id);
           } else if (safeRes.updated) {
             changed += 1;
+            if (!sampleShiftedSchedule && (recalc?.instantShifted || updateData.startTime !== undefined || updateData.scheduleTimeZone !== undefined)) {
+              sampleShiftedSchedule = { id: d.id, ...(d.data() || {}), ...perDocPatch };
+            }
           }
         }
+
+        if (sampleShiftedSchedule && changed > 0) {
+          await dispatchScheduleLifecycleNotificationsSafe({
+            schedule: sampleShiftedSchedule,
+            kind: 'TIME_ANCHOR_SHIFT',
+            revisionToken: `${resolvedGroupId}_${String(updateData.scheduleTimeZone || '')}_${String(updateData.startTime || '')}`,
+          });
+        }
+
         return json(200, {
           updated: changed > 0,
           changed,

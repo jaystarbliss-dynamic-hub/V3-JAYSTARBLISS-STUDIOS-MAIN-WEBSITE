@@ -37,6 +37,8 @@ import {
 } from "../../api/_lib/billing-responsibility";
 import {
   buildProgrammeDedupKeys,
+  computeParentBillingTotals,
+  filterGenuinePendingParentEnrollmentRequests,
   isNonBillableOrHistoricalProgramme,
   mergeNonEmptyStudentDocs,
   resolveAuthoritativeNextDueDate,
@@ -46,6 +48,7 @@ import {
   sanitizeFeeItemForParent,
 } from "../../api/_lib/parent-billing-resolver";
 import {
+  dedupeAndFilterParentChildren,
   getCanonicalStudentDedupKeys,
   hasParentAccountLink,
   isApprovedIndependentScholarForBilling,
@@ -687,7 +690,12 @@ export const handler: Handler = async event => {
         adminDb.collection("notifications").where("recipientId", "==", parentUid).limit(25).get().catch(() => ({ docs: [] }))
       ]);
 
-      const verifiedStudentMap = new Map<string, any>();
+      const studentCandidates: Array<{
+        docId: string;
+        data: Record<string, any>;
+        sourceCollection?: string;
+        allowExplicitLinkFallback?: boolean;
+      }> = [];
       const enrollmentRequestsMap = new Map<string, any>();
 
       childSnapsResult.forEach((snap: any) => {
@@ -695,9 +703,8 @@ export const handler: Handler = async event => {
         snap.docs.forEach((d: any) => {
           const docData = plain(d.data()) || {};
           const colName = d.ref?.parent?.id || "";
-          
+
           if (colName === "enrollment_requests") {
-            // Verify enrollment belongs to this parent
             const erParentId = String(docData.parentId || docData.parentUid || "").trim();
             const erParentEmail = String(docData.parentEmail || "").toLowerCase().trim();
             if (erParentId === parentUid || (parentEmail && erParentEmail === parentEmail)) {
@@ -706,50 +713,31 @@ export const handler: Handler = async event => {
             return;
           }
 
-          // Skip deleted, archived, or unlinked student records so ghost students never appear
-          const normStatus = String(docData.status || "").trim().toLowerCase();
-          if (
-            docData.deleted === true ||
-            docData.isDeleted === true ||
-            docData.archived === true ||
-            docData.unlinkedFromParent === true ||
-            Boolean(docData.deletedAt) ||
-            ["deleted", "archived", "unlinked", "removed"].includes(normStatus)
-          ) {
-            return;
-          }
-
-          // Strict security check for student records: MUST explicitly belong to this parent on the student doc!
-          // Never trust stale IDs sitting inside parents/{uid} arrays alone.
-          const docParentIds = [docData.parentId, docData.parentUid, docData.parentUserId, docData.guardianId]
-            .map(v => String(v || "").trim())
-            .filter(Boolean);
-          const sParentEmail = String(docData.parentEmail || docData.guardianEmail || "").toLowerCase().trim();
-          const hasDifferentParentUid = docParentIds.some(id => !id.includes("@") && id !== parentUid);
-
-          const isVerified = docParentIds.includes(parentUid) ||
-                             (!hasDifferentParentUid && Boolean(parentEmail) && Boolean(sParentEmail) && sParentEmail === parentEmail);
-
-          if (isVerified) {
-            const canonicalId = String(docData.studentDocId || docData.linkedStudentId || d.id);
-            const prev = verifiedStudentMap.get(canonicalId);
-            if (!prev) {
-              verifiedStudentMap.set(canonicalId, safeStudent({ id: canonicalId, ...docData }));
-            } else {
-              const merged = mergeNonEmptyStudentDocs(prev, safeStudent({ ...docData, id: canonicalId }));
-              merged.id = canonicalId;
-              verifiedStudentMap.set(canonicalId, merged);
-            }
-          }
+          studentCandidates.push({
+            docId: d.id,
+            data: docData,
+            sourceCollection: colName,
+            allowExplicitLinkFallback: false,
+          });
         });
       });
 
-      const verifiedStudents = Array.from(verifiedStudentMap.values());
+      const verifiedStudents = dedupeAndFilterParentChildren(studentCandidates, {
+        parentUid,
+        parentEmail,
+        mergeDocs: mergeNonEmptyStudentDocs,
+      }).map((s) => safeStudent(s));
       const verifiedStudentIds = verifiedStudents.map(s => s.id);
       const verifiedChildLookupIds = Array.from(
         new Set(
           verifiedStudents
-            .flatMap(s => [s.id, String(s.firebaseUid || "").trim()])
+            .flatMap(s => [
+              s.id,
+              String(s.firebaseUid || "").trim(),
+              String(s.studentDocId || "").trim(),
+              String(s.linkedStudentId || "").trim(),
+              ...(Array.isArray(s._docAliases) ? s._docAliases : []),
+            ])
             .filter(Boolean)
         )
       );
@@ -1024,8 +1012,15 @@ export const handler: Handler = async event => {
       enrichedStudents.forEach(child => {
         const isSchoolChild = isSchoolStudentRecord(child);
         const childName = child.fullName || child.studentName || child.name || "Student";
-        const childPlan = child.programTitle || child.programName || child.plan || child.track || "Academy Track";
-        const parentAssignedBase = Number((user as any).billing?.baseAmount || 0);
+        const childSeriesRes = childSeriesMap.get(child.id);
+        const childPlan =
+          childSeriesRes?.primaryBillableStage?.title ||
+          child.currentBillableProgramTitle ||
+          child.programTitle ||
+          child.programName ||
+          child.plan ||
+          child.track ||
+          "Academy Track";
         const childFbUid = String(child.firebaseUid || "").trim();
         const childUserBilling = childFbUid ? childUserBillingMap.get(childFbUid) || null : null;
         const childSubCandidates = [
@@ -1038,9 +1033,11 @@ export const handler: Handler = async event => {
         const childSub = selectPreferredStudentSubscription(childSubCandidates, nowDate);
         const childOverrideMeta = readSubOverrideMeta(childSub, nowMs);
         const childIsPartial = isPartiallyPaidStatus(child.paymentStatus ?? childSub?.status ?? childUserBilling?.status ?? child.status);
+        // Never fall back to parent-level aggregate `users/{parentUid}.billing.baseAmount` on an individual child,
+        // because multi-child/historical payments overwrite parent.billing.baseAmount and would corrupt per-child fees.
         const childContractFee =
           resolveProgrammeContractFee(child, childSub) ||
-          (!isSchoolChild ? (resolveProgrammeContractFee(childUserBilling) || parentAssignedBase) : 0);
+          (!isSchoolChild ? resolveProgrammeContractFee(childUserBilling) : 0);
         const childAmountPaid = Math.max(0, Number(child.amountPaid ?? childSub?.amountPaid ?? childUserBilling?.amountPaid ?? 0));
         const childSubCovered = isSubscriptionRecordCurrentlyCovered(childSub, nowDate);
         const childUserBillingCovered = !isSchoolChild && isSubscriptionRecordCurrentlyCovered(childUserBilling, nowDate);
@@ -1447,8 +1444,18 @@ export const handler: Handler = async event => {
           shouldSynthesizeActiveConfiguredProgramme({
             hadAnyStructuredExplicitEnrolment: hadAnyExplicitEnrolment,
             childIsNonBillableOrHistorical: isNonBillableOrHistoricalProgramme(child, child, nowDate),
-            activeStageId: child.currentBillableProgramId || child.currentProgramId || child.programId || (Array.isArray(child.selectedProgramIds) ? child.selectedProgramIds[0] : null),
-            activeStageName: child.currentBillableProgramTitle || child.programTitle || child.programName || null,
+            activeStageId:
+              childSeriesRes?.primaryBillableStage?.programId ||
+              child.currentBillableProgramId ||
+              child.currentProgramId ||
+              child.programId ||
+              (Array.isArray(child.selectedProgramIds) ? child.selectedProgramIds[0] : null),
+            activeStageName:
+              childSeriesRes?.primaryBillableStage?.title ||
+              child.currentBillableProgramTitle ||
+              child.programTitle ||
+              child.programName ||
+              null,
             child,
             completedIds: new Set(
               [
@@ -1472,14 +1479,17 @@ export const handler: Handler = async event => {
 
           if (coreBillingSource === "PARENT_FUNDED") {
             const coreProgId = String(
-              child.currentBillableProgramId ||
+              childSeriesRes?.primaryBillableStage?.programId ||
+                child.currentBillableProgramId ||
                 child.currentProgramId ||
                 child.programId ||
                 (Array.isArray(child.selectedProgramIds) ? child.selectedProgramIds[0] : "") ||
                 "core_program"
             );
             const coreDeliveryMode = String(child.deliveryType || child.teachingMode || "").trim();
-            const catalogFee = lookupCatalogFee(coreProgId, childPlan, coreDeliveryMode);
+            const catalogFee =
+              lookupCatalogFee(coreProgId, childPlan, coreDeliveryMode) ||
+              Math.max(0, Number(childSeriesRes?.primaryBillableStage?.fee || 0));
             const feeResolved = resolveCanonicalProgrammeFee({
               record: child,
               subscription: childSub,
@@ -1632,6 +1642,13 @@ export const handler: Handler = async event => {
       }
 
       const earliestNextDueDate = resolveEarliestPayableDueDate(finalParentFeeItems);
+      const pendingEnrollments = filterGenuinePendingParentEnrollmentRequests({
+        requests: enrollments,
+        linkedChildren: enrichedStudents,
+        programmeEnrollments: allChildProgrammeEnrollments,
+      });
+      const sanitizedFeeItems = finalParentFeeItems.map((fi) => sanitizeFeeItemForParent(fi));
+      const familyTotals = computeParentBillingTotals(sanitizedFeeItems);
 
       return {
         statusCode: 200,
@@ -1642,9 +1659,10 @@ export const handler: Handler = async event => {
           parentBilling: (user as any).billing || null,
           payments,
           billingSummary: billingSummary(payments),
-          enrollments,
+          familyTotals,
+          enrollments: pendingEnrollments,
           students: enrichedStudents,
-          feeItems: finalParentFeeItems.map((fi) => sanitizeFeeItemForParent(fi)),
+          feeItems: sanitizedFeeItems,
           schoolSponsoredItems: schoolSponsoredItems.map((si) => sanitizeFeeItemForParent(si)),
           earliestNextDueDate,
           notifications: notificationSnap.docs.map(doc => ({ id: doc.id, ...plain(doc.data()) }))

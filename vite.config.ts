@@ -221,6 +221,8 @@ export default defineConfig({
           if (id.includes('node_modules/blockly/')) return 'blockly'
           if (id.includes('node_modules/framer-motion/') || id.includes('node_modules/motion/')) return 'motion'
           if (id.includes('node_modules/recharts/')) return 'charts'
+          if (id.includes('node_modules/monaco-editor/')) return 'monaco'
+          if (id.includes('node_modules/@codemirror/') || id.includes('node_modules/@lezer/')) return 'codemirror'
           if (
             id.includes('node_modules/react-quill/') ||
             id.includes('node_modules/react-quill-new/') ||
@@ -232,11 +234,26 @@ export default defineConfig({
       }
     }
   },
+  optimizeDeps: {
+    entries: ['index.html'],
+    exclude: ['monaco-editor'],
+  },
   server: {
     port: 3000,
     host: '0.0.0.0',
     allowedHosts: true,
-    hmr: false
+    hmr: false,
+    watch: {
+      ignored: [
+        '**/public/coding-lab-editor/**',
+        '**/public/assets/**',
+        '**/tests/**',
+        '**/scripts/**',
+        '**/netlify/**',
+        '**/dist/**',
+        '**/.aistudio/**',
+      ],
+    },
   },
   preview: {
     port: 3000,

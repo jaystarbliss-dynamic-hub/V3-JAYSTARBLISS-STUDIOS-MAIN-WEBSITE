@@ -30,6 +30,9 @@ import {
   compileBlocklyWorkspaceToAst,
   executeCodingLabProgram,
 } from '../../../api/_lib/coding-lab-game/interpreter';
+import { generatePythonLikeCodeFromAst } from '../../../api/_lib/coding-lab-game/codeTranspiler';
+import { useTheme } from '../../contexts/ThemeContext';
+import { CodeSurface } from './code-surface/CodeSurface';
 import {
   downloadSubmittedCodingLabSb3,
   loadCodingLabSubmissionForReview,
@@ -67,9 +70,12 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
   const [gameSubmission, setGameSubmission] = useState<any | null>(null);
   const [sb3Buffer, setSb3Buffer] = useState<ArrayBuffer | null>(null);
 
+  const { isDark } = useTheme();
+
   // 3D Replay playback state for game-v2 submissions
   const [replayStepIdx, setReplayStepIdx] = useState(-1);
   const [replaying, setReplaying] = useState(false);
+  const [inspectorTab, setInspectorTab] = useState<'blocks' | 'code'>('blocks');
   const replayTimerRef = useRef<number | null>(null);
 
   const [manualScoreInput, setManualScoreInput] = useState<string>('');
@@ -108,6 +114,11 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
           } else {
             const data = { id: snap.id, ...snap.data() } as any;
             setGameSubmission(data);
+            setInspectorTab(
+              typeof data.sourceCode === 'string' && data.sourceCode.trim().length > 0
+                ? 'code'
+                : 'blocks'
+            );
             const initFinal = data.finalScore ?? attempt.score ?? data.automaticScore ?? '';
             setManualScoreInput(
               data.manualScore !== null && data.manualScore !== undefined
@@ -179,6 +190,33 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
     if (!replayExecution || replayStepIdx < 0) return null;
     return replayExecution.trace[Math.min(replayStepIdx, replayExecution.trace.length - 1)] || null;
   }, [replayExecution, replayStepIdx]);
+
+  const generatedReviewCode = useMemo(() => {
+    if (!replayLevel || !gameSubmission?.workspaceJson) return null;
+    try {
+      const ast = compileBlocklyWorkspaceToAst(
+        gameSubmission.workspaceJson,
+        replayLevel.allowedBlocks
+      );
+      return generatePythonLikeCodeFromAst(ast);
+    } catch {
+      return null;
+    }
+  }, [replayLevel, gameSubmission]);
+
+  const reviewCodeText = useMemo(() => {
+    if (typeof gameSubmission?.sourceCode === 'string' && gameSubmission.sourceCode.trim()) {
+      return gameSubmission.sourceCode;
+    }
+    return generatedReviewCode?.code || '# No source code generated for this submission.';
+  }, [gameSubmission?.sourceCode, generatedReviewCode]);
+
+  const highlightedCodeLines = useMemo(() => {
+    if (!currentReplayStep?.blockId || !generatedReviewCode?.lines) return [];
+    return generatedReviewCode.lines
+      .filter((line) => line.blockId === currentReplayStep.blockId)
+      .map((line) => line.lineNumber);
+  }, [currentReplayStep?.blockId, generatedReviewCode]);
 
   const replayCollectedIds = useMemo(() => {
     if (!replayExecution || replayStepIdx < 0) return [] as string[];
@@ -398,24 +436,64 @@ export const CodingLabSubmissionReviewModal: React.FC<CodingLabSubmissionReviewM
                 </div>
               </div>
 
-              {/* Read-Only Blockly Solution */}
-              <div className="xl:col-span-6 h-full min-h-[280px] rounded-2xl overflow-hidden border-2 border-sky-100 bg-white shadow-sm flex flex-col">
-                <div className="px-3.5 py-2 bg-sky-50/80 border-b border-sky-100 text-xs font-extrabold text-slate-800 flex items-center justify-between">
-                  <span>Submitted Blockly Solution (Read-Only)</span>
-                  <span className="text-[11px] font-bold text-sky-700">
-                    {executedBlocksTotal} runs • {gameSubmission.executionSummary?.totalBlocks ?? 0} placed
+              {/* Read-Only Blockly & VS Code Solution */}
+              <div className="xl:col-span-6 h-full min-h-[280px] rounded-2xl overflow-hidden border border-sky-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm flex flex-col">
+                <div className="px-3.5 py-2 bg-sky-50/80 dark:bg-slate-900 border-b border-sky-100 dark:border-slate-800 text-xs font-extrabold text-slate-800 dark:text-slate-100 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setInspectorTab('blocks')}
+                      className={`px-2.5 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                        inspectorTab === 'blocks'
+                          ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      Blocks
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInspectorTab('code')}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                        inspectorTab === 'code'
+                          ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <Code2 size={13} />
+                      <span>Code View</span>
+                    </button>
+                  </div>
+                  <span className="text-[11px] font-bold text-sky-700 dark:text-sky-300 tabular-nums">
+                    {executedBlocksTotal} runs · {gameSubmission.executionSummary?.totalBlocks ?? 0} placed
                   </span>
                 </div>
-                <div className="flex-1 min-h-0">
-                  <BlocklyWorkspacePanel
-                    levelId={replayLevel.id}
-                    allowedBlocks={replayLevel.allowedBlocks}
-                    maxBlocks={replayLevel.maxBlocks}
-                    usedBlocks={Number(gameSubmission.executionSummary?.totalBlocks ?? 0)}
-                    initialWorkspace={gameSubmission.workspaceJson}
-                    highlightedBlockId={currentReplayStep?.blockId || null}
-                    readOnly
-                  />
+                <div className="flex-1 min-h-0 flex flex-col">
+                  {inspectorTab === 'code' ? (
+                    <CodeSurface
+                      mode="view"
+                      language="python-lab"
+                      value={reviewCodeText}
+                      isDark={isDark}
+                      filename={`${replayLevel.id || 'submission'}.py`}
+                      languageLabel="Python-style"
+                      showWindowChrome
+                      showLineNumbers
+                      showCopyButton
+                      highlightedLines={highlightedCodeLines}
+                      className="flex-1 min-h-0 rounded-none border-0 shadow-none"
+                    />
+                  ) : (
+                    <BlocklyWorkspacePanel
+                      levelId={replayLevel.id}
+                      allowedBlocks={replayLevel.allowedBlocks}
+                      maxBlocks={replayLevel.maxBlocks}
+                      usedBlocks={Number(gameSubmission.executionSummary?.totalBlocks ?? 0)}
+                      initialWorkspace={gameSubmission.workspaceJson}
+                      highlightedBlockId={currentReplayStep?.blockId || null}
+                      readOnly
+                    />
+                  )}
                 </div>
               </div>
             </div>

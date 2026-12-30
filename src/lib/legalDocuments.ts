@@ -1,5 +1,5 @@
-export const LEGAL_POLICY_VERSION = '2026.1';
-export const LEGAL_EFFECTIVE_DATE = 'December 7, 2026';
+export const LEGAL_POLICY_VERSION = '2026.2';
+export const LEGAL_EFFECTIVE_DATE = 'December 29, 2026';
 
 export interface LegalIdentity {
   brandName: string;
@@ -322,8 +322,8 @@ export function buildPrivacyPolicySections(identity: LegalIdentity): LegalSectio
       number: '08',
       title: 'Education, Assessment & Coding Lab Records',
       paragraphs: [
-        'Inside our learning portals, we process attendance logs, lesson progress, assignments, timed CBT examination responses, Coding Lab assessment submissions, and tutor progress reports solely to deliver instruction, uphold academic integrity, and communicate learning outcomes to authorised parents, learners, and partner schools.',
-        'Where a school-enrolled student also applies for an optional self-funded programme, that personal billing and enrolment record is kept strictly isolated from their school-sponsored records and school invoices.',
+        'Inside our learning portals, we process attendance logs, absence reason classifications, same-week recovery requests, Missed Class Bank entitlement ledgers, Complimentary Make-Up Month awards, lesson progress, assignments, timed CBT examination responses, Coding Lab assessment submissions, and tutor progress reports solely to deliver instruction, uphold academic integrity, and communicate learning outcomes to authorised parents, learners, assigned tutors, and partner schools.',
+        'Where a school-enrolled student also applies for an optional self-funded programme, that personal billing and enrolment record—including any associated Missed Class Bank ledger—is kept strictly isolated from their school-sponsored records and school invoices. Access to attendance and make-up ledger records is strictly role-scoped to authorised administrators, assigned instructors, the verified learner, and their linked parent/guardian.',
       ],
     },
     {
@@ -631,8 +631,14 @@ export const SUPPLEMENTARY_LEGAL_SCHEDULES: LegalSchedule[] = [
         body: 'Programme schedules, delivery format (online, physical, or hybrid), and fee structures are confirmed upon administrative approval. Learners are expected to join scheduled sessions punctually with working audio/internet where online.',
       },
       {
-        heading: 'Missed Lessons & Rescheduling',
-        body: 'For private 1-on-1 mentorship, learners or parents should give at least 24 hours’ notice to reschedule a session. If a Jaystarbliss tutor cancels or reschedules a class, a replacement session is provided at no extra charge.',
+        heading: 'Missed Lessons, Same-Week Recovery & Missed Class Bank',
+        body: 'For private 1-on-1 mentorship and structured paid tracks, learners or parents should give advance notice before a scheduled session whenever a clash arises. Our attendance and rescheduling framework balances instructional continuity with clear make-up entitlements:',
+        points: [
+          'Same-Week Recovery (Monday–Sunday): Eligible missed sessions recovered within the same Monday–Sunday calendar week (measured in the class schedule’s authoritative IANA time zone) waive any deduction from the learner’s annual Missed Class Bank.',
+          'Annual Missed Class Bank Allowance: Each active self-funded enrolment receives an annual Missed Class Bank equal to one standard billing cycle of scheduled classes (sessionsPerBillingCycle, or an administrator-configured override) across its 12-month entitlement year.',
+          'Eligibility Classification: Excused advance-notice absences, tutor unavailability/cancellations, studio cancellations, and school/platform disruptions qualify toward the Missed Class Bank. Unexcused no-shows and unwaived late cancellations are marked forfeited and excluded from the bank.',
+          'Complimentary Make-Up Month: When eligible banked absences reach the annual cap within an entitlement year, the enrolment earns one Complimentary Make-Up Month—redeemable either as scheduled complimentary make-up classes or a one-cycle non-cash billing deferral. Administrative attendance corrections automatically recalculate the ledger and revoke unapplied awards if credited absences fall below the cap.',
+        ],
       },
       {
         heading: 'Assessments & Certificates',
@@ -645,7 +651,7 @@ export const SUPPLEMENTARY_LEGAL_SCHEDULES: LegalSchedule[] = [
     label: 'Parents & Guardians',
     title: 'Schedule B — Parent & Guardian Consent Notice',
     summary:
-      'Explains parental authority verification, child privacy safeguards, progress visibility, and optional showcase permissions for learners under 18.',
+      'Explains parental authority verification, child privacy safeguards, progress visibility, prospective policy updates, and optional showcase permissions for learners under 18.',
     clauses: [
       {
         heading: 'Authorised Enrolment of Minors',
@@ -653,11 +659,15 @@ export const SUPPLEMENTARY_LEGAL_SCHEDULES: LegalSchedule[] = [
       },
       {
         heading: 'Parental Visibility & Control',
-        body: 'Parents can view linked wards’ enrolled tracks, class schedules, exam results, tutor progress reports, and billing status inside the Parent Portal, and may request updates or deletion via the Data Privacy Request Center.',
+        body: 'Parents can view linked wards’ enrolled tracks, class schedules, attendance & Missed Class Bank allowances, exam results, tutor progress reports, and billing status inside the Parent Portal, and may request updates or deletion via the Data Privacy Request Center.',
       },
       {
         heading: 'Separate Media & Showcase Consent',
         body: 'We never require publicity consent to enrol a child. Public display of a minor’s photograph, video, testimonial, or showcase project requires a separate, explicit opt-in permission that can be revoked at any time.',
+      },
+      {
+        heading: 'Prospective Effective Date & Counsel Review Notice',
+        body: `Updated rescheduling, same-week recovery, and Missed Class Bank terms in Version ${LEGAL_POLICY_VERSION} apply prospectively from ${LEGAL_EFFECTIVE_DATE} without retroactively reducing any previously settled cash payment or confirmed billing period. Published platform policy schedules are maintained operationally and remain subject to periodic formal legal counsel review.`,
       },
     ],
   },
@@ -810,6 +820,7 @@ export function buildRefundPolicySections(identity: LegalIdentity): LegalSection
       paragraphs: [
         'Students enrolled in recurring monthly, quarterly, or annual Paystack programme plans may cancel auto-renewal at any time directly inside the Billing Center before the next renewal date. Cancelling auto-renewal stops all future charges while preserving access through the end of your already-paid billing cycle.',
         'If a recurring charge fails, only that specific programme enters its grace period—your other active programmes remain completely unaffected. If an erroneous duplicate renewal charge occurs, we refund the duplicate charge in full upon verification.',
+        'Non-Cash Make-Up Credits & Complimentary Deferrals: Same-week replacement sessions, Missed Class Bank credits, and Complimentary Make-Up Month awards (whether delivered as extra make-up sessions or a one-cycle non-cash billing deferral) are strictly non-cash educational accommodations. They carry no cash surrender value, are not redeemable for monetary refunds, and do not alter previously settled Paystack or verified cash payment receipts.',
       ],
     },
     {

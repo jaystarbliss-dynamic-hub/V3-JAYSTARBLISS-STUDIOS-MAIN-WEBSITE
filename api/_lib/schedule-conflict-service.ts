@@ -22,6 +22,7 @@ import {
   isValidIanaTimeZone,
   normalizeIanaTimeZone,
   planLegacyScheduleTimeZoneMigration,
+  resolveRecurrenceAnchorConfig,
   resolveScheduleInstants,
 } from "./timezone-core.ts";
 import {
@@ -177,9 +178,16 @@ export function enrichScheduleTimingFields(
   raw: Record<string, any>,
   defaultTimeZone: string = ORG_DEFAULT_TIME_ZONE
 ): Record<string, any> {
+  const anchorCfg = resolveRecurrenceAnchorConfig({
+    targetType: raw.targetType,
+    requestedAnchorMode: raw.recurrenceAnchorMode,
+    requestedAnchorTimeZone: raw.recurrenceAnchorTimeZone || raw.scheduleTimeZone,
+    scheduleTimeZone: raw.scheduleTimeZone,
+    orgDefaultTimeZone: defaultTimeZone,
+  });
   const scheduleTimeZone = isValidIanaTimeZone(raw.scheduleTimeZone)
     ? String(raw.scheduleTimeZone).trim()
-    : normalizeIanaTimeZone(defaultTimeZone, ORG_DEFAULT_TIME_ZONE);
+    : anchorCfg.recurrenceAnchorTimeZone;
   const instants = resolveScheduleInstants({
     ...raw,
     scheduleTimeZone,
@@ -189,6 +197,10 @@ export function enrichScheduleTimingFields(
   return {
     ...raw,
     scheduleTimeZone: instants.scheduleTimeZone,
+    recurrenceAnchorMode: anchorCfg.recurrenceAnchorMode,
+    recurrenceAnchorTimeZone: anchorCfg.recurrenceAnchorTimeZone,
+    baseStartTime: String(raw.baseStartTime || raw.startTime || instants.sourceStartTime || "").trim(),
+    baseEndTime: String(raw.baseEndTime || raw.endTime || instants.sourceEndTime || "").trim(),
     startAt: instants.startAt,
     endAt: instants.endAt,
     startAtIso: instants.startAtIso,
@@ -601,6 +613,10 @@ export async function updateScheduleWithConflictSafety(
       ...(restoredLink ? { meetingLink: restoredLink, quarantinedMeetingLink: null } : {}),
       dayOfWeek: candidate.dayOfWeek,
       scheduleTimeZone: candidate.scheduleTimeZone,
+      recurrenceAnchorMode: candidate.recurrenceAnchorMode,
+      recurrenceAnchorTimeZone: candidate.recurrenceAnchorTimeZone,
+      baseStartTime: candidate.baseStartTime,
+      baseEndTime: candidate.baseEndTime,
       startAt: candidate.startAt,
       endAt: candidate.endAt,
       startAtIso: candidate.startAtIso,

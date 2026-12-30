@@ -174,6 +174,12 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
   const [paymentsSubTab, setPaymentsSubTab] = useState<'ledger' | 'manual' | 'queries'>(initialResolved.paymentsTab);
   const [pricingSubTab, setPricingSubTab] = useState<'policies' | 'subscriptions'>(initialResolved.pricingTab);
   const [showFamilyLinking, setShowFamilyLinking] = useState(false);
+  const [showAlignCycleModal, setShowAlignCycleModal] = useState(false);
+  const [alignCycleDate, setAlignCycleDate] = useState('2027-02-01');
+  const [alignCycleReason, setAlignCycleReason] = useState(
+    'All active learners paid for current year — next renewal due 1 Feb 2027 by programme'
+  );
+  const [aligningCycle, setAligningCycle] = useState(false);
   const [openQueriesCount, setOpenQueriesCount] = useState(0);
 
   const navigateWorkspace = useCallback(
@@ -1766,7 +1772,15 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
               </button>
             </div>
             {accountsSubTab === 'families' && (
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAlignCycleModal(true)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Calendar size={13} />
+                  <span>Align Billing Cycle</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => setShowFamilyLinking((v) => !v)}
@@ -4078,6 +4092,109 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
           void load();
         }}
       />
+
+      {/* Super-Admin Billing Cycle Alignment Modal */}
+      {showAlignCycleModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="align-billing-cycle-title"
+        >
+          <div className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <h2 id="align-billing-cycle-title" className="text-base font-bold text-slate-900 dark:text-white">
+                  Align Active Billing Cycle
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Mark all active non-school learners paid with ₦0 owing until the next renewal date.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={aligningCycle}
+                onClick={() => setShowAlignCycleModal(false)}
+                className="px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            <div className="p-6 space-y-4 text-sm">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3.5 text-xs text-slate-600 dark:text-slate-300 space-y-1.5">
+                <p className="font-semibold text-slate-800 dark:text-slate-100">What this updates safely:</p>
+                <p>• Sets every active parent-funded &amp; independent learner to Paid (₦0 due) through the selected date.</p>
+                <p>• Keeps every learner&apos;s exact agreed programme fee intact so the next payment is due by programme on that date.</p>
+                <p>• Lifts any active payment-arrears access locks without deleting or altering payment history or ghost stubs.</p>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Next Payment Due Date
+                </label>
+                <input
+                  type="date"
+                  value={alignCycleDate}
+                  onChange={(e) => setAlignCycleDate(e.target.value)}
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Audit Note
+                </label>
+                <input
+                  type="text"
+                  value={alignCycleReason}
+                  onChange={(e) => setAlignCycleReason(e.target.value)}
+                  placeholder="Reason for renewal cycle alignment"
+                  className={inputClass}
+                />
+              </div>
+            </div>
+            <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={aligningCycle}
+                onClick={() => setShowAlignCycleModal(false)}
+                className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={aligningCycle || !alignCycleDate}
+                onClick={async () => {
+                  setAligningCycle(true);
+                  try {
+                    const res = await billingPost<any>('billing-admin', {
+                      action: 'align_active_billing_cycle',
+                      nextDueDate: alignCycleDate,
+                      reason: alignCycleReason,
+                    });
+                    const count = Number(res?.updatedStudents || 0);
+                    const enrCount = Number(res?.updatedEnrollments || 0);
+                    const subCount = Number(res?.updatedSubscriptions || 0);
+                    toast.success(
+                      `Billing cycle aligned through ${alignCycleDate} (${count} learner records, ${enrCount} enrolments, ${subCount} subscriptions updated).`
+                    );
+                    setShowAlignCycleModal(false);
+                    triggerEntitlementRefresh();
+                    void load();
+                  } catch (err: any) {
+                    toast.error(err?.message || 'Unable to align billing cycle.');
+                  } finally {
+                    setAligningCycle(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-lg bg-[#14284B] hover:bg-slate-800 dark:bg-brand-red dark:hover:bg-red-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              >
+                {aligningCycle ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
+                <span>{aligningCycle ? 'Aligning…' : 'Confirm Alignment'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

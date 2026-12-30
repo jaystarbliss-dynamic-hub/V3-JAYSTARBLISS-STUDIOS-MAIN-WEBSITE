@@ -7,8 +7,6 @@ import {
   ArrowDownLeft,
   Building2,
   ArrowDownToLine,
-  HelpCircle,
-  Bell,
   RefreshCw,
   Users,
   CheckCircle2,
@@ -53,9 +51,7 @@ export const FintechWalletCard: React.FC<FintechWalletCardProps> = ({
   onViewTransactionHistory,
   onWithdraw,
   onServiceClick,
-  onHelpClick,
   onRefresh,
-  unreadNotificationsCount = 0,
 }) => {
   const [showBalance, setShowBalance] = useState(true);
   const [selectedTx, setSelectedTx] = useState<TransactionReceiptData | null>(null);
@@ -71,52 +67,6 @@ export const FintechWalletCard: React.FC<FintechWalletCardProps> = ({
 
   return (
     <div className="w-full space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 px-1">
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-slate-600 dark:text-slate-300 font-bold capitalize">
-            {userRole} Portal
-          </span>
-          <span className="text-[11px] font-black uppercase tracking-wider text-brand-red">
-            • Active
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleRefreshClick}
-            className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shadow-2xs cursor-pointer"
-            title="Refresh wallet"
-            aria-label="Refresh wallet"
-          >
-            <RefreshCw size={15} className={isRefreshing ? 'animate-spin text-brand-red' : ''} />
-          </button>
-          <button
-            type="button"
-            onClick={onHelpClick || (() => window.open('mailto:jaystarblissstudios@gmail.com', '_blank'))}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shadow-2xs cursor-pointer"
-            title="Help & Support"
-          >
-            <HelpCircle size={14} className="text-slate-500" />
-            <span className="hidden sm:inline">Support</span>
-          </button>
-          <button
-            type="button"
-            onClick={onViewTransactionHistory}
-            className="relative p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors shadow-2xs cursor-pointer"
-            title="Transaction history"
-            aria-label="Transaction history"
-          >
-            <Bell size={15} />
-            {unreadNotificationsCount > 0 && (
-              <span className="absolute -top-1 -right-1 w-4 h-4 rounded-md bg-brand-red text-white text-[9px] font-black flex items-center justify-center shadow-xs">
-                {unreadNotificationsCount}
-              </span>
-            )}
-          </button>
-        </div>
-      </div>
-
       <div className="relative overflow-hidden rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white shadow-sm p-6 sm:p-8 space-y-6 transition-colors">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 dark:border-slate-800 pb-4">
           <div className="flex items-center gap-2">

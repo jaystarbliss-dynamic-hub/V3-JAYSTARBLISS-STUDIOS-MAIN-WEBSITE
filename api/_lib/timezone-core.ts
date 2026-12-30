@@ -1173,3 +1173,286 @@ export function planLegacyScheduleTimeZoneMigration(
     patch,
   };
 }
+
+// =============================================================================
+// WORKSTREAM C: RECURRING TIME-ANCHOR ENGINE (TUTOR VS STUDENT LOCAL TIME)
+// =============================================================================
+
+export type RecurrenceAnchorMode = 'TUTOR_LOCAL_TIME' | 'STUDENT_LOCAL_TIME';
+
+export interface RecurrenceAnchorResolution {
+  recurrenceAnchorMode: RecurrenceAnchorMode;
+  recurrenceAnchorTimeZone: string;
+  isGroupOrSchoolCohort: boolean;
+}
+
+export function isGroupOrSchoolScheduleTarget(targetType: unknown): boolean {
+  const norm = String(targetType || '').trim().toUpperCase();
+  return (
+    norm === 'SCHOOL' ||
+    norm === 'GROUP' ||
+    norm === 'COHORT' ||
+    norm === 'PUBLIC_GROUP' ||
+    norm === 'CLASS'
+  );
+}
+
+/**
+ * Resolves the authoritative recurrence anchor mode and anchor IANA time zone.
+ * School and group cohorts are strictly locked to `TUTOR_LOCAL_TIME` (organiser/tutor clock)
+ * so shared learners are never split across DST shifts.
+ */
+export function resolveRecurrenceAnchorConfig(input: {
+  targetType?: unknown;
+  requestedAnchorMode?: unknown;
+  requestedAnchorTimeZone?: unknown;
+  scheduleTimeZone?: unknown;
+  tutorTimeZone?: unknown;
+  studentTimeZone?: unknown;
+  orgDefaultTimeZone?: unknown;
+}): RecurrenceAnchorResolution {
+  const orgDefault = normalizeIanaTimeZone(input.orgDefaultTimeZone, ORG_DEFAULT_TIME_ZONE);
+  const isGroupOrSchoolCohort = isGroupOrSchoolScheduleTarget(input.targetType);
+  const rawMode = String(input.requestedAnchorMode || '').trim().toUpperCase();
+
+  const recurrenceAnchorMode: RecurrenceAnchorMode = isGroupOrSchoolCohort
+    ? 'TUTOR_LOCAL_TIME'
+    : rawMode === 'STUDENT_LOCAL_TIME'
+      ? 'STUDENT_LOCAL_TIME'
+      : 'TUTOR_LOCAL_TIME';
+
+  const explicitAnchorTz = isValidIanaTimeZone(input.requestedAnchorTimeZone)
+    ? String(input.requestedAnchorTimeZone).trim()
+    : null;
+  const explicitScheduleTz = isValidIanaTimeZone(input.scheduleTimeZone)
+    ? String(input.scheduleTimeZone).trim()
+    : null;
+  const tutorTz = isValidIanaTimeZone(input.tutorTimeZone) ? String(input.tutorTimeZone).trim() : null;
+  const studentTz = isValidIanaTimeZone(input.studentTimeZone)
+    ? String(input.studentTimeZone).trim()
+    : null;
+
+  let recurrenceAnchorTimeZone: string;
+  if (isGroupOrSchoolCohort) {
+    recurrenceAnchorTimeZone = explicitAnchorTz || explicitScheduleTz || tutorTz || orgDefault;
+  } else if (recurrenceAnchorMode === 'STUDENT_LOCAL_TIME') {
+    recurrenceAnchorTimeZone = explicitAnchorTz || studentTz || explicitScheduleTz || orgDefault;
+  } else {
+    recurrenceAnchorTimeZone = explicitAnchorTz || tutorTz || explicitScheduleTz || orgDefault;
+  }
+
+  return {
+    recurrenceAnchorMode,
+    recurrenceAnchorTimeZone,
+    isGroupOrSchoolCohort,
+  };
+}
+
+export interface AnchoredOccurrenceRecalculationItem {
+  id: string;
+  skippedReason?: 'TERMINAL_OR_PAST' | 'INVALID_WALL_CLOCK';
+  patch?: {
+    recurrenceAnchorMode: RecurrenceAnchorMode;
+    recurrenceAnchorTimeZone: string;
+    scheduleTimeZone: string;
+    date: string;
+    dayOfWeek: string;
+    startTime: string;
+    endTime: string;
+    startAt: Date;
+    endAt: Date;
+    startAtIso: string;
+    endAtIso: string;
+    durationMinutes: number;
+    dstAdjustment: DstAdjustmentKind;
+  };
+  previousStartAtIso: string | null;
+  nextStartAtIso: string | null;
+  instantShifted: boolean;
+}
+
+const TERMINAL_UNMODIFIABLE_STATUSES = new Set([
+  'COMPLETED',
+  'ATTENDED',
+  'CANCELLED',
+  'RESCHEDULED',
+  'ABSENT',
+  'NOT_COMPLETED',
+]);
+
+/**
+ * Safely recalculates upcoming occurrences when a recurring series' anchor mode,
+ * anchor time zone, or base wall-clock time changes. Past and terminal sessions
+ * remain immutable.
+ */
+export function recalculateAnchoredOccurrences(params: {
+  occurrences: Array<Record<string, any>>;
+  anchorMode: RecurrenceAnchorMode;
+  anchorTimeZone: string;
+  baseStartTime?: string;
+  baseEndTime?: string;
+  targetType?: unknown;
+  now?: Date;
+}): AnchoredOccurrenceRecalculationItem[] {
+  const now = params.now || new Date();
+  const anchorTz = normalizeIanaTimeZone(params.anchorTimeZone, ORG_DEFAULT_TIME_ZONE);
+  const results: AnchoredOccurrenceRecalculationItem[] = [];
+
+  for (const raw of params.occurrences || []) {
+    const id = String(raw?.id || '').trim();
+    if (!id) continue;
+
+    const statusUpper = String(raw?.status || 'SCHEDULED').trim().toUpperCase();
+    const prevInstants = resolveScheduleInstants(raw);
+    const prevStartIso = prevInstants.startAtIso;
+
+    const isPast = prevInstants.endAtMs !== null && prevInstants.endAtMs <= now.getTime();
+    if (TERMINAL_UNMODIFIABLE_STATUSES.has(statusUpper) || isPast) {
+      results.push({
+        id,
+        skippedReason: 'TERMINAL_OR_PAST',
+        previousStartAtIso: prevStartIso,
+        nextStartAtIso: prevStartIso,
+        instantShifted: false,
+      });
+      continue;
+    }
+
+    const effAnchorMode: RecurrenceAnchorMode = isGroupOrSchoolScheduleTarget(
+      params.targetType ?? raw?.targetType
+    )
+      ? 'TUTOR_LOCAL_TIME'
+      : params.anchorMode;
+
+    const dateKey = String(raw?.date || prevInstants.sourceDateKey || '').trim().slice(0, 10);
+    const startTime = String(params.baseStartTime || raw?.baseStartTime || raw?.startTime || '').trim();
+    const endTime = String(params.baseEndTime || raw?.baseEndTime || raw?.endTime || '').trim();
+
+    const nextInstants = resolveScheduleInstants({
+      ...raw,
+      date: dateKey,
+      startTime,
+      endTime,
+      scheduleTimeZone: anchorTz,
+      startAt: undefined,
+      endAt: undefined,
+      startAtIso: undefined,
+      endAtIso: undefined,
+    });
+
+    if (!nextInstants.startAt || !nextInstants.endAt || !nextInstants.startAtIso || !nextInstants.endAtIso) {
+      results.push({
+        id,
+        skippedReason: 'INVALID_WALL_CLOCK',
+        previousStartAtIso: prevStartIso,
+        nextStartAtIso: prevStartIso,
+        instantShifted: false,
+      });
+      continue;
+    }
+
+    const startParts = instantToZonedParts(nextInstants.startAt, anchorTz);
+    const endParts = instantToZonedParts(nextInstants.endAt, anchorTz);
+
+    results.push({
+      id,
+      patch: {
+        recurrenceAnchorMode: effAnchorMode,
+        recurrenceAnchorTimeZone: anchorTz,
+        scheduleTimeZone: anchorTz,
+        date: startParts.dateKey,
+        dayOfWeek: startParts.dayOfWeek,
+        startTime: startParts.time24,
+        endTime: endParts.time24,
+        startAt: nextInstants.startAt,
+        endAt: nextInstants.endAt,
+        startAtIso: nextInstants.startAtIso,
+        endAtIso: nextInstants.endAtIso,
+        durationMinutes: nextInstants.durationMinutes,
+        dstAdjustment: nextInstants.dstAdjustment,
+      },
+      previousStartAtIso: prevStartIso,
+      nextStartAtIso: nextInstants.startAtIso,
+      instantShifted: prevStartIso !== null && prevStartIso !== nextInstants.startAtIso,
+    });
+  }
+
+  return results;
+}
+
+export interface AnchorDstTransitionPreview {
+  hasDstShift: boolean;
+  anchorTimeZone: string;
+  otherTimeZone: string;
+  transitionDate: string | null;
+  initialTimeRange12: string;
+  shiftedTimeRange12: string;
+  summary: string;
+}
+
+/**
+ * Computes whether keeping a recurring class pinned to `anchorTimeZone`
+ * causes a local clock shift in `otherTimeZone` over the upcoming `weeks`.
+ */
+export function previewAnchorDstTransitions(params: {
+  startDate: string;
+  startTime: string;
+  endTime: string;
+  anchorTimeZone: string;
+  otherTimeZone: string;
+  weeks?: number;
+}): AnchorDstTransitionPreview {
+  const anchorTz = normalizeIanaTimeZone(params.anchorTimeZone, ORG_DEFAULT_TIME_ZONE);
+  const otherTz = normalizeIanaTimeZone(params.otherTimeZone, ORG_DEFAULT_TIME_ZONE);
+  const weeks = Math.max(2, Math.min(52, Number(params.weeks || 12)));
+
+  const occs = expandWeeklyOccurrencesInTimeZone({
+    startDate: params.startDate,
+    startTime: params.startTime,
+    endTime: params.endTime,
+    scheduleTimeZone: anchorTz,
+    weeks,
+  });
+
+  if (occs.length === 0) {
+    return {
+      hasDstShift: false,
+      anchorTimeZone: anchorTz,
+      otherTimeZone: otherTz,
+      transitionDate: null,
+      initialTimeRange12: '',
+      shiftedTimeRange12: '',
+      summary: '',
+    };
+  }
+
+  const firstProj = projectScheduleToViewerTimeZone(occs[0], otherTz);
+  const baseRange = `${firstProj.displayTimeRange12} (${firstProj.displayTimeZoneAbbr})`;
+
+  for (let i = 1; i < occs.length; i += 1) {
+    const proj = projectScheduleToViewerTimeZone(occs[i], otherTz);
+    if (proj.displayStartTime !== firstProj.displayStartTime || proj.displayEndTime !== firstProj.displayEndTime) {
+      const shiftedRange = `${proj.displayTimeRange12} (${proj.displayTimeZoneAbbr})`;
+      return {
+        hasDstShift: true,
+        anchorTimeZone: anchorTz,
+        otherTimeZone: otherTz,
+        transitionDate: proj.displayDate,
+        initialTimeRange12: baseRange,
+        shiftedTimeRange12: shiftedRange,
+        summary: `Because classes stay anchored in ${anchorTz}, ${otherTz} local time will shift from ${baseRange} to ${shiftedRange} starting ${proj.displayFormattedDate}.`,
+      };
+    }
+  }
+
+  return {
+    hasDstShift: false,
+    anchorTimeZone: anchorTz,
+    otherTimeZone: otherTz,
+    transitionDate: null,
+    initialTimeRange12: baseRange,
+    shiftedTimeRange12: baseRange,
+    summary: `No daylight-saving clock shift affects ${otherTz} relative to ${anchorTz} during this window.`,
+  };
+}
+

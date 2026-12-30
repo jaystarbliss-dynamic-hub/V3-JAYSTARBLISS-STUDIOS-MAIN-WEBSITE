@@ -860,12 +860,12 @@ test('verifyResendWebhookSignature validates direct pure unit helper cleanly', (
 // 5. JAYSTARBLISS EMAIL DESIGN SYSTEM, 21 TEMPLATES, DEFAULTS & ATTACHMENTS
 // =============================================================================
 
-test('Email Design System: exports all 21 system templates with hosted logo, XSS escaping, and HTTPS image validation', () => {
-  assert.equal(SYSTEM_EMAIL_TEMPLATES.length, 21);
-  assert.equal(AUTOMATED_EMAIL_EVENT_SLOTS.length, 21);
+test('Email Design System: exports all 22 system templates with hosted logo, XSS escaping, and HTTPS image validation', () => {
+  assert.equal(SYSTEM_EMAIL_TEMPLATES.length, 22);
+  assert.equal(AUTOMATED_EMAIL_EVENT_SLOTS.length, 22);
 
   const ids = new Set(SYSTEM_EMAIL_TEMPLATES.map((t) => t.id));
-  assert.equal(ids.size, 21);
+  assert.equal(ids.size, 22);
   assert.ok(ids.has('welcome_signup'));
   assert.ok(ids.has('performance_report'));
   assert.ok(ids.has('account_security'));
@@ -1078,10 +1078,10 @@ test('Admin Dispatch API: supports list_templates, save_template, set_template_d
     return { statusCode: res.statusCode, data: JSON.parse(res.body) };
   };
 
-  // 1. list_templates returns all 21 system templates + defaults
+  // 1. list_templates returns all 22 system templates + defaults
   const listed = await call({ action: 'list_templates' });
   assert.equal(listed.statusCode, 200);
-  assert.equal(listed.data.templates.length, 21);
+  assert.equal(listed.data.templates.length, 22);
   assert.equal(listed.data.defaults.welcome_signup, 'welcome_signup');
 
   // 2. save_template creates a new custom onboarding template
@@ -1128,8 +1128,8 @@ test('Admin Dispatch API: supports list_templates, save_template, set_template_d
   assert.equal(analyticsRes.data.totals.retriedCount, 1);
 });
 
-test('Email Templates: all 21 system templates include HTTPS imagery, centered borderless logo stack, and Digital Literacy positioning', () => {
-  assert.equal(SYSTEM_EMAIL_TEMPLATES.length, 21);
+test('Email Templates: all 22 system templates include HTTPS imagery, centered borderless logo stack, and Digital Literacy positioning', () => {
+  assert.equal(SYSTEM_EMAIL_TEMPLATES.length, 22);
 
   for (const tpl of SYSTEM_EMAIL_TEMPLATES) {
     assert.ok(

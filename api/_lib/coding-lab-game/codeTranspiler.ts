@@ -611,6 +611,7 @@ export interface CodeLineExplanation {
   code: string;
   blockType?: CodingLabBlockType;
   blockLabel?: string;
+  blockId?: string;
 }
 
 export interface GeneratedCodeResult {
@@ -654,7 +655,12 @@ export function generatePythonLikeCodeFromAst(ast: CompiledProgramAst): Generate
   const conceptsSet = new Set<string>();
   const unsupportedBlocks = [...(ast.unknownBlocks || [])];
 
-  const pushLine = (indent: number, text: string, blockType?: CodingLabBlockType) => {
+  const pushLine = (
+    indent: number,
+    text: string,
+    blockType?: CodingLabBlockType,
+    blockId?: string
+  ) => {
     const prefix = '  '.repeat(indent);
     if (blockType && BLOCK_METADATA_REGISTRY[blockType]) {
       conceptsSet.add(BLOCK_METADATA_REGISTRY[blockType].concept);
@@ -664,6 +670,7 @@ export function generatePythonLikeCodeFromAst(ast: CompiledProgramAst): Generate
       code: `${prefix}${text}`,
       blockType,
       blockLabel: blockType ? BLOCK_METADATA_REGISTRY[blockType]?.label : undefined,
+      ...(blockId ? { blockId } : {}),
     });
   };
 
@@ -680,217 +687,217 @@ export function generatePythonLikeCodeFromAst(ast: CompiledProgramAst): Generate
   const emitNode = (node: CommandNode, indent: number) => {
     switch (node.type) {
       case 'move_forward':
-        pushLine(indent, 'move_forward()', node.type);
+        pushLine(indent, 'move_forward()', node.type, node.id);
         break;
       case 'move_backward':
-        pushLine(indent, 'move_backward()', node.type);
+        pushLine(indent, 'move_backward()', node.type, node.id);
         break;
       case 'turn_left':
-        pushLine(indent, 'turn_left()', node.type);
+        pushLine(indent, 'turn_left()', node.type, node.id);
         break;
       case 'turn_right':
-        pushLine(indent, 'turn_right()', node.type);
+        pushLine(indent, 'turn_right()', node.type, node.id);
         break;
       case 'face_direction':
-        pushLine(indent, `face_direction("${node.direction || 'E'}")`, node.type);
+        pushLine(indent, `face_direction("${node.direction || 'E'}")`, node.type, node.id);
         break;
       case 'turn_degrees':
-        pushLine(indent, `turn_degrees(${node.degrees ?? 90})`, node.type);
+        pushLine(indent, `turn_degrees(${node.degrees ?? 90})`, node.type, node.id);
         break;
       case 'move_steps':
-        pushLine(indent, `move_steps(${node.count ?? 2})`, node.type);
+        pushLine(indent, `move_steps(${node.count ?? 2})`, node.type, node.id);
         break;
       case 'jump':
-        pushLine(indent, 'jump()', node.type);
+        pushLine(indent, 'jump()', node.type, node.id);
         break;
       case 'fly_forward':
-        pushLine(indent, 'fly_forward()', node.type);
+        pushLine(indent, 'fly_forward()', node.type, node.id);
         break;
       case 'swoop_collect':
-        pushLine(indent, 'swoop_collect()', node.type);
+        pushLine(indent, 'swoop_collect()', node.type, node.id);
         break;
       case 'deliver_nest':
-        pushLine(indent, 'deliver_nest()', node.type);
+        pushLine(indent, 'deliver_nest()', node.type, node.id);
         break;
       case 'thrust_forward':
-        pushLine(indent, 'thrust_forward()', node.type);
+        pushLine(indent, 'thrust_forward()', node.type, node.id);
         break;
       case 'boost_thrust':
-        pushLine(indent, 'boost_thrust()', node.type);
+        pushLine(indent, 'boost_thrust()', node.type, node.id);
         break;
       case 'steer_left':
-        pushLine(indent, 'steer_left()', node.type);
+        pushLine(indent, 'steer_left()', node.type, node.id);
         break;
       case 'steer_right':
-        pushLine(indent, 'steer_right()', node.type);
+        pushLine(indent, 'steer_right()', node.type, node.id);
         break;
       case 'change_altitude':
-        pushLine(indent, `change_altitude(${node.altitudeDelta ?? 1})`, node.type);
+        pushLine(indent, `change_altitude(${node.altitudeDelta ?? 1})`, node.type, node.id);
         break;
       case 'refuel_cell':
-        pushLine(indent, 'refuel_cell()', node.type);
+        pushLine(indent, 'refuel_cell()', node.type, node.id);
         break;
       case 'land_pad':
-        pushLine(indent, 'land_pad()', node.type);
+        pushLine(indent, 'land_pad()', node.type, node.id);
         break;
       case 'set_brush_color':
-        pushLine(indent, `set_brush_color("${node.color || 'coral'}", "${node.shape || 'square'}")`, node.type);
+        pushLine(indent, `set_brush_color("${node.color || 'coral'}", "${node.shape || 'square'}")`, node.type, node.id);
         break;
       case 'stamp_tile':
-        pushLine(indent, 'stamp_tile()', node.type);
+        pushLine(indent, 'stamp_tile()', node.type, node.id);
         break;
       case 'move_cursor':
-        pushLine(indent, `move_cursor("${node.direction || 'E'}", ${node.count ?? 1})`, node.type);
+        pushLine(indent, `move_cursor("${node.direction || 'E'}", ${node.count ?? 1})`, node.type, node.id);
         break;
       case 'mirror_stamp':
-        pushLine(indent, 'mirror_stamp()', node.type);
+        pushLine(indent, 'mirror_stamp()', node.type, node.id);
         break;
       case 'move_crane':
-        pushLine(indent, `move_crane("${node.direction || 'E'}", ${node.count ?? 1})`, node.type);
+        pushLine(indent, `move_crane("${node.direction || 'E'}", ${node.count ?? 1})`, node.type, node.id);
         break;
       case 'place_pillar':
-        pushLine(indent, 'place_pillar()', node.type);
+        pushLine(indent, 'place_pillar()', node.type, node.id);
         break;
       case 'place_beam':
-        pushLine(indent, 'place_beam()', node.type);
+        pushLine(indent, 'place_beam()', node.type, node.id);
         break;
       case 'place_deck':
-        pushLine(indent, 'place_deck()', node.type);
+        pushLine(indent, 'place_deck()', node.type, node.id);
         break;
       case 'place_wall':
-        pushLine(indent, 'place_wall()', node.type);
+        pushLine(indent, 'place_wall()', node.type, node.id);
         break;
       case 'run_load_test':
-        pushLine(indent, 'run_load_test()', node.type);
+        pushLine(indent, 'run_load_test()', node.type, node.id);
         break;
       case 'advance_belt':
-        pushLine(indent, 'advance_belt()', node.type);
+        pushLine(indent, 'advance_belt()', node.type, node.id);
         break;
       case 'toggle_diverter':
-        pushLine(indent, 'toggle_diverter()', node.type);
+        pushLine(indent, 'toggle_diverter()', node.type, node.id);
         break;
       case 'process_item':
-        pushLine(indent, 'process_item()', node.type);
+        pushLine(indent, 'process_item()', node.type, node.id);
         break;
       case 'if_item_color':
-        pushLine(indent, `if item_color("${node.color || 'red'}"):`, node.type);
+        pushLine(indent, `if item_color("${node.color || 'red'}"):`, node.type, node.id);
         emitBody(node.body, indent + 1);
         if (node.elseBody && node.elseBody.length > 0) {
-          pushLine(indent, 'else:', node.type);
+          pushLine(indent, 'else:', node.type, node.id);
           emitBody(node.elseBody, indent + 1);
         }
         break;
       case 'route_to_bin':
-        pushLine(indent, `route_to_bin("${node.binName || node.color || 'red'}")`, node.type);
+        pushLine(indent, `route_to_bin("${node.binName || node.color || 'red'}")`, node.type, node.id);
         break;
       case 'on_key_move':
-        pushLine(indent, `on_key_move("${node.keyName || 'any'}"):`, node.type);
+        pushLine(indent, `on_key_move("${node.keyName || 'any'}"):`, node.type, node.id);
         if (node.body && node.body.length > 0) emitBody(node.body, indent + 1);
         else pushLine(indent + 1, 'pass');
         break;
       case 'on_collect_coin':
-        pushLine(indent, 'on_collect_coin():', node.type);
+        pushLine(indent, 'on_collect_coin():', node.type, node.id);
         emitBody(node.body, indent + 1);
         break;
       case 'on_hit_hazard':
-        pushLine(indent, 'on_hit_hazard():', node.type);
+        pushLine(indent, 'on_hit_hazard():', node.type, node.id);
         emitBody(node.body, indent + 1);
         break;
       case 'add_score':
-        pushLine(indent, `add_score(${node.delta ?? node.value ?? 10})`, node.type);
+        pushLine(indent, `add_score(${node.delta ?? node.value ?? 10})`, node.type, node.id);
         break;
       case 'lose_life':
-        pushLine(indent, `lose_life(${node.count ?? 1})`, node.type);
+        pushLine(indent, `lose_life(${node.count ?? 1})`, node.type, node.id);
         break;
       case 'set_win_score':
-        pushLine(indent, `set_win_score(${node.value ?? 30})`, node.type);
+        pushLine(indent, `set_win_score(${node.value ?? 30})`, node.type, node.id);
         break;
       case 'spawn_coin':
-        pushLine(indent, `spawn_coin(${node.x ?? 2}, ${node.y ?? 2})`, node.type);
+        pushLine(indent, `spawn_coin(${node.x ?? 2}, ${node.y ?? 2})`, node.type, node.id);
         break;
       case 'collect_item':
-        pushLine(indent, 'collect_item()', node.type);
+        pushLine(indent, 'collect_item()', node.type, node.id);
         break;
       case 'open_door':
-        pushLine(indent, 'open_door()', node.type);
+        pushLine(indent, 'open_door()', node.type, node.id);
         break;
       case 'activate_switch':
-        pushLine(indent, 'activate_switch()', node.type);
+        pushLine(indent, 'activate_switch()', node.type, node.id);
         break;
       case 'wait':
-        pushLine(indent, 'wait()', node.type);
+        pushLine(indent, 'wait()', node.type, node.id);
         break;
       case 'set_counter':
-        pushLine(indent, `counter = ${node.value ?? 1}`, node.type);
+        pushLine(indent, `counter = ${node.value ?? 1}`, node.type, node.id);
         break;
       case 'change_counter': {
         const delta = node.delta ?? 1;
         if (delta < 0) {
-          pushLine(indent, `counter -= ${Math.abs(delta)}`, node.type);
+          pushLine(indent, `counter -= ${Math.abs(delta)}`, node.type, node.id);
         } else {
-          pushLine(indent, `counter += ${delta}`, node.type);
+          pushLine(indent, `counter += ${delta}`, node.type, node.id);
         }
         break;
       }
       case 'repeat_times':
-        pushLine(indent, `for _ in range(${node.count ?? 2}):`, node.type);
+        pushLine(indent, `for _ in range(${node.count ?? 2}):`, node.type, node.id);
         emitBody(node.body, indent + 1);
         break;
       case 'repeat_counter':
-        pushLine(indent, 'for _ in range(counter):', node.type);
+        pushLine(indent, 'for _ in range(counter):', node.type, node.id);
         emitBody(node.body, indent + 1);
         break;
       case 'repeat_until_goal':
-        pushLine(indent, 'while not at_goal():', node.type);
+        pushLine(indent, 'while not at_goal():', node.type, node.id);
         emitBody(node.body, indent + 1);
         break;
       case 'while_path_ahead':
-        pushLine(indent, 'while path_ahead():', node.type);
+        pushLine(indent, 'while path_ahead():', node.type, node.id);
         emitBody(node.body, indent + 1);
         break;
       case 'while_path_blocked':
-        pushLine(indent, 'while path_blocked():', node.type);
+        pushLine(indent, 'while path_blocked():', node.type, node.id);
         emitBody(node.body, indent + 1);
         break;
       case 'if_path_ahead':
-        pushLine(indent, 'if path_ahead():', node.type);
+        pushLine(indent, 'if path_ahead():', node.type, node.id);
         emitBody(node.body, indent + 1);
         break;
       case 'if_path_left':
-        pushLine(indent, 'if path_left():', node.type);
+        pushLine(indent, 'if path_left():', node.type, node.id);
         emitBody(node.body, indent + 1);
         break;
       case 'if_path_right':
-        pushLine(indent, 'if path_right():', node.type);
+        pushLine(indent, 'if path_right():', node.type, node.id);
         emitBody(node.body, indent + 1);
         break;
       case 'if_path_blocked':
-        pushLine(indent, 'if path_blocked():', node.type);
+        pushLine(indent, 'if path_blocked():', node.type, node.id);
         emitBody(node.body, indent + 1);
         break;
       case 'if_object_here':
-        pushLine(indent, 'if item_here():', node.type);
+        pushLine(indent, 'if item_here():', node.type, node.id);
         emitBody(node.body, indent + 1);
         break;
       case 'if_else_path_ahead':
-        pushLine(indent, 'if path_ahead():', node.type);
+        pushLine(indent, 'if path_ahead():', node.type, node.id);
         emitBody(node.body, indent + 1);
-        pushLine(indent, 'else:', node.type);
+        pushLine(indent, 'else:', node.type, node.id);
         emitBody(node.elseBody, indent + 1);
         break;
       case 'if_else_path_blocked':
-        pushLine(indent, 'if path_blocked():', node.type);
+        pushLine(indent, 'if path_blocked():', node.type, node.id);
         emitBody(node.body, indent + 1);
-        pushLine(indent, 'else:', node.type);
+        pushLine(indent, 'else:', node.type, node.id);
         emitBody(node.elseBody, indent + 1);
         break;
       case 'if_counter_compare': {
         const op = node.compareOp || '>';
         const val = node.value ?? 1;
-        pushLine(indent, `if counter ${op} ${val}:`, node.type);
+        pushLine(indent, `if counter ${op} ${val}:`, node.type, node.id);
         emitBody(node.body, indent + 1);
         if (node.elseBody && node.elseBody.length > 0) {
-          pushLine(indent, 'else:', node.type);
+          pushLine(indent, 'else:', node.type, node.id);
           emitBody(node.elseBody, indent + 1);
         }
         break;
@@ -905,16 +912,16 @@ export function generatePythonLikeCodeFromAst(ast: CompiledProgramAst): Generate
             : op === 'OR'
               ? `${sA} or ${sB}`
               : `${sA} and ${sB}`;
-        pushLine(indent, `if ${expr}:`, node.type);
+        pushLine(indent, `if ${expr}:`, node.type, node.id);
         emitBody(node.body, indent + 1);
         if (node.elseBody && node.elseBody.length > 0) {
-          pushLine(indent, 'else:', node.type);
+          pushLine(indent, 'else:', node.type, node.id);
           emitBody(node.elseBody, indent + 1);
         }
         break;
       }
       case 'call_function':
-        pushLine(indent, `${sanitizeRoutineName(node.fnName)}()`, node.type);
+        pushLine(indent, `${sanitizeRoutineName(node.fnName)}()`, node.type, node.id);
         break;
       case 'define_function':
         break;
