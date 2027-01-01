@@ -24,7 +24,7 @@ import {
   Settings, X, Copy, School, GraduationCap,
   Search, Filter, AlertTriangle, ArrowRight,
   ShieldAlert, RefreshCw, Award, BookMarked,
-  Layers, RotateCcw, Globe, EyeOff, Clock, ImageOff, Code2
+  Layers, RotateCcw, Globe, EyeOff, Clock, Code2
 } from 'lucide-react';
 
 export interface EnrichedStaff {
@@ -844,15 +844,15 @@ const AdminStaff: React.FC = () => {
             {/* Card 1: Total Faculty */}
             <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 transition-all hover:border-slate-300 dark:hover:border-slate-700">
               <div className="flex items-center justify-between gap-3">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Registered Faculty
                 </span>
-                <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-[#1E293B] dark:text-slate-200 flex items-center justify-center shrink-0">
                   <Users size={18} />
                 </div>
               </div>
               <div className="mt-3">
-                <p className="text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight font-mono">
+                <p className="text-3xl font-extrabold text-[#1E293B] dark:text-white tracking-tight font-mono">
                   {staffList.length}
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -864,15 +864,15 @@ const AdminStaff: React.FC = () => {
             {/* Card 2: Active Mentors */}
             <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 transition-all hover:border-slate-300 dark:hover:border-slate-700">
               <div className="flex items-center justify-between gap-3">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Active Mentors
                 </span>
-                <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-[#1E293B] dark:text-slate-200 flex items-center justify-center shrink-0">
                   <ShieldCheck size={18} />
                 </div>
               </div>
               <div className="mt-3">
-                <p className="text-3xl font-extrabold text-emerald-600 dark:text-emerald-400 tracking-tight font-mono">
+                <p className="text-3xl font-extrabold text-[#1E293B] dark:text-white tracking-tight font-mono">
                   {staffList.filter(s => s.accountStatus === 'ACTIVE').length}
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -884,15 +884,15 @@ const AdminStaff: React.FC = () => {
             {/* Card 3: Assigned Students */}
             <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 transition-all hover:border-slate-300 dark:hover:border-slate-700">
               <div className="flex items-center justify-between gap-3">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Assigned Cadets
                 </span>
-                <div className="w-9 h-9 rounded-xl bg-[#14284B]/10 dark:bg-slate-800 text-[#14284B] dark:text-slate-200 flex items-center justify-center shrink-0">
+                <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-[#1E293B] dark:text-slate-200 flex items-center justify-center shrink-0">
                   <GraduationCap size={18} />
                 </div>
               </div>
               <div className="mt-3">
-                <p className="text-3xl font-extrabold text-[#14284B] dark:text-white tracking-tight font-mono">
+                <p className="text-3xl font-extrabold text-[#1E293B] dark:text-white tracking-tight font-mono">
                   {staffList.reduce((acc, s) => acc + s.assignedStudents.length, 0)}
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -902,13 +902,13 @@ const AdminStaff: React.FC = () => {
             </div>
 
             {/* Card 4: Staff Onboarding */}
-            <div className="rounded-2xl border border-brand-red/20 bg-gradient-to-br from-brand-red/[0.04] to-transparent p-5 shadow-sm dark:border-brand-red/30 dark:bg-slate-900 flex flex-col justify-between">
+            <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between gap-3">
-                  <span className="text-xs font-bold uppercase tracking-wider text-brand-red">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     Staff Onboarding
                   </span>
-                  <div className="w-9 h-9 rounded-xl bg-red-100/60 dark:bg-brand-red/20 text-brand-red flex items-center justify-center shrink-0">
+                  <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-[#B91C1C] flex items-center justify-center shrink-0">
                     <Plus size={18} />
                   </div>
                 </div>
@@ -916,10 +916,10 @@ const AdminStaff: React.FC = () => {
                   Create new instructors &amp; configure credentials.
                 </p>
               </div>
-              <div className="mt-4 pt-2 border-t border-red-100/80 dark:border-slate-800">
+              <div className="mt-4 pt-2 border-t border-slate-100 dark:border-slate-800">
                 <a
                   href="/admin/users"
-                  className="inline-flex items-center gap-1.5 text-xs font-bold text-brand-red hover:text-red-700 dark:hover:text-red-400 transition-colors"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#B91C1C] hover:text-red-700 dark:text-red-400 dark:hover:text-red-300 transition-colors"
                 >
                   <span>Add / Invite Staff</span>
                   <ArrowRight size={13} />
@@ -1126,23 +1126,23 @@ const AdminStaff: React.FC = () => {
               )}
 
               {roleFilter !== 'ALL' && (
-                <span className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1 text-xs font-bold text-blue-800 dark:bg-blue-950/40 dark:text-blue-300">
+                <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-800 dark:bg-slate-800 dark:text-slate-200">
                   Role: {roleFilter}
-                  <button type="button" onClick={() => setRoleFilter('ALL')} className="hover:text-brand-red cursor-pointer"><X size={12} /></button>
+                  <button type="button" onClick={() => setRoleFilter('ALL')} className="hover:text-[#B91C1C] cursor-pointer"><X size={12} /></button>
                 </span>
               )}
 
               {studentAssignmentFilter !== 'ALL' && (
-                <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
+                <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-800 dark:bg-slate-800 dark:text-slate-200">
                   Cadets: {studentAssignmentFilter}
-                  <button type="button" onClick={() => setStudentAssignmentFilter('ALL')} className="hover:text-brand-red cursor-pointer"><X size={12} /></button>
+                  <button type="button" onClick={() => setStudentAssignmentFilter('ALL')} className="hover:text-[#B91C1C] cursor-pointer"><X size={12} /></button>
                 </span>
               )}
 
               {schoolAssignmentFilter !== 'ALL' && (
-                <span className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-800 dark:bg-slate-800 dark:text-slate-200">
                   Schools: {schoolAssignmentFilter}
-                  <button type="button" onClick={() => setSchoolAssignmentFilter('ALL')} className="hover:text-brand-red cursor-pointer"><X size={12} /></button>
+                  <button type="button" onClick={() => setSchoolAssignmentFilter('ALL')} className="hover:text-[#B91C1C] cursor-pointer"><X size={12} /></button>
                 </span>
               )}
 
@@ -1197,89 +1197,61 @@ const AdminStaff: React.FC = () => {
                         )}
 
                         <div className="min-w-0 space-y-1">
-                          {/* Name & Badges */}
-                          <div className="flex flex-wrap items-center gap-2">
-                            <p className="truncate text-sm font-black text-slate-900 dark:text-white">
+                          {/* Name & Restrained Metadata */}
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <p className="truncate text-sm font-bold text-[#1E293B] dark:text-white">
                               {staff.fullName}
                             </p>
-
-                            {/* Role Badge */}
-                            <span className="inline-flex items-center gap-1 rounded-md bg-[#14284B]/10 px-2 py-0.5 text-[10px] font-extrabold text-[#14284B] dark:bg-slate-800 dark:text-slate-200">
-                              <UserCheck size={11} />
-                              {staff.role}
+                            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                              · {staff.role}
                             </span>
-
-                            {/* Account Status Badge */}
-                            <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-black uppercase ${
-                              isBanned
-                                ? 'bg-red-50 text-red-700 dark:bg-red-950/30 dark:text-red-300'
-                                : isSuspended
-                                  ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/30 dark:text-amber-300'
-                                  : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300'
-                            }`}>
-                              {isBanned ? (
-                                <ShieldAlert size={11} />
-                              ) : isSuspended ? (
-                                <ShieldBan size={11} />
-                              ) : (
-                                <ShieldCheck size={11} />
-                              )}
-                              {staff.accountStatus}
+                            <span
+                              className={`text-[11px] font-semibold ${
+                                isBanned || isSuspended
+                                  ? 'text-[#B91C1C] dark:text-red-400'
+                                  : 'text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              · {staff.accountStatus}
                             </span>
-
-                            {/* Public Directory Visibility Badge */}
-                            {staff.publicProfileStatus === 'PUBLISHED' && isValidTutorPhotoUrl(staff.photoURL) ? (
-                              <span className="inline-flex items-center gap-1 rounded-md bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-700 dark:bg-sky-950/40 dark:text-sky-300">
-                                <Globe size={10} /> Public Directory
-                              </span>
-                            ) : staff.publicProfileStatus === 'HIDDEN' ? (
-                              <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-400">
-                                <EyeOff size={10} /> Hidden
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
-                                {!isValidTutorPhotoUrl(staff.photoURL) ? <ImageOff size={10} /> : <Clock size={10} />}
-                                {!isValidTutorPhotoUrl(staff.photoURL) ? 'No Photo' : 'Pending Public'}
-                              </span>
-                            )}
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                              ·{' '}
+                              {staff.publicProfileStatus === 'PUBLISHED' && isValidTutorPhotoUrl(staff.photoURL)
+                                ? 'Public Directory'
+                                : staff.publicProfileStatus === 'HIDDEN'
+                                  ? 'Hidden'
+                                  : !isValidTutorPhotoUrl(staff.photoURL)
+                                    ? 'No Photo'
+                                    : 'Pending Public'}
+                            </span>
                           </div>
 
-                          {/* Teaching Subjects / Specialization Chips */}
-                          <div className="flex flex-wrap items-center gap-1.5">
+                          {/* Teaching Subjects / Specialization */}
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400">
                             {staff.subjects.length > 0 ? (
-                              staff.subjects.slice(0, 3).map((sub, idx) => (
-                                <span
-                                  key={idx}
-                                  className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                                >
-                                  <BookOpen size={9} className="text-[#14284B] dark:text-slate-300" />
-                                  {sub}
-                                </span>
-                              ))
+                              <>
+                                <span>{staff.subjects.slice(0, 3).join(' · ')}</span>
+                                {staff.subjects.length > 3 && (
+                                  <span className="text-slate-400 dark:text-slate-500">
+                                    +{staff.subjects.length - 3} more
+                                  </span>
+                                )}
+                              </>
                             ) : (
-                              <span className="text-[10px] text-slate-400 italic">General Technology</span>
-                            )}
-                            {staff.subjects.length > 3 && (
-                              <span className="text-[10px] font-bold text-slate-400">
-                                +{staff.subjects.length - 3} more
-                              </span>
+                              <span className="text-slate-400 italic">General Technology</span>
                             )}
                           </div>
 
                           {/* Email, Phone & Assignment Counts */}
-                          <p className="flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
+                          <p className="flex flex-wrap items-center gap-x-2 text-xs text-slate-500 dark:text-slate-400">
                             {staff.email && <span className="font-mono text-slate-700 dark:text-slate-300">{staff.email}</span>}
                             {staff.phone && <span className="hidden sm:inline">· {staff.phone}</span>}
-                            
-                            {/* Assigned Students Summary Badge */}
-                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#14284B] dark:text-slate-300">
+                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-300">
                               · <GraduationCap size={12} />
                               {staff.assignedStudents.length} {staff.assignedStudents.length === 1 ? 'Cadet' : 'Cadets'}
                             </span>
-
-                            {/* Assigned Schools Summary Badge */}
                             {staff.assignedSchools.length > 0 && (
-                              <span className="hidden md:inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                              <span className="hidden md:inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-300">
                                 · <School size={12} />
                                 {staff.assignedSchools.length} {staff.assignedSchools.length === 1 ? 'School' : 'Schools'}
                               </span>
@@ -1303,7 +1275,7 @@ const AdminStaff: React.FC = () => {
                               phone: staff.phone
                             }, navigate);
                           }}
-                          className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 px-3 py-2 text-xs font-bold text-white shadow-2xs transition-all active:scale-95 cursor-pointer whitespace-nowrap"
+                          className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-[#1E293B] hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-700/60 px-3.5 py-2 text-xs font-semibold text-white transition-colors cursor-pointer whitespace-nowrap"
                           title={`Directly log into ${staff.fullName}'s tutor portal`}
                         >
                           <UserCheck size={14} />

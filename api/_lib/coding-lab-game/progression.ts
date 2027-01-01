@@ -276,7 +276,7 @@ export function computeProgressionStateFromCatalog(params: {
         reason: isFreshWorld
           ? `Start your newly unlocked world: ${frontierWorld?.name || `World ${frontierWorldNum}`}.`
           : nextWorld && !worldStats[nextWorld.worldNumber]?.unlocked
-            ? `Continue Chapter ${nextCore.chapterNumber ?? 1} (${frontierStats?.completedCount ?? 0}/${frontierStats?.publishedCount ?? 100} completed in World ${frontierWorldNum} to unlock ${nextWorld.name}).`
+            ? `Continue Chapter ${nextCore.chapterNumber ?? 1} (${frontierStats?.completedCount ?? 0}/${frontierStats?.publishedCount ?? 300} completed in World ${frontierWorldNum} to unlock ${nextWorld.name}).`
             : `Continue Chapter ${nextCore.chapterNumber ?? 1}: ${nextCore.chapterTitle || nextCore.stageGroup}.`,
         category: isFreshWorld
           ? 'new_world'

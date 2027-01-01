@@ -399,7 +399,15 @@ export function evaluateChallengeComplexity(
             : level.stageType === 'combined' || level.stageType === 'optimisation'
               ? 36
               : 44;
-  const independence = clamp100(hintScarcity + paletteBreadth + stageIndependence);
+  const declaredIndependence =
+    level.independenceLevel === 'autonomous_project'
+      ? 18
+      : level.independenceLevel === 'independent'
+        ? 12
+        : level.independenceLevel === 'scaffolded'
+          ? 6
+          : 0;
+  const independence = clamp100(hintScarcity + paletteBreadth + stageIndependence + declaredIndependence);
 
   // -------------------------------------------------------------------------
   // Composite Score (0–100): Weighted toward genuine algorithmic, logical,

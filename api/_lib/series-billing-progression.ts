@@ -642,6 +642,67 @@ export function resolveStudentSeriesBillingState(input: {
   };
 }
 
+export interface ActiveBillableProgrammeTarget {
+  programId: string;
+  title: string;
+  catalogFee: number;
+  seriesId: string | null;
+  seriesTitle: string | null;
+  isMultiStageSeries: boolean;
+  stageOrder: number;
+  totalStages: number;
+}
+
+/**
+ * Returns EVERY currently active (uncompleted) billable programme for a student:
+ *  - The active `currentStage` of each enrolled series pathway
+ *  - Every non-completed standalone programme
+ * Preserves deduplication by programId so multi-programme students can configure
+ * distinct agreed fees and distinct tutor payout splits for each active programme.
+ */
+export function resolveActiveBillableProgrammesFromSeriesState(
+  state: StudentSeriesBillingResolution
+): ActiveBillableProgrammeTarget[] {
+  const seen = new Set<string>();
+  const targets: ActiveBillableProgrammeTarget[] = [];
+
+  for (const pathway of state.seriesPathways || []) {
+    if (!pathway.currentStage) continue;
+    const pid = normalizeStr(pathway.currentStage.programId);
+    if (!pid || seen.has(pid)) continue;
+    seen.add(pid);
+    targets.push({
+      programId: pid,
+      title: pathway.currentStage.title,
+      catalogFee: pathway.currentStage.fee,
+      seriesId: pathway.seriesId,
+      seriesTitle: pathway.seriesTitle,
+      isMultiStageSeries: pathway.isMultiStageSeries,
+      stageOrder: pathway.currentStage.order,
+      totalStages: pathway.totalStages,
+    });
+  }
+
+  for (const stage of state.standaloneStages || []) {
+    if (stage.status === "COMPLETED") continue;
+    const pid = normalizeStr(stage.programId);
+    if (!pid || seen.has(pid)) continue;
+    seen.add(pid);
+    targets.push({
+      programId: pid,
+      title: stage.title,
+      catalogFee: stage.fee,
+      seriesId: null,
+      seriesTitle: null,
+      isMultiStageSeries: false,
+      stageOrder: stage.order,
+      totalStages: 1,
+    });
+  }
+
+  return targets;
+}
+
 /**
  * Evaluates whether an active billing entry inside a multi-stage series should
  * automatically transition to the next stage (either because a tutor/admin marked
@@ -671,9 +732,10 @@ export function evaluateAutomaticSeriesBillingRollover(params: {
   } = params;
 
   const cleanId = normalizeStr(entryProgramId);
+  const isGenericPlaceholder = !cleanId || cleanId === "core_program";
   const pathway =
     seriesResolution.pathwayByProgramId.get(cleanId) ||
-    seriesResolution.primarySeriesPathway ||
+    (isGenericPlaceholder ? seriesResolution.primarySeriesPathway : null) ||
     null;
 
   if (!pathway || pathway.orderedStages.length === 0) {
@@ -688,7 +750,7 @@ export function evaluateAutomaticSeriesBillingRollover(params: {
 
   // Case 1: Billing entry currently points at the parent series container itself (e.g., "Fullstack Developer")
   // -> Always resolve to the single active current stage!
-  if (cleanId === pathway.seriesId && pathway.currentStage) {
+  if ((cleanId === pathway.seriesId || isGenericPlaceholder) && pathway.currentStage) {
     return {
       shouldSwitch: true,
       reason: "SERIES_CONTAINER_RESOLVED",
@@ -703,7 +765,7 @@ export function evaluateAutomaticSeriesBillingRollover(params: {
     return {
       shouldSwitch: false,
       reason: null,
-      pathway,
+      pathway: null,
       targetStage: null,
       nextAfterTargetStage: null,
     };

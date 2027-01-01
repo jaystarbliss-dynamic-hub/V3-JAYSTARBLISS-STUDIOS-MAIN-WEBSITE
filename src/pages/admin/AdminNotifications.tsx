@@ -1735,6 +1735,7 @@ const AdminNotifications: React.FC = () => {
                 input={{
                   layoutVariant,
                   eyebrow: eyebrow.trim() || 'STUDIO ANNOUNCEMENT',
+                  priority,
                   title: title.trim() || 'Your Announcement Title',
                   previewText: previewText.trim() || composePreviewParagraphs[0]?.slice(0, 120),
                   greeting: greeting.replace('{{recipientName}}', 'Adaeze Okonkwo'),

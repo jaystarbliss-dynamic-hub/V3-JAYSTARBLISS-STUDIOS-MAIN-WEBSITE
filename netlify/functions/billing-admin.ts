@@ -73,6 +73,12 @@ import {
   updateProgrammeEnrollmentTutorAssignment,
 } from "../../api/_lib/programme-tutor-earnings-service";
 import {
+  formatAssignedTutorsDisplay,
+  normalizeEnrolmentTutorEntries,
+  normalizeTutorPayoutBasis,
+  resolveEffectiveTutorPayoutRate,
+} from "../../api/_lib/programme-tutor-earnings-core";
+import {
   classifyProgrammeBillingSource,
   computeParentPayableSummary,
   doesChildSubCoverProgramme,
@@ -100,6 +106,7 @@ import {
 } from "../../api/_lib/parent-billing-resolver";
 import {
   evaluateAutomaticSeriesBillingRollover,
+  resolveActiveBillableProgrammesFromSeriesState,
   resolveStudentSeriesBillingState,
 } from "../../api/_lib/series-billing-progression";
 import { randomUUID } from "node:crypto";
@@ -3269,12 +3276,45 @@ export const handler: Handler = async event => {
             const enrDeliveryType = enrDeliveryMode.toUpperCase().includes("PRIVATE") || enrDeliveryMode.toLowerCase().includes("1-on-1") || enrDeliveryMode.toLowerCase().includes("mentorship")
               ? "PRIVATE_MENTORSHIP"
               : "PUBLIC_GROUP";
-            const enrTutorPayoutRate = Number(
-              enr.tutorPayoutRate ??
-                enr.privateTutorPayoutRate ??
-                (allowLegacyChildTutorFallback ? child.tutorPayoutRate : 0) ??
-                0
-            );
+            const enrRawAssignments =
+              enr.tutorExplicitlyUnassigned === true
+                ? []
+                : normalizeEnrolmentTutorEntries(
+                    Array.isArray(enr.privateTutorAssignments) && enr.privateTutorAssignments.length > 0
+                      ? enr.privateTutorAssignments
+                      : Array.isArray(enr.tutorAssignments) && enr.tutorAssignments.length > 0
+                        ? enr.tutorAssignments
+                        : null,
+                    enrTutorId
+                      ? {
+                          tutorId: enrTutorId,
+                          tutorName: enrTutorName,
+                          payoutRate:
+                            enr.tutorPayoutRate ??
+                            enr.privateTutorPayoutRate ??
+                            (allowLegacyChildTutorFallback ? child.tutorPayoutRate : 0) ??
+                            0,
+                        }
+                      : null,
+                    contractFee
+                  ).map((entry) => ({
+                    ...entry,
+                    tutorName: resolveCleanTutorName(entry.tutorName, entry.tutorId) || entry.tutorName || entry.tutorId,
+                    payoutRate: resolveEffectiveTutorPayoutRate(entry, contractFee),
+                  }));
+            const enrDisplayTutorName =
+              enrRawAssignments.length > 0
+                ? formatAssignedTutorsDisplay(enrRawAssignments, enrTutorName)
+                : enrTutorName;
+            const enrTutorPayoutRate =
+              enrRawAssignments.length > 0
+                ? Math.round(enrRawAssignments.reduce((sum, e) => sum + (Number(e.payoutRate) || 0), 0) * 100) / 100
+                : Number(
+                    enr.tutorPayoutRate ??
+                      enr.privateTutorPayoutRate ??
+                      (allowLegacyChildTutorFallback ? child.tutorPayoutRate : 0) ??
+                      0
+                  );
 
             programmes.push({
               id: `${child.id}::enr_${enr.id}`,
@@ -3314,12 +3354,14 @@ export const handler: Handler = async event => {
               cycle: String(enr.cycle || enr.billingCycle || effectiveEnrSub?.billingCycle || child.cycle || "monthly"),
               deliveryType: enrDeliveryType,
               teachingMode: enrDeliveryMode,
-              tutorId: enrTutorId,
-              tutorName: enrTutorName,
+              tutorId: enrRawAssignments[0]?.tutorId || enrTutorId,
+              tutorName: enrDisplayTutorName,
+              privateTutorAssignments: enrRawAssignments,
+              assignedTutorIds: enrRawAssignments.map((e) => e.tutorId),
               tutorPayoutRate: Number.isFinite(enrTutorPayoutRate) ? enrTutorPayoutRate : 0,
               requiresTutorAssignment:
                 Boolean(enr.requiresTutorAssignment) ||
-                (enrDeliveryType === "PRIVATE_MENTORSHIP" && (!enrTutorId || enrTutorPayoutRate <= 0)),
+                (enrDeliveryType === "PRIVATE_MENTORSHIP" && (!(enrRawAssignments[0]?.tutorId || enrTutorId) || enrTutorPayoutRate <= 0)),
               ...ovMeta,
             });
           }
@@ -3423,12 +3465,45 @@ export const handler: Handler = async event => {
                 epDeliveryMode.toLowerCase().includes("mentorship")
                   ? "PRIVATE_MENTORSHIP"
                   : "PUBLIC_GROUP";
-              const epTutorPayoutRate = Number(
-                ep.tutorPayoutRate ??
-                  ep.privateTutorPayoutRate ??
-                  (allowEpLegacyTutorFallback ? child.tutorPayoutRate : 0) ??
-                  0
-              );
+              const epRawAssignments =
+                ep.tutorExplicitlyUnassigned === true
+                  ? []
+                  : normalizeEnrolmentTutorEntries(
+                      Array.isArray(ep.privateTutorAssignments) && ep.privateTutorAssignments.length > 0
+                        ? ep.privateTutorAssignments
+                        : Array.isArray(ep.tutorAssignments) && ep.tutorAssignments.length > 0
+                          ? ep.tutorAssignments
+                          : null,
+                      epTutorId
+                        ? {
+                            tutorId: epTutorId,
+                            tutorName: epTutorName,
+                            payoutRate:
+                              ep.tutorPayoutRate ??
+                              ep.privateTutorPayoutRate ??
+                              (allowEpLegacyTutorFallback ? child.tutorPayoutRate : 0) ??
+                              0,
+                          }
+                        : null,
+                      contractFee
+                    ).map((entry) => ({
+                      ...entry,
+                      tutorName: resolveCleanTutorName(entry.tutorName, entry.tutorId) || entry.tutorName || entry.tutorId,
+                      payoutRate: resolveEffectiveTutorPayoutRate(entry, contractFee),
+                    }));
+              const epDisplayTutorName =
+                epRawAssignments.length > 0
+                  ? formatAssignedTutorsDisplay(epRawAssignments, epTutorName)
+                  : epTutorName;
+              const epTutorPayoutRate =
+                epRawAssignments.length > 0
+                  ? Math.round(epRawAssignments.reduce((sum, e) => sum + (Number(e.payoutRate) || 0), 0) * 100) / 100
+                  : Number(
+                      ep.tutorPayoutRate ??
+                        ep.privateTutorPayoutRate ??
+                        (allowEpLegacyTutorFallback ? child.tutorPayoutRate : 0) ??
+                        0
+                    );
 
               programmes.push({
                 id: `${child.id}::${progId}`,
@@ -3468,14 +3543,172 @@ export const handler: Handler = async event => {
                 cycle: String(ep.cycle || ep.billingCycle || child.cycle || "monthly"),
                 deliveryType: epDeliveryType,
                 teachingMode: epDeliveryMode,
-                tutorId: epTutorId,
-                tutorName: epTutorName,
+                tutorId: epRawAssignments[0]?.tutorId || epTutorId,
+                tutorName: epDisplayTutorName,
+                privateTutorAssignments: epRawAssignments,
+                assignedTutorIds: epRawAssignments.map((e) => e.tutorId),
                 tutorPayoutRate: Number.isFinite(epTutorPayoutRate) ? epTutorPayoutRate : 0,
                 requiresTutorAssignment:
-                  epDeliveryType === "PRIVATE_MENTORSHIP" && (!epTutorId || epTutorPayoutRate <= 0),
+                  epDeliveryType === "PRIVATE_MENTORSHIP" && (!(epRawAssignments[0]?.tutorId || epTutorId) || epTutorPayoutRate <= 0),
                 ...ovMeta,
               });
             });
+          }
+
+          // 2b. Surface any additional active configured programmes from seriesResolution
+          //     (e.g. a child enrolled in 2 distinct programmes where one only lives in selectedProgramIds)
+          const childIsExplicitlyArchivedOrHistorical =
+            child.archived === true ||
+            child.isArchived === true ||
+            child.isHistorical === true ||
+            child.historical === true ||
+            child.isActive === false ||
+            child.billingActivated === false ||
+            child.completed === true ||
+            child.isCompleted === true;
+          if (!childIsExplicitlyArchivedOrHistorical) {
+            const completedStageIdSet = new Set(seriesResolution.allCompletedStageIds || []);
+            const coveredMultiStageSeriesIds = new Set<string>();
+            for (const existingProg of programmes) {
+              const pPathway = seriesResolution.pathwayByProgramId.get(String(existingProg.programId || "").trim());
+              if (pPathway?.isMultiStageSeries) {
+                coveredMultiStageSeriesIds.add(pPathway.seriesId);
+              }
+            }
+            const activeTargets = resolveActiveBillableProgrammesFromSeriesState(seriesResolution);
+            const allowSingleTargetChildFallback = programmes.length === 0 && activeTargets.length <= 1;
+            for (const target of activeTargets) {
+              if (!target.programId) continue;
+              if (completedStageIdSet.has(target.programId)) continue;
+              if (target.isMultiStageSeries && target.seriesId && coveredMultiStageSeriesIds.has(target.seriesId)) {
+                continue;
+              }
+              if (!claimUniqueKeys({ programId: target.programId, programTitle: target.title })) {
+                continue;
+              }
+              if (target.isMultiStageSeries && target.seriesId) {
+                coveredMultiStageSeriesIds.add(target.seriesId);
+              }
+              const billingSource = classifyProgrammeBillingSource(null, child);
+              const isTargetSchool = billingSource === "SCHOOL_FUNDED";
+              const ovMeta = readOverrideMeta(childSub, nowMs);
+              const targetDeliveryMode = String(child.deliveryType || child.teachingMode || "").trim();
+              const targetCatalogFee =
+                lookupCatalogFee(target.programId, target.title, targetDeliveryMode) ||
+                Math.max(0, Number(target.catalogFee || 0));
+              const feeResolved = allowSingleTargetChildFallback
+                ? resolveCanonicalProgrammeFee({
+                    record: child,
+                    subscription: childSub,
+                    legacyFallbackRecord: !isTargetSchool ? childUserBilling : null,
+                    catalogFee: targetCatalogFee,
+                    billingSource,
+                  })
+                : {
+                    agreedFee: targetCatalogFee,
+                    standardCatalogFee: targetCatalogFee,
+                    feeSource: "CATALOG" as const,
+                    isCustomAgreement: false,
+                    isExplicitZero: false,
+                    effectiveScope: "CURRENT_PERIOD" as const,
+                    nextPeriodAgreedFee: null,
+                  };
+              const contractFee = feeResolved.agreedFee;
+              const targetCoveredByChildSub =
+                !isTargetSchool &&
+                doesChildSubCoverProgramme(childSub, { programId: target.programId, programTitle: target.title }, now);
+              const amountPaid = isTargetSchool ? 0 : allowSingleTargetChildFallback || targetCoveredByChildSub ? childAmountPaid : 0;
+              const paySt = String(childSub?.status || child.paymentStatus || childUserBilling?.status || "").toUpperCase();
+              const isPaid =
+                !isTargetSchool &&
+                ((feeResolved.isExplicitZero && contractFee === 0) ||
+                  paySt === "PAID" ||
+                  targetCoveredByChildSub ||
+                  isSubscriptionRecordCurrentlyCovered(child, now) ||
+                  (allowSingleTargetChildFallback && (isSubscriptionRecordCurrentlyCovered(childSub, now) || childUserBillingCovered)));
+              const rem = resolveProgrammeRemainingBalance({
+                contractFee,
+                amountPaid,
+                rawRemainingBalance:
+                  allowSingleTargetChildFallback
+                    ? feeResolved.isCustomAgreement
+                      ? Math.max(0, contractFee - amountPaid)
+                      : (childSub?.remainingBalance ?? child.remainingBalance ?? childUserBilling?.remainingBalance)
+                    : undefined,
+                isPaid,
+                billingSource,
+              });
+              const targetNextDueDate =
+                resolveAuthoritativeNextDueDate({
+                  record: child,
+                  subscription: targetCoveredByChildSub || allowSingleTargetChildFallback ? childSub : null,
+                  childFallback: child,
+                }) || childValidUntilIso;
+              const displayStatus = resolveParentDisplayPaymentStatus({
+                billingSource,
+                isPaid,
+                amountPaid,
+                remainingBalance: rem,
+                rawStatus: paySt,
+                nextDueDate: targetNextDueDate,
+                now,
+              });
+              const targetDeliveryType =
+                targetDeliveryMode.toUpperCase().includes("PRIVATE") ||
+                targetDeliveryMode.toLowerCase().includes("1-on-1") ||
+                targetDeliveryMode.toLowerCase().includes("mentorship")
+                  ? "PRIVATE_MENTORSHIP"
+                  : "PUBLIC_GROUP";
+
+              programmes.push({
+                id: `${child.id}::${target.programId}`,
+                programmeEnrollmentId: null,
+                programId: target.programId,
+                programName: target.title,
+                billingSource,
+                billedTo: billingSource === "SCHOOL_FUNDED" ? "SCHOOL" : billingSource === "COMPLIMENTARY" ? "COMPLIMENTARY" : "PARENT",
+                feeAmount: Math.max(0, contractFee),
+                agreedFee: Math.max(0, contractFee),
+                catalogFee: targetCatalogFee,
+                standardCatalogFee: feeResolved.standardCatalogFee,
+                feeSource: feeResolved.feeSource,
+                isCustomAgreement: feeResolved.isCustomAgreement,
+                effectiveScope: feeResolved.effectiveScope,
+                nextPeriodAgreedFee: feeResolved.nextPeriodAgreedFee,
+                agreedFeeHistory: allowSingleTargetChildFallback && Array.isArray(child.agreedFeeHistory) ? child.agreedFeeHistory : [],
+                negotiatedNotes: allowSingleTargetChildFallback ? child.negotiatedNotes || child.feeAgreementNotes || null : null,
+                amountPaid: Math.max(0, amountPaid),
+                remainingBalance: billingSource === "PARENT_FUNDED" ? Math.max(0, rem) : 0,
+                status:
+                  billingSource === "SCHOOL_FUNDED"
+                    ? "SCHOOL_BILLED"
+                    : billingSource === "COMPLIMENTARY"
+                      ? "EXEMPT"
+                      : isPaid
+                        ? "PAID"
+                        : isPartiallyPaidStatus(paySt) || (amountPaid > 0 && rem > 0)
+                          ? "PARTIALLY_PAID"
+                          : "UNPAID",
+                displayStatus,
+                isPaid: billingSource === "PARENT_FUNDED" ? isPaid : billingSource === "COMPLIMENTARY",
+                isEligibleForManualPayment: billingSource === "PARENT_FUNDED" && (!isPaid || rem > 0),
+                paidThrough: isPaid ? childValidUntilIso : null,
+                nextDueDate: targetNextDueDate,
+                durationWeeks: Number(childSub?.durationWeeks || child.durationWeeks || childUserBilling?.durationWeeks || 4),
+                cycle: String(childSub?.billingCycle || child.cycle || childUserBilling?.cycle || "monthly"),
+                deliveryType: targetDeliveryType,
+                teachingMode: targetDeliveryMode,
+                tutorId: allowSingleTargetChildFallback ? String(child.tutorId || child.assignedTutorId || "").trim() : "",
+                tutorName: allowSingleTargetChildFallback
+                  ? resolveCleanTutorName(child.tutorName || child.assignedTutorName, child.tutorId || child.assignedTutorId)
+                  : "",
+                privateTutorAssignments: [],
+                assignedTutorIds: [],
+                tutorPayoutRate: allowSingleTargetChildFallback ? Number(child.tutorPayoutRate || 0) : 0,
+                requiresTutorAssignment: targetDeliveryType === "PRIVATE_MENTORSHIP" && !allowSingleTargetChildFallback,
+                ...ovMeta,
+              });
+            }
           }
 
           // 3. Fallback core / active series stage programme when explicit records produced 0 active items
@@ -5040,11 +5273,12 @@ export const handler: Handler = async event => {
         const patch: Record<string, any> = { ...payerFlags, ...setupPatch, updatedAt: nowIso };
         if (isParentFunded && parsedFee !== null) {
           const paidSoFar = Number(enrData?.amountPaid || 0);
+          const alreadyCovered = isSubscriptionRecordCurrentlyCovered(enrData, new Date());
           patch.agreedFee = parsedFee;
           patch.tuitionFee = parsedFee;
           patch.fee = parsedFee;
-          patch.remainingBalance = Math.max(0, parsedFee - paidSoFar);
-          if (parsedFee > 0 && paidSoFar >= parsedFee) {
+          patch.remainingBalance = alreadyCovered ? 0 : Math.max(0, parsedFee - paidSoFar);
+          if (alreadyCovered || (parsedFee > 0 && paidSoFar >= parsedFee)) {
             patch.paymentStatus = "PAID";
           } else if (paidSoFar > 0) {
             patch.paymentStatus = "PARTIALLY_PAID";
@@ -5119,12 +5353,13 @@ export const handler: Handler = async event => {
             if (isParentFunded) {
               const paidSoFar = Number(ep.amountPaid || 0);
               const targetFee = parsedFee !== null ? parsedFee : resolveProgrammeContractFee(ep);
+              const epAlreadyCovered = isSubscriptionRecordCurrentlyCovered(ep, new Date());
               if (targetFee > 0 || parsedFee !== null) {
                 nextEntry.agreedFee = targetFee;
                 nextEntry.tuitionFee = targetFee;
                 nextEntry.fee = targetFee;
                 nextEntry.amount = targetFee;
-                nextEntry.remainingBalance = Math.max(0, targetFee - paidSoFar);
+                nextEntry.remainingBalance = epAlreadyCovered ? 0 : Math.max(0, targetFee - paidSoFar);
               }
             }
             return nextEntry;
@@ -6376,6 +6611,7 @@ export const handler: Handler = async event => {
         };
 
         if (effectiveScope === "CURRENT_PERIOD") {
+          const enrAlreadyCovered = isSubscriptionRecordCurrentlyCovered(enr, new Date());
           updatePayload.parentAgreedFee = useCatalogDefault ? FieldValue.delete() : targetNewFee;
           updatePayload.agreedFee = targetNewFee;
           updatePayload.approvedFee = targetNewFee;
@@ -6385,9 +6621,24 @@ export const handler: Handler = async event => {
           updatePayload.agreedFeeConfigured = !useCatalogDefault;
           updatePayload.agreedFeeZeroApproved = !useCatalogDefault && targetNewFee === 0;
           updatePayload.feeAgreementSource = useCatalogDefault ? "CATALOG_DEFAULT" : "ADMIN_CUSTOM";
-          updatePayload.remainingBalance = computedResult.newRemainingBalance;
-          if (amountPaid > 0 || targetNewFee === 0) {
+          updatePayload.remainingBalance = enrAlreadyCovered ? 0 : computedResult.newRemainingBalance;
+          if (enrAlreadyCovered) {
+            updatePayload.paymentStatus = "PAID";
+          } else if (amountPaid > 0 || targetNewFee === 0) {
             updatePayload.paymentStatus = computedResult.newPaymentStatus;
+          }
+          // Automatically recalculate cached Naira payoutRate for percentage-of-programme-fee tutor entries
+          if (Array.isArray(enr.privateTutorAssignments) && enr.privateTutorAssignments.length > 0 && !hasTutorPayoutRate) {
+            const hasPctEntry = enr.privateTutorAssignments.some(
+              (item: any) => normalizeTutorPayoutBasis(item?.payoutBasis) === "PERCENTAGE_OF_PROGRAMME_FEE"
+            );
+            if (hasPctEntry) {
+              const recalculated = normalizeEnrolmentTutorEntries(enr.privateTutorAssignments, null, targetNewFee);
+              const combined = Math.round(recalculated.reduce((s, e) => s + (e.payoutRate || 0), 0) * 100) / 100;
+              updatePayload.privateTutorAssignments = recalculated;
+              updatePayload.tutorPayoutRate = combined;
+              updatePayload.privateTutorPayoutRate = combined;
+            }
           }
         } else {
           updatePayload.nextPeriodAgreedFee = targetNewFee;
@@ -6511,6 +6762,7 @@ export const handler: Handler = async event => {
             ep.durationWeeks = Math.round(durationWeeksInput);
           }
           if (effectiveScope === "CURRENT_PERIOD") {
+            const epAlreadyCovered = isSubscriptionRecordCurrentlyCovered(ep, new Date());
             if (useCatalogDefault) {
               delete ep.parentAgreedFee;
             } else {
@@ -6523,9 +6775,21 @@ export const handler: Handler = async event => {
             ep.agreedFeeConfigured = !useCatalogDefault;
             ep.agreedFeeZeroApproved = !useCatalogDefault && targetNewFee === 0;
             ep.feeAgreementSource = useCatalogDefault ? "CATALOG_DEFAULT" : "ADMIN_CUSTOM";
-            ep.remainingBalance = epResult.newRemainingBalance;
-            if (amountPaid > 0 || targetNewFee === 0) {
+            ep.remainingBalance = epAlreadyCovered ? 0 : epResult.newRemainingBalance;
+            if (epAlreadyCovered) {
+              ep.paymentStatus = "PAID";
+            } else if (amountPaid > 0 || targetNewFee === 0) {
               ep.paymentStatus = epResult.newPaymentStatus;
+            }
+            if (Array.isArray(ep.privateTutorAssignments) && ep.privateTutorAssignments.length > 0 && !hasTutorPayoutRate) {
+              const hasPctEntry = ep.privateTutorAssignments.some(
+                (item: any) => normalizeTutorPayoutBasis(item?.payoutBasis) === "PERCENTAGE_OF_PROGRAMME_FEE"
+              );
+              if (hasPctEntry) {
+                const recalculated = normalizeEnrolmentTutorEntries(ep.privateTutorAssignments, null, targetNewFee);
+                ep.privateTutorAssignments = recalculated;
+                ep.tutorPayoutRate = Math.round(recalculated.reduce((s, e) => s + (e.payoutRate || 0), 0) * 100) / 100;
+              }
             }
           } else {
             ep.nextPeriodAgreedFee = targetNewFee;
@@ -6978,12 +7242,19 @@ export const handler: Handler = async event => {
       const actorName = String((adminUser as any)?.fullName || (adminUser as any)?.name || email || "Finance Administrator");
 
       const hasMultiAssignments = Array.isArray(body.tutorAssignments);
+      const rawProgAgreedFee = body.programmeAgreedFee ?? body.agreedFee;
+      const programmeAgreedFee =
+        rawProgAgreedFee !== undefined && rawProgAgreedFee !== null && String(rawProgAgreedFee).trim() !== ""
+          ? Number(rawProgAgreedFee)
+          : undefined;
       let tutorAssignments:
         | Array<{
             tutorId: string;
             tutorName?: string | null;
             tutorEmail?: string | null;
             payoutRate?: number | null;
+            payoutBasis?: "FIXED_AMOUNT" | "PERCENTAGE_OF_PROGRAMME_FEE";
+            payoutPercentage?: number | null;
             roleLabel?: string | null;
           }>
         | undefined;
@@ -6994,6 +7265,20 @@ export const handler: Handler = async event => {
           if (!rawItem || typeof rawItem !== "object") continue;
           const itemTutorId = String((rawItem as any).tutorId || "").trim();
           if (!itemTutorId) continue;
+          const itemBasis = normalizeTutorPayoutBasis((rawItem as any).payoutBasis ?? (rawItem as any).payoutType);
+          const rawItemPct = (rawItem as any).payoutPercentage ?? (rawItem as any).percentage;
+          const parsedItemPct =
+            itemBasis === "PERCENTAGE_OF_PROGRAMME_FEE" &&
+            rawItemPct !== undefined &&
+            rawItemPct !== null &&
+            String(rawItemPct).trim() !== ""
+              ? Number(rawItemPct)
+              : null;
+          if (parsedItemPct !== null && (!Number.isFinite(parsedItemPct) || parsedItemPct < 0 || parsedItemPct > 100)) {
+            return response(400, {
+              error: "Each assigned tutor's percentage payout must be between 0% and 100%.",
+            });
+          }
           const rawItemRate = (rawItem as any).payoutRate ?? (rawItem as any).tutorPayoutRate;
           const parsedItemRate =
             rawItemRate !== undefined && rawItemRate !== null && String(rawItemRate).trim() !== ""
@@ -7009,6 +7294,8 @@ export const handler: Handler = async event => {
             tutorName: (rawItem as any).tutorName ? String((rawItem as any).tutorName).trim() : null,
             tutorEmail: (rawItem as any).tutorEmail ? String((rawItem as any).tutorEmail).trim() : null,
             payoutRate: parsedItemRate,
+            payoutBasis: itemBasis,
+            ...(parsedItemPct !== null ? { payoutPercentage: parsedItemPct } : {}),
             roleLabel: (rawItem as any).roleLabel ? String((rawItem as any).roleLabel).trim() : null,
           });
         }
@@ -7030,6 +7317,9 @@ export const handler: Handler = async event => {
         tutorName,
         tutorEmail,
         tutorPayoutRate,
+        ...(programmeAgreedFee !== undefined && Number.isFinite(programmeAgreedFee) && programmeAgreedFee >= 0
+          ? { programmeAgreedFee }
+          : {}),
         ...(hasMultiAssignments ? { tutorAssignments } : {}),
         billingCycle,
         assignmentStatus,

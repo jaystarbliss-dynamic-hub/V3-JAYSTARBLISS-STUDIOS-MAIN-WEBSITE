@@ -24,11 +24,18 @@ import {
 import { ProgramHierarchySelector } from '../ProgramHierarchySelector';
 import { billingPost, formatNaira } from '../../../lib/billing';
 import { useToast } from '../../../contexts/ToastContext';
-import { resolveStudentSeriesBillingState } from '../../../../api/_lib/series-billing-progression';
+import {
+  resolveActiveBillableProgrammesFromSeriesState,
+  resolveStudentSeriesBillingState,
+  type ActiveBillableProgrammeTarget,
+} from '../../../../api/_lib/series-billing-progression';
 import {
   formatAssignedTutorsDisplay,
   normalizeEnrolmentTutorEntries,
+  normalizeTutorPayoutBasis,
+  resolveEffectiveTutorPayoutRate,
   type EnrolmentTutorEntry,
+  type TutorPayoutBasis,
 } from '../../../../api/_lib/programme-tutor-earnings-core';
 import AdminStudentTimeZoneControl from '../AdminStudentTimeZoneControl';
 
@@ -78,6 +85,41 @@ function toDateInputValue(raw: unknown): string {
   return Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 10) : '';
 }
 
+function inferDeliveryType(rawDelivery?: unknown, rawTeachingMode?: unknown): ProgramDeliveryOption {
+  const hint = `${String(rawDelivery || '')} ${String(rawTeachingMode || '')}`.toLowerCase();
+  if (
+    hint.includes('private') ||
+    hint.includes('1-on-1') ||
+    hint.includes('one-on-one') ||
+    hint.includes('mentorship')
+  ) {
+    return 'PRIVATE_MENTORSHIP';
+  }
+  return 'PUBLIC_GROUP';
+}
+
+function inferSessionFormat(rawFormat?: unknown, rawTeachingMode?: unknown): 'ONLINE' | 'PHYSICAL' | 'HYBRID' {
+  const hint = `${String(rawFormat || '')} ${String(rawTeachingMode || '')}`.toUpperCase();
+  if (hint.includes('PHYS')) return 'PHYSICAL';
+  if (hint.includes('HYBRID')) return 'HYBRID';
+  return 'ONLINE';
+}
+
+function resolveCatalogFeeForMode(
+  prog: ProgramRecord | undefined,
+  deliveryType: ProgramDeliveryOption,
+  fallbackFee = 0
+): number {
+  if (!prog) return Math.max(0, Number(fallbackFee) || 0);
+  if (deliveryType === 'PRIVATE_MENTORSHIP') {
+    return (
+      prog.privateMentorshipPricing?.amount ??
+      Math.round((prog.price || fallbackFee || 35000) * 1.6)
+    );
+  }
+  return prog.publicGroupPricing?.amount ?? (prog.price || fallbackFee || 35000);
+}
+
 export interface StudentProgrammeSetupStudent {
   id: string;
   firebaseUid?: string | null;
@@ -102,6 +144,28 @@ export interface StudentProgrammeSetupStudent {
   nextDueDate?: string | null;
 }
 
+interface TutorRowDraft {
+  tutorId: string;
+  payoutBasis: TutorPayoutBasis;
+  payoutRate: string;
+  payoutPercentage: string;
+  roleLabel: string;
+}
+
+interface ProgrammeConfigDraft {
+  programmeEnrollmentId?: string | null;
+  billingSource: 'PARENT_FUNDED' | 'SCHOOL_FUNDED' | 'COMPLIMENTARY';
+  deliveryType: ProgramDeliveryOption;
+  sessionFormat: 'ONLINE' | 'PHYSICAL' | 'HYBRID';
+  useStandardCatalogFee: boolean;
+  customAgreedFee: string;
+  feeModifiedManually: boolean;
+  effectiveScope: 'CURRENT_PERIOD' | 'NEXT_PERIOD';
+  feeNotes: string;
+  tutorRows: TutorRowDraft[];
+  fallbackTutorName?: string;
+}
+
 interface StudentProgrammeSetupProps {
   student: StudentProgrammeSetupStudent;
   programsMap?: Map<string, ProgramRecord>;
@@ -117,12 +181,21 @@ interface StudentProgrammeSetupProps {
 
 const STEPS = [
   { id: 1, label: 'Learning Pathway' },
-  { id: 2, label: 'Teaching & Tutor' },
-  { id: 3, label: 'Billing Responsibility' },
-  { id: 4, label: 'Agreed Fee' },
-  { id: 5, label: 'Schedule' },
-  { id: 6, label: 'Review & Save' },
+  { id: 2, label: 'Billing & Programme Fees' },
+  { id: 3, label: 'Teaching & Tutor Payouts' },
+  { id: 4, label: 'Schedule' },
+  { id: 5, label: 'Review & Save' },
 ] as const;
+
+function createEmptyTutorRow(): TutorRowDraft {
+  return {
+    tutorId: '',
+    payoutBasis: 'FIXED_AMOUNT',
+    payoutRate: '',
+    payoutPercentage: '',
+    roleLabel: '',
+  };
+}
 
 export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
   student,
@@ -142,7 +215,7 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
   );
   const [tutors, setTutors] = useState<Array<{ id: string; name: string; email?: string }>>([]);
 
-  // Explicit edit state (NEVER falls back to old selection when intentionally cleared!)
+  // Step 1: Learning Pathway state (never falls back to old selection when intentionally cleared)
   const [initialSelectedIds, setInitialSelectedIds] = useState<string[]>([]);
   const [selectedProgramIds, setSelectedProgramIds] = useState<string[]>([]);
   const [hasExplicitlyEditedPathway, setHasExplicitlyEditedPathway] = useState(false);
@@ -154,57 +227,65 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
   const [loadedStudentRaw, setLoadedStudentRaw] = useState<Record<string, any> | null>(null);
   const [autoAdvanceToNextStage, setAutoAdvanceToNextStage] = useState<boolean>(true);
 
-  // Step 2: Teaching arrangement & multi-tutor assignments
-  const [deliveryType, setDeliveryType] = useState<ProgramDeliveryOption>(
+  // Default delivery/billing settings for newly added programmes
+  const [defaultDeliveryType, setDefaultDeliveryType] = useState<ProgramDeliveryOption>(
     student.deliveryType || 'PUBLIC_GROUP'
   );
-  const [sessionFormat, setSessionFormat] = useState<'ONLINE' | 'PHYSICAL' | 'HYBRID'>('ONLINE');
-  const [tutorRows, setTutorRows] = useState<Array<{ tutorId: string; payoutRate: string; roleLabel: string }>>(() =>
-    student.tutorId
-      ? [{ tutorId: student.tutorId, payoutRate: '', roleLabel: '' }]
-      : [{ tutorId: '', payoutRate: '', roleLabel: '' }]
-  );
-  const [fallbackTutorName, setFallbackTutorName] = useState<string>(student.tutorName || '');
-
-  // Step 3: Billing responsibility
-  const [billingSource, setBillingSource] = useState<
+  const [defaultSessionFormat, setDefaultSessionFormat] = useState<'ONLINE' | 'PHYSICAL' | 'HYBRID'>('ONLINE');
+  const [defaultBillingSource, setDefaultBillingSource] = useState<
     'PARENT_FUNDED' | 'SCHOOL_FUNDED' | 'COMPLIMENTARY'
   >(
-    student.billingSource ||
-      (student.isSchoolStudent ? 'SCHOOL_FUNDED' : 'PARENT_FUNDED')
+    student.billingSource || (student.isSchoolStudent ? 'SCHOOL_FUNDED' : 'PARENT_FUNDED')
   );
 
-  // Step 4: Agreed programme fee
-  const [useStandardCatalogFee, setUseStandardCatalogFee] = useState(true);
-  const [customAgreedFee, setCustomAgreedFee] = useState<string>(
-    student.agreedFee !== undefined && student.agreedFee > 0 ? String(student.agreedFee) : ''
-  );
-  const [feeModifiedManually, setFeeModifiedManually] = useState(false);
-  const [feeNotes, setFeeNotes] = useState('');
-  const [effectiveScope, setEffectiveScope] = useState<'CURRENT_PERIOD' | 'NEXT_PERIOD'>(
-    'CURRENT_PERIOD'
-  );
+  // Per-programme configuration keyed by programId
+  const [programmeConfigs, setProgrammeConfigs] = useState<Record<string, ProgrammeConfigDraft>>({});
 
-  // Step 5: Billing schedule
+  // Step 4: Billing schedule
   const [billingCycle, setBillingCycle] = useState<string>(student.cycle || 'monthly');
-  const [nextDueDate, setNextDueDate] = useState<string>(
-    toDateInputValue(student.nextDueDate)
-  );
+  const [nextDueDate, setNextDueDate] = useState<string>(toDateInputValue(student.nextDueDate));
   const [durationWeeks, setDurationWeeks] = useState<string>('4');
 
-  const handleDeliveryTypeChange = (nextMode: ProgramDeliveryOption) => {
-    setDeliveryType(nextMode);
-    if (!feeModifiedManually) {
-      setUseStandardCatalogFee(true);
-      setCustomAgreedFee('');
-    }
+  const buildDefaultProgrammeConfig = (
+    programId: string,
+    overrides?: Partial<ProgrammeConfigDraft>
+  ): ProgrammeConfigDraft => ({
+    programmeEnrollmentId:
+      programId === student.programId ? student.programmeEnrollmentId || null : null,
+    billingSource: defaultBillingSource,
+    deliveryType: defaultDeliveryType,
+    sessionFormat: defaultSessionFormat,
+    useStandardCatalogFee: true,
+    customAgreedFee: '',
+    feeModifiedManually: false,
+    effectiveScope: 'CURRENT_PERIOD',
+    feeNotes: '',
+    tutorRows: [createEmptyTutorRow()],
+    fallbackTutorName: '',
+    ...overrides,
+  });
+
+  const getProgrammeConfig = (programId: string): ProgrammeConfigDraft => {
+    return programmeConfigs[programId] || buildDefaultProgrammeConfig(programId);
+  };
+
+  const updateProgrammeConfig = (
+    programId: string,
+    updater: (prev: ProgrammeConfigDraft) => ProgrammeConfigDraft
+  ) => {
+    setProgrammeConfigs((prev) => {
+      const current = prev[programId] || buildDefaultProgrammeConfig(programId);
+      return {
+        ...prev,
+        [programId]: updater(current),
+      };
+    });
   };
 
   useEffect(() => {
     let active = true;
     const init = async () => {
       setLoadingInit(true);
-      setFeeModifiedManually(false);
       try {
         const studentLookupIds = Array.from(
           new Set([student.id, String(student.firebaseUid || '').trim()].filter(Boolean))
@@ -223,6 +304,8 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
           studentIndSnap,
           studentStdSnap,
           enrDocSnap,
+          enrByStudentDocSnap,
+          enrByStudentIdSnap,
           subDocSnaps,
           progressSnap,
           priorSnap,
@@ -243,6 +326,12 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
           student.programmeEnrollmentId
             ? getDoc(doc(db, 'programme_enrollments', student.programmeEnrollmentId)).catch(() => null)
             : Promise.resolve(null),
+          getDocs(
+            query(collection(db, 'programme_enrollments'), where('studentDocId', '==', student.id), limit(30))
+          ).catch(() => ({ docs: [] as any[] })),
+          getDocs(
+            query(collection(db, 'programme_enrollments'), where('studentId', '==', student.id), limit(30))
+          ).catch(() => ({ docs: [] as any[] })),
           Promise.all(subCandidates.map((sid) => getDoc(doc(db, 'billingSubscriptions', sid)).catch(() => null))),
           studentLookupIds.length > 0
             ? getDocs(query(collection(db, 'courseProgress'), where('studentId', 'in', studentLookupIds), limit(100))).catch(() => ({ docs: [] as any[] }))
@@ -255,8 +344,20 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
         if (!active) return;
         setProgramsMap(pMap);
 
-        const enrData: Record<string, any> | null =
-          enrDocSnap?.exists() ? { id: enrDocSnap.id, ...(enrDocSnap.data() || {}) } : null;
+        // Deduplicate ALL programme_enrollments docs for this student
+        const allEnrById = new Map<string, Record<string, any>>();
+        for (const d of [...(enrByStudentDocSnap.docs || []), ...(enrByStudentIdSnap.docs || [])]) {
+          if (d?.id) allEnrById.set(d.id, { id: d.id, ...(d.data() || {}) });
+        }
+        if (enrDocSnap?.exists()) {
+          allEnrById.set(enrDocSnap.id, { id: enrDocSnap.id, ...(enrDocSnap.data() || {}) });
+        }
+        const allEnrollments = Array.from(allEnrById.values());
+        const primaryEnrData =
+          (student.programmeEnrollmentId ? allEnrById.get(student.programmeEnrollmentId) : null) ||
+          allEnrollments[0] ||
+          null;
+
         const subData: Record<string, any> | null =
           subDocSnaps.find((s) => s?.exists())?.data() || null;
 
@@ -286,35 +387,45 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
         setAutoAdvanceToNextStage(rawStudent.autoAdvanceToNextStage !== false);
 
         const extracted = extractStudentSelectedProgramIds(rawStudent as any, pMap);
-        setInitialSelectedIds(extracted.selectedProgramIds);
-        setSelectedProgramIds(extracted.selectedProgramIds);
+        // Also ensure any active programme_enrollments programIds are included in initial selection
+        const enrollmentProgramIds = allEnrollments
+          .filter((e) => !['COMPLETED', 'CANCELLED', 'ARCHIVED'].includes(String(e.status || '').toUpperCase()))
+          .map((e) => String(e.programId || e.programmeId || '').trim())
+          .filter((pid) => pid && pid !== 'core_program' && pMap.has(pid));
+        const mergedSelectedIds = Array.from(new Set([...extracted.selectedProgramIds, ...enrollmentProgramIds]));
+        setInitialSelectedIds(mergedSelectedIds);
+        setSelectedProgramIds(mergedSelectedIds);
         setOptionalProgramIds(extracted.optionalProgramIds);
         setHasExplicitlyEditedPathway(false);
 
-        const modeHintRaw = String(
-          enrData?.deliveryType ||
-            rawStudent.deliveryType ||
-            enrData?.teachingMode ||
-            rawStudent.teachingMode ||
-            student.teachingMode ||
-            ''
-        ).toLowerCase();
-        const loadedDelivery: ProgramDeliveryOption =
-          enrData?.deliveryType === 'PRIVATE_MENTORSHIP' ||
-          rawStudent.deliveryType === 'PRIVATE_MENTORSHIP' ||
-          modeHintRaw.includes('private') ||
-          modeHintRaw.includes('1-on-1') ||
-          modeHintRaw.includes('one-on-one') ||
-          modeHintRaw.includes('mentorship')
-            ? 'PRIVATE_MENTORSHIP'
-            : 'PUBLIC_GROUP';
-        setDeliveryType(loadedDelivery);
+        const loadedDelivery = inferDeliveryType(
+          primaryEnrData?.deliveryType || rawStudent.deliveryType || student.deliveryType,
+          primaryEnrData?.teachingMode || rawStudent.teachingMode || student.teachingMode
+        );
+        setDefaultDeliveryType(loadedDelivery);
 
-        const modeRaw = String(enrData?.teachingMode || rawStudent.teachingMode || student.teachingMode || '').toUpperCase();
-        if (modeRaw.includes('PHYS')) setSessionFormat('PHYSICAL');
-        else if (modeRaw.includes('HYBRID')) setSessionFormat('HYBRID');
-        else setSessionFormat('ONLINE');
+        const loadedSessionFormat = inferSessionFormat(
+          primaryEnrData?.sessionFormat || rawStudent.sessionFormat,
+          primaryEnrData?.teachingMode || rawStudent.teachingMode || student.teachingMode
+        );
+        setDefaultSessionFormat(loadedSessionFormat);
 
+        const explicitDefaultSource = String(
+          primaryEnrData?.billingSource || rawStudent.billingSource || student.billingSource || ''
+        )
+          .trim()
+          .toUpperCase();
+        const resolvedDefaultBillingSource: 'PARENT_FUNDED' | 'SCHOOL_FUNDED' | 'COMPLIMENTARY' =
+          explicitDefaultSource === 'PARENT_FUNDED' ||
+          explicitDefaultSource === 'SCHOOL_FUNDED' ||
+          explicitDefaultSource === 'COMPLIMENTARY'
+            ? explicitDefaultSource
+            : student.isSchoolStudent
+              ? 'SCHOOL_FUNDED'
+              : 'PARENT_FUNDED';
+        setDefaultBillingSource(resolvedDefaultBillingSource);
+
+        // Load tutors directory
         const tutorById = new Map<string, { id: string; name: string; email?: string }>();
         for (const d of [...(tutorUsersSnap.docs || []), ...(tutorsSnap.docs || [])]) {
           const t = d.data() || {};
@@ -331,72 +442,184 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
         const loadedTutors = Array.from(tutorById.values()).sort((a, b) => a.name.localeCompare(b.name));
         setTutors(loadedTutors);
 
-        let resolvedTutorId = String(
-          enrData?.tutorId ||
-            enrData?.assignedTutorId ||
-            rawStudent.tutorId ||
-            rawStudent.assignedTutorId ||
-            rawStudent.staffId ||
-            rawStudent.instructorId ||
-            student.tutorId ||
-            ''
-        ).trim();
-        let resolvedTutorName = String(
-          enrData?.tutorName ||
-            enrData?.assignedTutorName ||
-            rawStudent.tutorName ||
-            rawStudent.assignedTutorName ||
-            rawStudent.mentorName ||
-            student.tutorName ||
-            ''
-        ).trim();
-        if (resolvedTutorId && (!resolvedTutorName || resolvedTutorName.toLowerCase() === 'unassigned')) {
-          resolvedTutorName = tutorById.get(resolvedTutorId)?.name || '';
-        }
-        if (!resolvedTutorId && resolvedTutorName) {
-          const foundByName = loadedTutors.find(
-            (t) => t.name.toLowerCase() === resolvedTutorName.toLowerCase()
+        // Hydrate per-programme configuration map from ALL programme_enrollments + structured enrolledPrograms
+        const nextConfigs: Record<string, ProgrammeConfigDraft> = {};
+        const hydrateFromRecord = (
+          pid: string,
+          rec: Record<string, any>,
+          allowStudentRootFallback: boolean
+        ) => {
+          if (!pid) return;
+          const recDelivery = inferDeliveryType(
+            rec.deliveryType || (allowStudentRootFallback ? rawStudent.deliveryType : ''),
+            rec.teachingMode || (allowStudentRootFallback ? rawStudent.teachingMode : '')
           );
-          if (foundByName) resolvedTutorId = foundByName.id;
+          const recFormat = inferSessionFormat(
+            rec.sessionFormat || (allowStudentRootFallback ? rawStudent.sessionFormat : ''),
+            rec.teachingMode || (allowStudentRootFallback ? rawStudent.teachingMode : '')
+          );
+          const srcRaw = String(
+            rec.billingSource || (allowStudentRootFallback ? rawStudent.billingSource : '') || resolvedDefaultBillingSource
+          )
+            .trim()
+            .toUpperCase();
+          const recBillingSource: 'PARENT_FUNDED' | 'SCHOOL_FUNDED' | 'COMPLIMENTARY' =
+            srcRaw === 'SCHOOL_FUNDED' || srcRaw === 'COMPLIMENTARY' || srcRaw === 'PARENT_FUNDED'
+              ? srcRaw
+              : resolvedDefaultBillingSource;
+
+          const feeSourceTag = String(
+            rec.feeAgreementSource || (allowStudentRootFallback ? rawStudent.feeAgreementSource : '') || ''
+          ).toUpperCase();
+          const isExplicitCustomFee =
+            feeSourceTag === 'ADMIN_CUSTOM' ||
+            rec.agreedFeeSetByAdmin === true ||
+            (allowStudentRootFallback && rawStudent.agreedFeeSetByAdmin === true);
+          const loadedFeeAmount = Number(
+            rec.agreedFee ??
+              rec.parentAgreedFee ??
+              rec.feeAmount ??
+              rec.tuitionFee ??
+              (allowStudentRootFallback
+                ? rawStudent.agreedFee ?? rawStudent.tuitionFee ?? student.agreedFee
+                : undefined) ??
+              0
+          );
+
+          let resolvedTutorId = String(
+            rec.tutorExplicitlyUnassigned === true
+              ? ''
+              : rec.tutorId ||
+                  rec.assignedTutorId ||
+                  (allowStudentRootFallback
+                    ? rawStudent.tutorId || rawStudent.assignedTutorId || student.tutorId
+                    : '') ||
+                  ''
+          ).trim();
+          let resolvedTutorName = String(
+            rec.tutorExplicitlyUnassigned === true
+              ? ''
+              : rec.tutorName ||
+                  rec.assignedTutorName ||
+                  (allowStudentRootFallback
+                    ? rawStudent.tutorName || rawStudent.assignedTutorName || student.tutorName
+                    : '') ||
+                  ''
+          ).trim();
+          if (resolvedTutorId && (!resolvedTutorName || resolvedTutorName.toLowerCase() === 'unassigned')) {
+            resolvedTutorName = tutorById.get(resolvedTutorId)?.name || '';
+          }
+          if (!resolvedTutorId && resolvedTutorName) {
+            const foundByName = loadedTutors.find(
+              (t) => t.name.toLowerCase() === resolvedTutorName.toLowerCase()
+            );
+            if (foundByName) resolvedTutorId = foundByName.id;
+          }
+          const loadedPayoutRate = Number(
+            rec.tutorPayoutRate ??
+              rec.privateTutorPayoutRate ??
+              (allowStudentRootFallback ? rawStudent.tutorPayoutRate : 0) ??
+              0
+          );
+          const rawMulti =
+            rec.tutorExplicitlyUnassigned === true
+              ? []
+              : Array.isArray(rec.privateTutorAssignments) && rec.privateTutorAssignments.length > 0
+                ? rec.privateTutorAssignments
+                : Array.isArray(rec.tutorAssignments) && rec.tutorAssignments.length > 0
+                  ? rec.tutorAssignments
+                  : allowStudentRootFallback &&
+                      Array.isArray(rawStudent.privateTutorAssignments) &&
+                      rawStudent.privateTutorAssignments.length > 0
+                    ? rawStudent.privateTutorAssignments
+                    : null;
+
+          const normalizedEntries = normalizeEnrolmentTutorEntries(
+            rawMulti,
+            resolvedTutorId
+              ? {
+                  tutorId: resolvedTutorId,
+                  tutorName: resolvedTutorName,
+                  payoutRate: Number.isFinite(loadedPayoutRate) && loadedPayoutRate > 0 ? loadedPayoutRate : 0,
+                }
+              : null,
+            Number.isFinite(loadedFeeAmount) && loadedFeeAmount > 0 ? loadedFeeAmount : undefined
+          );
+
+          const tutorRows: TutorRowDraft[] =
+            normalizedEntries.length > 0
+              ? normalizedEntries.map((entry) => {
+                  const basis = normalizeTutorPayoutBasis(entry.payoutBasis);
+                  return {
+                    tutorId: entry.tutorId,
+                    payoutBasis: basis,
+                    payoutRate: entry.payoutRate > 0 ? String(entry.payoutRate) : '',
+                    payoutPercentage:
+                      basis === 'PERCENTAGE_OF_PROGRAMME_FEE' &&
+                      typeof entry.payoutPercentage === 'number' &&
+                      entry.payoutPercentage > 0
+                        ? String(entry.payoutPercentage)
+                        : '',
+                    roleLabel: entry.roleLabel || '',
+                  };
+                })
+              : [createEmptyTutorRow()];
+
+          nextConfigs[pid] = {
+            programmeEnrollmentId: rec.programmeEnrollmentId || (rec.id && String(rec.id).startsWith('enr_') ? rec.id : rec._enrDocId || null),
+            billingSource: recBillingSource,
+            deliveryType: recDelivery,
+            sessionFormat: recFormat,
+            useStandardCatalogFee: !isExplicitCustomFee,
+            customAgreedFee:
+              isExplicitCustomFee && Number.isFinite(loadedFeeAmount) && loadedFeeAmount >= 0
+                ? String(loadedFeeAmount)
+                : loadedFeeAmount > 0
+                  ? String(loadedFeeAmount)
+                  : '',
+            feeModifiedManually: false,
+            effectiveScope: 'CURRENT_PERIOD',
+            feeNotes: String(rec.negotiatedNotes || rec.feeAgreementNotes || ''),
+            tutorRows,
+            fallbackTutorName: resolvedTutorName,
+          };
+        };
+
+        const structuredEmbedded = Array.isArray(rawStudent.enrolledPrograms)
+          ? rawStudent.enrolledPrograms.filter((ep: any) => ep && typeof ep === 'object')
+          : [];
+        const hasMultipleRecords = allEnrollments.length > 1 || structuredEmbedded.length > 1;
+
+        for (const ep of structuredEmbedded) {
+          const epPid = String(ep.programId || ep.id || '').trim();
+          if (epPid) hydrateFromRecord(epPid, ep, !hasMultipleRecords);
         }
-        const loadedPayoutRate = Number(
-          enrData?.tutorPayoutRate ??
-            enrData?.privateTutorPayoutRate ??
-            rawStudent.tutorPayoutRate ??
-            0
-        );
-        const rawMulti =
-          (Array.isArray(enrData?.privateTutorAssignments) && enrData.privateTutorAssignments.length > 0
-            ? enrData.privateTutorAssignments
-            : Array.isArray(enrData?.tutorAssignments) && enrData.tutorAssignments.length > 0
-              ? enrData.tutorAssignments
-              : Array.isArray(rawStudent.privateTutorAssignments) && rawStudent.privateTutorAssignments.length > 0
-                ? rawStudent.privateTutorAssignments
-                : null);
-        const normalizedLoadedTutors = normalizeEnrolmentTutorEntries(
-          rawMulti,
-          resolvedTutorId
-            ? {
-                tutorId: resolvedTutorId,
-                tutorName: resolvedTutorName,
-                payoutRate: Number.isFinite(loadedPayoutRate) && loadedPayoutRate > 0 ? loadedPayoutRate : 0,
-              }
-            : null
-        );
-        setFallbackTutorName(resolvedTutorName);
-        setTutorRows(
-          normalizedLoadedTutors.length > 0
-            ? normalizedLoadedTutors.map((entry) => ({
-                tutorId: entry.tutorId,
-                payoutRate: entry.payoutRate > 0 ? String(entry.payoutRate) : '',
-                roleLabel: entry.roleLabel || '',
-              }))
-            : [{ tutorId: '', payoutRate: '', roleLabel: '' }]
-        );
+        // Authoritative programme_enrollments take priority over embedded entries
+        for (const enr of allEnrollments) {
+          const enrPid = String(enr.programId || enr.programmeId || '').trim();
+          if (enrPid) {
+            hydrateFromRecord(enrPid, { ...enr, _enrDocId: enr.id }, !hasMultipleRecords);
+          }
+        }
+        // Fallback for legacy single-programme student with no programme_enrollments yet
+        if (Object.keys(nextConfigs).length === 0) {
+          const fallbackPid = String(
+            rawStudent.currentBillableProgramId ||
+              rawStudent.programId ||
+              student.programId ||
+              mergedSelectedIds[0] ||
+              ''
+          ).trim();
+          if (fallbackPid) {
+            hydrateFromRecord(fallbackPid, rawStudent, true);
+          }
+        }
+
+        setProgrammeConfigs(nextConfigs);
 
         const loadedCycle = String(
-          enrData?.cycle ||
-            enrData?.billingCycle ||
+          primaryEnrData?.cycle ||
+            primaryEnrData?.billingCycle ||
             subData?.billingCycle ||
             rawStudent.cycle ||
             rawStudent.billingCycle ||
@@ -407,60 +630,23 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
           .toLowerCase();
         setBillingCycle(loadedCycle || 'monthly');
 
-        const loadedDueDate =
-          toDateInputValue(
-            enrData?.nextDueDate ||
-              enrData?.paidThrough ||
-              subData?.nextDueDate ||
-              subData?.currentPeriodEndAt ||
-              subData?.nextDueAt ||
-              rawStudent.nextDueDate ||
-              rawStudent.paidThrough ||
-              student.nextDueDate
-          );
+        const loadedDueDate = toDateInputValue(
+          primaryEnrData?.nextDueDate ||
+            primaryEnrData?.paidThrough ||
+            subData?.nextDueDate ||
+            subData?.currentPeriodEndAt ||
+            subData?.nextDueAt ||
+            rawStudent.nextDueDate ||
+            rawStudent.paidThrough ||
+            student.nextDueDate
+        );
         setNextDueDate(loadedDueDate);
 
         const loadedWeeks = Number(
-          enrData?.durationWeeks || subData?.durationWeeks || rawStudent.durationWeeks || 4
+          primaryEnrData?.durationWeeks || subData?.durationWeeks || rawStudent.durationWeeks || 4
         );
         if (Number.isFinite(loadedWeeks) && loadedWeeks > 0) {
           setDurationWeeks(String(Math.round(loadedWeeks)));
-        }
-
-        const explicitSource = String(
-          enrData?.billingSource || rawStudent.billingSource || student.billingSource || ''
-        )
-          .trim()
-          .toUpperCase();
-        if (
-          explicitSource === 'PARENT_FUNDED' ||
-          explicitSource === 'SCHOOL_FUNDED' ||
-          explicitSource === 'COMPLIMENTARY'
-        ) {
-          setBillingSource(explicitSource);
-        }
-
-        const feeSourceTag = String(
-          enrData?.feeAgreementSource || rawStudent.feeAgreementSource || ''
-        ).toUpperCase();
-        const isExplicitCustomFee =
-          feeSourceTag === 'ADMIN_CUSTOM' ||
-          enrData?.agreedFeeSetByAdmin === true ||
-          rawStudent.agreedFeeSetByAdmin === true;
-        const loadedFeeAmount = Number(
-          enrData?.agreedFee ??
-            enrData?.feeAmount ??
-            rawStudent.agreedFee ??
-            rawStudent.tuitionFee ??
-            student.agreedFee ??
-            0
-        );
-        if (isExplicitCustomFee && Number.isFinite(loadedFeeAmount) && loadedFeeAmount >= 0) {
-          setCustomAgreedFee(String(loadedFeeAmount));
-          setUseStandardCatalogFee(false);
-        } else {
-          setUseStandardCatalogFee(true);
-          setCustomAgreedFee(loadedFeeAmount > 0 ? String(loadedFeeAmount) : '');
         }
       } catch (err) {
         console.warn('StudentProgrammeSetup init warning:', err);
@@ -479,7 +665,6 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
     const cleanStudent = {
       ...(loadedStudentRaw || {}),
       optionalProgramIds,
-      // Exclude rawStudent.completedProgramIds here because adminCompletedIds tracks the live editable list
       completedProgramIds: [],
       completedStageProgramIds: [],
     };
@@ -490,7 +675,7 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
       priorLearningRecords,
       selectedProgramIdsOverride: selectedProgramIds,
       extraCompletedIds: [...adminCompletedIds, ...priorRecognisedIds],
-      teachingMode: deliveryType,
+      teachingMode: defaultDeliveryType,
     });
   }, [
     loadedStudentRaw,
@@ -501,8 +686,48 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
     selectedProgramIds,
     adminCompletedIds,
     priorRecognisedIds,
-    deliveryType,
+    defaultDeliveryType,
   ]);
+
+  // EVERY active (uncompleted) billable programme this student is currently on!
+  const activeProgrammes = useMemo<ActiveBillableProgrammeTarget[]>(() => {
+    const resolved = resolveActiveBillableProgrammesFromSeriesState(seriesBilling);
+    if (resolved.length > 0) return resolved;
+
+    // Fallback when pathway hasn't been picked yet or uses legacy programId
+    const fallbackTargets: ActiveBillableProgrammeTarget[] = [];
+    const seen = new Set<string>();
+    for (const pid of selectedProgramIds) {
+      const rec = programsMap.get(pid);
+      if (rec && rec.nodeType !== 'CONTAINER' && !seriesBilling.completedInfo.completedIds.has(pid) && !seen.has(pid)) {
+        seen.add(pid);
+        fallbackTargets.push({
+          programId: pid,
+          title: rec.title,
+          catalogFee: resolveCatalogFeeForMode(rec, defaultDeliveryType),
+          seriesId: null,
+          seriesTitle: null,
+          isMultiStageSeries: false,
+          stageOrder: 1,
+          totalStages: 1,
+        });
+      }
+    }
+    if (fallbackTargets.length === 0 && student.programId) {
+      const rec = programsMap.get(student.programId);
+      fallbackTargets.push({
+        programId: student.programId,
+        title: rec?.title || student.programTitle || 'Academy Programme',
+        catalogFee: resolveCatalogFeeForMode(rec, defaultDeliveryType, student.agreedFee || 0),
+        seriesId: null,
+        seriesTitle: null,
+        isMultiStageSeries: false,
+        stageOrder: 1,
+        totalStages: 1,
+      });
+    }
+    return fallbackTargets;
+  }, [seriesBilling, selectedProgramIds, programsMap, defaultDeliveryType, student.programId, student.programTitle, student.agreedFee]);
 
   const tutorCompletedIds = useMemo(
     () =>
@@ -523,93 +748,120 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
     return map;
   }, [seriesBilling]);
 
-  // Primary billable programme: ALWAYS the resolved current uncompleted stage (never a container or completed stage!)
-  const primaryProgram = useMemo<ProgramRecord | null>(() => {
-    if (seriesBilling.primaryBillableStage?.programId) {
-      const stageRec = programsMap.get(seriesBilling.primaryBillableStage.programId);
-      if (stageRec) return stageRec;
-    }
-    for (const pid of selectedProgramIds) {
-      const rec = programsMap.get(pid);
-      if (rec && rec.nodeType !== 'CONTAINER' && !seriesBilling.completedInfo.completedIds.has(pid)) {
-        return rec;
+  // Derived per-programme financial & tutor calculations (single source of truth for UI + Save!)
+  const resolvedProgrammes = useMemo(() => {
+    return activeProgrammes.map((prog) => {
+      const cfg = programmeConfigs[prog.programId] || buildDefaultProgrammeConfig(prog.programId);
+      const catalogRec = programsMap.get(prog.programId);
+      const standardCatalogFee = resolveCatalogFeeForMode(catalogRec, cfg.deliveryType, prog.catalogFee);
+      const effectiveAgreedFee = (() => {
+        if (cfg.billingSource === 'COMPLIMENTARY' || cfg.billingSource === 'SCHOOL_FUNDED') return 0;
+        if (cfg.useStandardCatalogFee) return standardCatalogFee;
+        const parsed = Number(cfg.customAgreedFee);
+        return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : standardCatalogFee;
+      })();
+
+      const seen = new Set<string>();
+      const tutorAssignments: EnrolmentTutorEntry[] = [];
+      for (const row of cfg.tutorRows) {
+        const tid = row.tutorId.trim();
+        if (!tid || seen.has(tid)) continue;
+        seen.add(tid);
+        const matched = tutors.find((t) => t.id === tid);
+        const basis = normalizeTutorPayoutBasis(row.payoutBasis);
+        const pctNum = Number(row.payoutPercentage || 0);
+        const rateNum = Number(row.payoutRate || 0);
+        const resolvedRate =
+          cfg.deliveryType === 'PRIVATE_MENTORSHIP'
+            ? resolveEffectiveTutorPayoutRate(
+                {
+                  payoutBasis: basis,
+                  payoutPercentage: basis === 'PERCENTAGE_OF_PROGRAMME_FEE' && Number.isFinite(pctNum) ? pctNum : null,
+                  payoutRate: Number.isFinite(rateNum) && rateNum > 0 ? rateNum : 0,
+                },
+                effectiveAgreedFee
+              )
+            : 0;
+        const role = row.roleLabel.trim();
+        tutorAssignments.push({
+          tutorId: tid,
+          tutorName: matched?.name || tid,
+          tutorEmail: matched?.email || '',
+          payoutRate: resolvedRate,
+          payoutBasis: basis,
+          ...(basis === 'PERCENTAGE_OF_PROGRAMME_FEE' && Number.isFinite(pctNum) && pctNum > 0
+            ? { payoutPercentage: Math.round(Math.min(100, Math.max(0, pctNum)) * 100) / 100 }
+            : {}),
+          ...(role ? { roleLabel: role } : {}),
+        });
       }
-    }
-    if (student.programId && programsMap.has(student.programId)) {
-      return programsMap.get(student.programId) || null;
-    }
-    return null;
-  }, [seriesBilling, selectedProgramIds, programsMap, student.programId]);
 
-  const standardCatalogFee = useMemo(() => {
-    if (seriesBilling.primaryBillableStage && seriesBilling.primaryBillableStage.fee >= 0) {
-      return seriesBilling.primaryBillableStage.fee;
-    }
-    if (!primaryProgram) return 0;
-    if (deliveryType === 'PRIVATE_MENTORSHIP') {
-      return (
-        primaryProgram.privateMentorshipPricing?.amount ??
-        Math.round((primaryProgram.price || 35000) * 1.6)
+      const combinedTutorPayout = Math.round(
+        tutorAssignments.reduce((sum, e) => sum + (e.payoutRate || 0), 0) * 100
+      ) / 100;
+      const platformRetained = Math.max(0, Math.round((effectiveAgreedFee - combinedTutorPayout) * 100) / 100);
+      const payoutPercentOfFee =
+        effectiveAgreedFee > 0 ? Math.round((combinedTutorPayout / effectiveAgreedFee) * 1000) / 10 : 0;
+      const primaryTutorId = tutorAssignments[0]?.tutorId || '';
+      const displayTutorNames = formatAssignedTutorsDisplay(
+        tutorAssignments,
+        primaryTutorId ? cfg.fallbackTutorName : ''
       );
-    }
-    return primaryProgram.publicGroupPricing?.amount ?? (primaryProgram.price || 35000);
-  }, [seriesBilling.primaryBillableStage, primaryProgram, deliveryType]);
 
-  const effectiveAgreedFee = useMemo(() => {
-    if (billingSource === 'COMPLIMENTARY' || billingSource === 'SCHOOL_FUNDED') return 0;
-    if (useStandardCatalogFee) return standardCatalogFee;
-    const parsed = Number(customAgreedFee);
-    return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : standardCatalogFee;
-  }, [billingSource, useStandardCatalogFee, customAgreedFee, standardCatalogFee]);
+      return {
+        prog,
+        cfg,
+        standardCatalogFee,
+        effectiveAgreedFee,
+        tutorAssignments,
+        combinedTutorPayout,
+        platformRetained,
+        payoutPercentOfFee,
+        primaryTutorId,
+        displayTutorNames,
+      };
+    });
+  }, [activeProgrammes, programmeConfigs, programsMap, tutors, defaultBillingSource, defaultDeliveryType, defaultSessionFormat]);
 
-  const resolvedTutorAssignments = useMemo<EnrolmentTutorEntry[]>(() => {
-    const seen = new Set<string>();
-    const list: EnrolmentTutorEntry[] = [];
-    for (const row of tutorRows) {
-      const tid = row.tutorId.trim();
-      if (!tid || seen.has(tid)) continue;
-      seen.add(tid);
-      const matched = tutors.find((t) => t.id === tid);
-      const rateNum = Number(row.payoutRate || 0);
-      const role = row.roleLabel.trim();
-      list.push({
-        tutorId: tid,
-        tutorName: matched?.name || tid,
-        tutorEmail: matched?.email || '',
-        payoutRate: Number.isFinite(rateNum) && rateNum > 0 ? Math.round(rateNum * 100) / 100 : 0,
-        ...(role ? { roleLabel: role } : {}),
-      });
-    }
-    return list;
-  }, [tutorRows, tutors]);
-
-  const primaryTutorId = resolvedTutorAssignments[0]?.tutorId || '';
-  const resolvedTutorNamesDisplay = useMemo(
-    () => formatAssignedTutorsDisplay(resolvedTutorAssignments, primaryTutorId ? fallbackTutorName : ''),
-    [resolvedTutorAssignments, primaryTutorId, fallbackTutorName]
-  );
-  const combinedTutorPayoutRate = useMemo(
-    () => resolvedTutorAssignments.reduce((sum, item) => sum + (item.payoutRate || 0), 0),
-    [resolvedTutorAssignments]
+  const totalParentCycleFee = useMemo(
+    () =>
+      resolvedProgrammes.reduce(
+        (sum, item) => sum + (item.cfg.billingSource === 'PARENT_FUNDED' ? item.effectiveAgreedFee : 0),
+        0
+      ),
+    [resolvedProgrammes]
   );
 
   const handleSave = async () => {
     setError('');
-    if (billingSource === 'PARENT_FUNDED' && !useStandardCatalogFee) {
-      const parsed = Number(customAgreedFee);
-      if (customAgreedFee.trim() === '' || !Number.isFinite(parsed) || parsed < 0) {
-        setError('Enter a valid non-negative parent-specific agreed fee, or select Standard Catalogue Price.');
-        return;
-      }
-    }
-
-    if (deliveryType === 'PRIVATE_MENTORSHIP') {
-      for (const row of tutorRows) {
-        if (!row.tutorId.trim()) continue;
-        const rate = Number(row.payoutRate || 0);
-        if (!Number.isFinite(rate) || rate < 0) {
-          setError('Each assigned tutor payout rate must be a valid non-negative Naira amount.');
+    for (const item of resolvedProgrammes) {
+      const { prog, cfg } = item;
+      if (cfg.billingSource === 'PARENT_FUNDED' && !cfg.useStandardCatalogFee) {
+        const parsed = Number(cfg.customAgreedFee);
+        if (cfg.customAgreedFee.trim() === '' || !Number.isFinite(parsed) || parsed < 0) {
+          setError(`Enter a valid non-negative parent fee for "${prog.title}", or select Standard Catalogue Price.`);
+          setStep(2);
           return;
+        }
+      }
+      if (cfg.deliveryType === 'PRIVATE_MENTORSHIP') {
+        for (const row of cfg.tutorRows) {
+          if (!row.tutorId.trim()) continue;
+          if (row.payoutBasis === 'PERCENTAGE_OF_PROGRAMME_FEE') {
+            const pct = Number(row.payoutPercentage || 0);
+            if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+              setError(`Each tutor percentage for "${prog.title}" must be between 0% and 100%.`);
+              setStep(3);
+              return;
+            }
+          } else {
+            const rate = Number(row.payoutRate || 0);
+            if (!Number.isFinite(rate) || rate < 0) {
+              setError(`Each tutor Naira payout for "${prog.title}" must be a valid non-negative amount.`);
+              setStep(3);
+              return;
+            }
+          }
         }
       }
     }
@@ -621,15 +873,22 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
         : undefined;
       const numericDurationWeeks = Math.max(1, Number(durationWeeks) || 4);
 
+      const primaryItem = resolvedProgrammes[0] || null;
+      const primaryDelivery = primaryItem?.cfg.deliveryType || defaultDeliveryType;
+      const primarySessionFormat = primaryItem?.cfg.sessionFormat || defaultSessionFormat;
+      const primaryBillingSource = primaryItem?.cfg.billingSource || defaultBillingSource;
+      const primaryTutorId = primaryItem?.primaryTutorId || '';
+      const primaryTutorNames = primaryItem?.displayTutorNames || '';
+
       // 1. Save canonical learning pathway configuration (respects intentional clearing!)
       const scope = await saveStudentPathwayConfiguration({
         studentId: student.id,
         studentUid: student.firebaseUid || undefined,
         selectedProgramIds,
         optionalProgramIds,
-        deliveryType,
+        deliveryType: primaryDelivery,
         assignedTutorId: primaryTutorId,
-        assignedTutorName: resolvedTutorNamesDisplay,
+        assignedTutorName: primaryTutorNames,
         programsMap,
       });
 
@@ -655,26 +914,36 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
         }
       }
 
-      // 3. Persist teaching format, lead tutor, schedule, completed levels, & current billable stage on existing student docs
+      // 3. Persist top-level summary fields on existing student docs (union of all tutors across all active programmes)
       const mergedCompletedIds = Array.from(
         new Set([...seriesBilling.allCompletedStageIds, ...adminCompletedIds, ...priorRecognisedIds])
       );
       const targetProgramId =
+        primaryItem?.prog.programId ||
         seriesBilling.primaryBillableStage?.programId ||
-        primaryProgram?.id ||
         student.programId ||
         'core_program';
       const targetProgramName =
+        primaryItem?.prog.title ||
         seriesBilling.primaryBillableStage?.title ||
-        primaryProgram?.title ||
         student.programTitle ||
         (scope.selectedNodes.length > 0 ? scope.selectedNodes[0].title : 'Academy Programme');
 
+      const allAssignedTutorIdsUnion = Array.from(
+        new Set(
+          resolvedProgrammes.flatMap((item) => item.tutorAssignments.map((t) => t.tutorId))
+        )
+      );
+      const allAssignedTutorNamesDisplay = formatAssignedTutorsDisplay(
+        resolvedProgrammes.flatMap((item) => item.tutorAssignments),
+        primaryTutorNames
+      );
+
       const teachingPayload: Record<string, any> = {
-        deliveryType,
-        teachingMode: `${deliveryType}_${sessionFormat}`,
-        sessionFormat,
-        billingSource,
+        deliveryType: primaryDelivery,
+        teachingMode: `${primaryDelivery}_${primarySessionFormat}`,
+        sessionFormat: primarySessionFormat,
+        billingSource: primaryBillingSource,
         completedProgramIds: mergedCompletedIds,
         completedStageProgramIds: mergedCompletedIds,
         autoAdvanceToNextStage,
@@ -688,18 +957,25 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
         billingCycle,
         durationWeeks: numericDurationWeeks,
         ...(nextDueIso ? { nextDueDate: nextDueIso } : { nextDueDate: null }),
-        ...(billingSource === 'PARENT_FUNDED' && effectiveScope === 'CURRENT_PERIOD'
+        ...(primaryItem &&
+        primaryItem.cfg.billingSource === 'PARENT_FUNDED' &&
+        primaryItem.cfg.effectiveScope === 'CURRENT_PERIOD'
           ? {
-              parentAgreedFee: useStandardCatalogFee ? deleteField() : effectiveAgreedFee,
-              agreedFee: effectiveAgreedFee,
-              approvedFee: effectiveAgreedFee,
-              tuitionFee: effectiveAgreedFee,
-              fee: effectiveAgreedFee,
-              amount: effectiveAgreedFee,
-              agreedFeeSetByAdmin: !useStandardCatalogFee,
-              agreedFeeConfigured: !useStandardCatalogFee,
-              agreedFeeZeroApproved: !useStandardCatalogFee && effectiveAgreedFee === 0,
-              feeAgreementSource: useStandardCatalogFee ? 'CATALOG_DEFAULT' : 'ADMIN_CUSTOM',
+              parentAgreedFee: primaryItem.cfg.useStandardCatalogFee
+                ? deleteField()
+                : primaryItem.effectiveAgreedFee,
+              agreedFee: primaryItem.effectiveAgreedFee,
+              approvedFee: primaryItem.effectiveAgreedFee,
+              tuitionFee: primaryItem.effectiveAgreedFee,
+              fee: primaryItem.effectiveAgreedFee,
+              amount: primaryItem.effectiveAgreedFee,
+              agreedFeeSetByAdmin: !primaryItem.cfg.useStandardCatalogFee,
+              agreedFeeConfigured: !primaryItem.cfg.useStandardCatalogFee,
+              agreedFeeZeroApproved:
+                !primaryItem.cfg.useStandardCatalogFee && primaryItem.effectiveAgreedFee === 0,
+              feeAgreementSource: primaryItem.cfg.useStandardCatalogFee
+                ? 'CATALOG_DEFAULT'
+                : 'ADMIN_CUSTOM',
             }
           : {}),
         ...(seriesBilling.primarySeriesPathway
@@ -710,13 +986,17 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
           : {}),
         tutorId: primaryTutorId || '',
         assignedTutorId: primaryTutorId || '',
-        tutorName: resolvedTutorNamesDisplay || '',
-        assignedTutorName: resolvedTutorNamesDisplay || '',
-        privateTutorAssignments: resolvedTutorAssignments,
-        assignedTutorIds: resolvedTutorAssignments.map((entry) => entry.tutorId),
-        tutorPayoutRate: deliveryType === 'PRIVATE_MENTORSHIP' ? combinedTutorPayoutRate : 0,
+        tutorName: allAssignedTutorNamesDisplay || '',
+        assignedTutorName: allAssignedTutorNamesDisplay || '',
+        privateTutorAssignments: primaryItem?.tutorAssignments || [],
+        assignedTutorIds: allAssignedTutorIdsUnion,
+        tutorPayoutRate:
+          primaryItem && primaryItem.cfg.deliveryType === 'PRIVATE_MENTORSHIP'
+            ? primaryItem.combinedTutorPayout
+            : 0,
         updatedAt: new Date().toISOString(),
       };
+
       const [indExistSnap, stdExistSnap] = await Promise.all([
         getDoc(doc(db, 'individualStudents', student.id)).catch(() => null),
         getDoc(doc(db, 'students', student.id)).catch(() => null),
@@ -748,107 +1028,153 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
       }
       await Promise.all(studentDocWrites);
 
-      // 4. Persist billing responsibility & parent-specific agreed fee via canonical billing-admin backend
-      if (student.parentId || !student.isSchoolStudent) {
-        const srcRes = await billingPost<any>('billing-admin', {
-          action: 'set_programme_billing_source',
-          parentId: student.parentId || undefined,
-          childId: student.id,
-          programmeEnrollmentId: student.programmeEnrollmentId || undefined,
-          programId: targetProgramId,
-          programName: targetProgramName,
-          billingSource,
-          feeAmount: billingSource === 'PARENT_FUNDED' ? effectiveAgreedFee : undefined,
-          deliveryType,
-          teachingMode: deliveryType,
-          sessionFormat,
-          tutorId: primaryTutorId || undefined,
-          tutorName: resolvedTutorNamesDisplay || undefined,
-          cycle: billingCycle,
-          nextDueDate: nextDueIso,
-          clearNextDueDate: !nextDueIso,
-          durationWeeks: numericDurationWeeks,
-          completedProgramIds: mergedCompletedIds,
-          autoAdvanceToNextStage,
-          currentBillableProgramId: targetProgramId,
-          currentBillableProgramTitle: targetProgramName,
-          enrolledSeriesId: seriesBilling.primarySeriesPathway?.seriesId || undefined,
-          enrolledSeriesTitle: seriesBilling.primarySeriesPathway?.seriesTitle || undefined,
+      // 4. Persist EACH active billable programme's own billing source, parent agreed fee, and isolated tutor payout(s)!
+      const programmesToPersist =
+        resolvedProgrammes.length > 0
+          ? resolvedProgrammes
+          : [
+              {
+                prog: {
+                  programId: targetProgramId,
+                  title: targetProgramName,
+                  catalogFee: 0,
+                  seriesId: seriesBilling.primarySeriesPathway?.seriesId || null,
+                  seriesTitle: seriesBilling.primarySeriesPathway?.seriesTitle || null,
+                  isMultiStageSeries: Boolean(seriesBilling.primarySeriesPathway?.isMultiStageSeries),
+                  stageOrder: 1,
+                  totalStages: 1,
+                },
+                cfg: buildDefaultProgrammeConfig(targetProgramId),
+                standardCatalogFee: 0,
+                effectiveAgreedFee: 0,
+                tutorAssignments: [] as EnrolmentTutorEntry[],
+                combinedTutorPayout: 0,
+                platformRetained: 0,
+                payoutPercentOfFee: 0,
+                primaryTutorId: '',
+                displayTutorNames: '',
+              },
+            ];
+
+      for (const item of programmesToPersist) {
+        const { prog, cfg, standardCatalogFee, effectiveAgreedFee, tutorAssignments, combinedTutorPayout, primaryTutorId: progTutorId, displayTutorNames } = item;
+        const enrIdHint = cfg.programmeEnrollmentId || undefined;
+
+        const payloadAssignments = tutorAssignments.map((entry) => ({
+          ...entry,
+          payoutRate: cfg.deliveryType === 'PRIVATE_MENTORSHIP' ? entry.payoutRate : 0,
+        }));
+
+        // 4a. Upsert the programme_enrollments record & per-programme tutor payout(s) FIRST so newly added
+        // programmes have a canonical programmeEnrollmentId before billing source & fee updates execute.
+        const tutorRes = await billingPost<any>('billing-admin', {
+          action: 'update_programme_tutor_assignment',
+          studentId: student.id,
+          programmeEnrollmentId: enrIdHint,
+          programId: prog.programId,
+          programTitle: prog.title,
+          deliveryType: cfg.deliveryType,
+          tutorId: progTutorId || null,
+          tutorName: displayTutorNames || null,
+          tutorPayoutRate: cfg.deliveryType === 'PRIVATE_MENTORSHIP' ? combinedTutorPayout : 0,
+          programmeAgreedFee: effectiveAgreedFee,
+          tutorAssignments: payloadAssignments,
+          billingCycle,
+          notes: 'Updated via Student Programme Setup',
         });
-        if (srcRes?.error) {
-          throw new Error(srcRes.error);
+        if (tutorRes?.error) {
+          throw new Error(tutorRes.error);
+        }
+
+        const resolvedEnrId = String(tutorRes?.programmeEnrollmentId || enrIdHint || '').trim() || undefined;
+
+        // 4b. Persist billing source against the resolved programme_enrollments doc
+        if (student.parentId || !student.isSchoolStudent) {
+          const srcRes = await billingPost<any>('billing-admin', {
+            action: 'set_programme_billing_source',
+            parentId: student.parentId || undefined,
+            childId: student.id,
+            programmeEnrollmentId: resolvedEnrId,
+            programId: prog.programId,
+            programName: prog.title,
+            billingSource: cfg.billingSource,
+            feeAmount: cfg.billingSource === 'PARENT_FUNDED' ? effectiveAgreedFee : undefined,
+            deliveryType: cfg.deliveryType,
+            teachingMode: cfg.deliveryType,
+            sessionFormat: cfg.sessionFormat,
+            tutorId: progTutorId || undefined,
+            tutorName: displayTutorNames || undefined,
+            cycle: billingCycle,
+            nextDueDate: nextDueIso,
+            clearNextDueDate: !nextDueIso,
+            durationWeeks: numericDurationWeeks,
+            completedProgramIds: mergedCompletedIds,
+            autoAdvanceToNextStage,
+            currentBillableProgramId: targetProgramId,
+            currentBillableProgramTitle: targetProgramName,
+            enrolledSeriesId: prog.seriesId || undefined,
+            enrolledSeriesTitle: prog.seriesTitle || undefined,
+          });
+          if (srcRes?.error) {
+            throw new Error(srcRes.error);
+          }
+        }
+
+        // 4c. Persist parent agreed fee against the resolved programme_enrollments doc
+        if (cfg.billingSource === 'PARENT_FUNDED') {
+          const feeRes = await billingPost<any>('billing-admin', {
+            action: 'update_programme_fee_agreement',
+            parentId: student.parentId || undefined,
+            childId: student.id,
+            programmeEnrollmentId: resolvedEnrId,
+            programId: prog.programId,
+            programName: prog.title,
+            newAgreedFee: effectiveAgreedFee,
+            standardCatalogFee,
+            useCatalogDefault: cfg.useStandardCatalogFee,
+            effectiveScope: cfg.effectiveScope,
+            deliveryType: cfg.deliveryType,
+            teachingMode: cfg.deliveryType,
+            sessionFormat: cfg.sessionFormat,
+            tutorId: progTutorId || undefined,
+            tutorName: displayTutorNames || undefined,
+            cycle: billingCycle,
+            nextDueDate: nextDueIso,
+            clearNextDueDate: !nextDueIso,
+            durationWeeks: numericDurationWeeks,
+            notes: cfg.feeNotes.trim() || undefined,
+            completedProgramIds: mergedCompletedIds,
+            autoAdvanceToNextStage,
+            currentBillableProgramId: targetProgramId,
+            currentBillableProgramTitle: targetProgramName,
+            enrolledSeriesId: prog.seriesId || undefined,
+            enrolledSeriesTitle: prog.seriesTitle || undefined,
+          });
+          if (feeRes?.error) {
+            throw new Error(feeRes.error);
+          }
         }
       }
-
-      if (billingSource === 'PARENT_FUNDED') {
-        const feeRes = await billingPost<any>('billing-admin', {
-          action: 'update_programme_fee_agreement',
-          parentId: student.parentId || undefined,
-          childId: student.id,
-          programmeEnrollmentId: student.programmeEnrollmentId || undefined,
-          programId: targetProgramId,
-          programName: targetProgramName,
-          newAgreedFee: effectiveAgreedFee,
-          standardCatalogFee,
-          useCatalogDefault: useStandardCatalogFee,
-          effectiveScope,
-          deliveryType,
-          teachingMode: deliveryType,
-          sessionFormat,
-          tutorId: primaryTutorId || undefined,
-          tutorName: resolvedTutorNamesDisplay || undefined,
-          cycle: billingCycle,
-          nextDueDate: nextDueIso,
-          clearNextDueDate: !nextDueIso,
-          durationWeeks: numericDurationWeeks,
-          notes: feeNotes.trim() || undefined,
-          completedProgramIds: mergedCompletedIds,
-          autoAdvanceToNextStage,
-          currentBillableProgramId: targetProgramId,
-          currentBillableProgramTitle: targetProgramName,
-          enrolledSeriesId: seriesBilling.primarySeriesPathway?.seriesId || undefined,
-          enrolledSeriesTitle: seriesBilling.primarySeriesPathway?.seriesTitle || undefined,
-        });
-        if (feeRes?.error) {
-          throw new Error(feeRes.error);
-        }
-      }
-
-      // 5. Persist programme-isolated multi-tutor assignments & private mentorship payout rates (₦/cycle)
-      //    so changing one programme's tutors never overwrites another programme for this student
-      const payloadAssignments = resolvedTutorAssignments.map((entry) => ({
-        ...entry,
-        payoutRate: deliveryType === 'PRIVATE_MENTORSHIP' ? entry.payoutRate : 0,
-      }));
-      await billingPost<any>('billing-admin', {
-        action: 'update_programme_tutor_assignment',
-        studentId: student.id,
-        programmeEnrollmentId: student.programmeEnrollmentId || undefined,
-        programId: targetProgramId,
-        programTitle: targetProgramName,
-        deliveryType,
-        tutorId: primaryTutorId || null,
-        tutorName: resolvedTutorNamesDisplay || null,
-        tutorPayoutRate: deliveryType === 'PRIVATE_MENTORSHIP' ? combinedTutorPayoutRate : 0,
-        tutorAssignments: payloadAssignments,
-        billingCycle,
-        notes: 'Updated via Student Programme Setup',
-      }).catch((assignErr) => {
-        console.warn('[StudentProgrammeSetup] Programme tutor assignment sync warning:', assignErr);
-      });
 
       const trackLabel =
-        seriesBilling.primarySeriesPathway?.seriesTitle
-          ? `${seriesBilling.primarySeriesPathway.seriesTitle} — ${targetProgramName}`
-          : scope.selectedNodes.length > 0
-            ? scope.selectedNodes.map((n) => n.title).join(', ')
-            : 'Pending Programme Confirmation';
+        resolvedProgrammes.length > 1
+          ? resolvedProgrammes.map((r) => r.prog.title).join(', ')
+          : seriesBilling.primarySeriesPathway?.seriesTitle
+            ? `${seriesBilling.primarySeriesPathway.seriesTitle} — ${targetProgramName}`
+            : scope.selectedNodes.length > 0
+              ? scope.selectedNodes.map((n) => n.title).join(', ')
+              : 'Pending Programme Confirmation';
 
-      toast(`Saved programme & billing setup for ${student.fullName}.`, 'success');
+      toast(
+        resolvedProgrammes.length > 1
+          ? `Saved ${resolvedProgrammes.length} programmes, fees & tutor payouts for ${student.fullName}.`
+          : `Saved programme & billing setup for ${student.fullName}.`,
+        'success'
+      );
       onSaved?.({
         selectedProgramIds,
         optionalProgramIds,
-        deliveryType,
+        deliveryType: primaryDelivery,
         trackLabel,
       });
     } catch (err: any) {
@@ -914,7 +1240,7 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
                 Learning Pathway &amp; Prior-Learning Credits
               </h4>
               <p className="text-xs text-slate-500 dark:text-zinc-400">
-                Selecting pathway units defines academic progression only — it never automatically bills every nested child unit.
+                Select one or more programmes for {student.fullName}. Each active programme gets its own agreed parent fee and tutor payout configuration in the next steps.
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -943,47 +1269,34 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
             </div>
           </div>
 
-          {/* Live Series & Current-Stage Billing Summary */}
-          {(seriesBilling.primarySeriesPathway || seriesBilling.allCompletedStageIds.length > 0) && (
+          {/* Live Active Billable Programmes Summary */}
+          {(activeProgrammes.length > 0 || seriesBilling.allCompletedStageIds.length > 0) && (
             <div className="rounded-lg border border-slate-200 bg-[#F8FAFC] p-3 text-xs space-y-1.5 dark:border-zinc-800 dark:bg-zinc-900/60">
-              {seriesBilling.primarySeriesPathway && (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-slate-600 dark:text-zinc-400">
-                    Enrolled Series:{' '}
-                    <strong className="text-[#14284B] dark:text-white">
-                      {seriesBilling.primarySeriesPathway.seriesTitle}
-                    </strong>{' '}
-                    ({seriesBilling.primarySeriesPathway.completedCount} of{' '}
-                    {seriesBilling.primarySeriesPathway.totalStages} stages completed)
-                  </span>
-                </div>
-              )}
-              {seriesBilling.primaryBillableStage && (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-slate-600 dark:text-zinc-400">
-                    Current Billable Stage:{' '}
-                    <strong className="text-slate-900 dark:text-white">
-                      {seriesBilling.primaryBillableStage.title}
-                    </strong>
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-zinc-400">
+                Active Billable {activeProgrammes.length === 1 ? 'Programme' : `Programmes (${activeProgrammes.length})`}
+              </div>
+              {resolvedProgrammes.map(({ prog, effectiveAgreedFee, cfg }) => (
+                <div key={prog.programId} className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-slate-700 dark:text-zinc-300">
+                    {prog.isMultiStageSeries && prog.seriesTitle ? (
+                      <span className="text-slate-500 dark:text-zinc-400">
+                        {prog.seriesTitle} (Stage {prog.stageOrder}/{prog.totalStages}) —{' '}
+                      </span>
+                    ) : null}
+                    <strong className="text-[#14284B] dark:text-white">{prog.title}</strong>
                   </span>
                   <span className="font-semibold tabular-nums text-[#14284B] dark:text-white">
-                    {formatNaira(seriesBilling.primaryBillableStage.fee)}
+                    {cfg.billingSource === 'PARENT_FUNDED'
+                      ? formatNaira(effectiveAgreedFee)
+                      : cfg.billingSource === 'SCHOOL_FUNDED'
+                        ? 'School-Funded'
+                        : 'Complimentary'}
                   </span>
                 </div>
-              )}
-              {seriesBilling.primarySeriesPathway?.nextStage && (
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-zinc-400">
-                  <span>
-                    Next Scheduled Stage: <strong>{seriesBilling.primarySeriesPathway.nextStage.title}</strong>
-                  </span>
-                  <span className="tabular-nums">
-                    {formatNaira(seriesBilling.primarySeriesPathway.nextStage.fee)}
-                  </span>
-                </div>
-              )}
+              ))}
               {seriesBilling.allCompletedStageIds.length > 0 && (
-                <div className="pt-1 border-t border-slate-200/80 dark:border-zinc-800 text-[11px] text-emerald-700 dark:text-emerald-400">
-                  Completed (skipped from billing):{' '}
+                <div className="pt-1.5 border-t border-slate-200/80 dark:border-zinc-800 text-[11px] text-emerald-700 dark:text-emerald-400">
+                  Completed (excluded from billing):{' '}
                   {seriesBilling.allCompletedStageIds
                     .map((pid) => {
                       const title = programsMap.get(pid)?.title || pid;
@@ -1011,8 +1324,8 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
             completedProgramIds={adminCompletedIds}
             onChangeCompletedProgramIds={setAdminCompletedIds}
             completionLabelsByProgramId={completionLabelsByProgramId}
-            deliveryType={deliveryType}
-            onChangeDeliveryType={handleDeliveryTypeChange}
+            deliveryType={defaultDeliveryType}
+            onChangeDeliveryType={(mode) => setDefaultDeliveryType(mode)}
             allowOptionalToggle={true}
             allowCompletedToggle={true}
             allowPriorLearningToggle={true}
@@ -1022,389 +1335,618 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
         </div>
       )}
 
-      {/* STEP 2 — TEACHING ARRANGEMENT & TUTOR */}
+      {/* STEP 2 — BILLING RESPONSIBILITY & PARENT AGREED FEES (PER PROGRAMME) */}
       {step === 2 && (
         <div className="space-y-4">
-          <div>
-            <h4 className="text-sm font-semibold text-[#14284B] dark:text-white">
-              Teaching Arrangement &amp; Tutor Assignment
-            </h4>
-            <p className="text-xs text-slate-500 dark:text-zinc-400">
-              Configure how {student.fullName} learns and who leads their sessions.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1">
-                Delivery Mode
-              </label>
-              <select
-                value={deliveryType}
-                onChange={(e) => handleDeliveryTypeChange(e.target.value as ProgramDeliveryOption)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
-              >
-                <option value="PUBLIC_GROUP">Group Cohort Class</option>
-                <option value="PRIVATE_MENTORSHIP">Private 1-on-1 Mentorship</option>
-              </select>
+              <h4 className="text-sm font-semibold text-[#14284B] dark:text-white">
+                Billing Responsibility &amp; Agreed Programme Fees
+              </h4>
+              <p className="text-xs text-slate-500 dark:text-zinc-400">
+                Set what the parent is paying for each active programme first. Tutor payout rates in Step 3 are anchored directly to each programme&apos;s agreed fee.
+              </p>
             </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1">
-                Session Format
-              </label>
-              <select
-                value={sessionFormat}
-                onChange={(e) => setSessionFormat(e.target.value as 'ONLINE' | 'PHYSICAL' | 'HYBRID')}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
-              >
-                <option value="ONLINE">Online Live Sessions</option>
-                <option value="PHYSICAL">Physical / In-Person</option>
-                <option value="HYBRID">Hybrid</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="space-y-3 pt-1">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 dark:text-zinc-200">
-                  Assigned Tutors ({resolvedTutorAssignments.length})
-                </label>
-                <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-                  Configure the lead tutor and add additional tutors if more than one tutor teaches this child on this programme.
-                </p>
+            {resolvedProgrammes.length > 1 && (
+              <div className="text-right">
+                <div className="text-[11px] text-slate-500 dark:text-zinc-400">Combined Parent Tuition</div>
+                <div className="text-sm font-semibold tabular-nums text-[#14284B] dark:text-white">
+                  {formatNaira(totalParentCycleFee)} / {billingCycle}
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  setTutorRows((prev) => [...prev, { tutorId: '', payoutRate: '', roleLabel: '' }])
-                }
-                disabled={tutors.length > 0 && tutorRows.length >= tutors.length}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
-              >
-                <Plus size={13} /> Add Another Tutor
-              </button>
+            )}
+          </div>
+
+          {resolvedProgrammes.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-slate-300 p-5 text-center text-xs text-slate-500 dark:border-zinc-700 dark:text-zinc-400">
+              Select at least one active programme in Step 1 (Learning Pathway) to configure fees.
             </div>
-
-            <div className="space-y-2.5">
-              {tutorRows.map((row, idx) => {
-                const selectedElsewhere = new Set(
-                  tutorRows
-                    .filter((_, i) => i !== idx)
-                    .map((r) => r.tutorId.trim())
-                    .filter(Boolean)
-                );
-                return (
-                  <div
-                    key={`setup-tutor-row-${idx}`}
-                    className="rounded-lg border border-slate-200 bg-[#F8FAFC] p-3 space-y-2.5 dark:border-zinc-800 dark:bg-zinc-900/60"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-zinc-400">
-                        {idx === 0 ? 'Tutor 1 — Lead Tutor' : `Tutor ${idx + 1} — Co-Tutor`}
-                      </span>
-                      {(tutorRows.length > 1 || row.tutorId) && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setTutorRows((prev) =>
-                              prev.length <= 1
-                                ? [{ tutorId: '', payoutRate: '', roleLabel: '' }]
-                                : prev.filter((_, i) => i !== idx)
-                            )
-                          }
-                          className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-[#B91C1C] cursor-pointer"
-                        >
-                          <Trash2 size={12} /> {tutorRows.length > 1 ? 'Remove' : 'Clear'}
-                        </button>
+          ) : (
+            <div className="space-y-3">
+              {resolvedProgrammes.map(({ prog, cfg, standardCatalogFee, effectiveAgreedFee }) => (
+                <div
+                  key={prog.programId}
+                  className="rounded-lg border border-slate-200 bg-white p-4 space-y-3.5 dark:border-zinc-800 dark:bg-zinc-950/50"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-2.5 dark:border-zinc-800">
+                    <div>
+                      {prog.isMultiStageSeries && prog.seriesTitle && (
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                          {prog.seriesTitle} · Stage {prog.stageOrder} of {prog.totalStages}
+                        </div>
                       )}
+                      <h5 className="text-sm font-semibold text-[#14284B] dark:text-white">
+                        {prog.title}
+                      </h5>
                     </div>
-
-                    <div className={`grid grid-cols-1 gap-2.5 ${deliveryType === 'PRIVATE_MENTORSHIP' ? 'sm:grid-cols-12' : 'sm:grid-cols-2'}`}>
-                      <div className={deliveryType === 'PRIVATE_MENTORSHIP' ? 'sm:col-span-5' : ''}>
-                        <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                          Tutor
-                        </label>
-                        <select
-                          value={row.tutorId}
-                          onChange={(e) =>
-                            setTutorRows((prev) =>
-                              prev.map((item, i) =>
-                                i === idx ? { ...item, tutorId: e.target.value } : item
-                              )
-                            )
-                          }
-                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
-                        >
-                          <option value="">Unassigned (assign later)</option>
-                          {tutors
-                            .filter((t) => !selectedElsewhere.has(t.id) || t.id === row.tutorId)
-                            .map((t) => (
-                              <option key={t.id} value={t.id}>
-                                {t.name} {t.email ? `(${t.email})` : ''}
-                              </option>
-                            ))}
-                        </select>
+                    <div className="text-right">
+                      <div className="text-[10px] uppercase tracking-wide text-slate-500 dark:text-zinc-400">
+                        Parent Pays
                       </div>
-
-                      <div className={deliveryType === 'PRIVATE_MENTORSHIP' ? 'sm:col-span-3' : ''}>
-                        <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                          Role / Focus (Optional)
-                        </label>
-                        <input
-                          type="text"
-                          value={row.roleLabel}
-                          onChange={(e) =>
-                            setTutorRows((prev) =>
-                              prev.map((item, i) =>
-                                i === idx ? { ...item, roleLabel: e.target.value } : item
-                              )
-                            )
-                          }
-                          placeholder={idx === 0 ? 'e.g. Lead' : 'e.g. Practical'}
-                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
-                        />
+                      <div className="text-sm font-semibold tabular-nums text-slate-900 dark:text-white">
+                        {cfg.billingSource === 'PARENT_FUNDED'
+                          ? `${formatNaira(effectiveAgreedFee)} / ${billingCycle}`
+                          : '₦0 (Non-parent billed)'}
                       </div>
+                    </div>
+                  </div>
 
-                      {deliveryType === 'PRIVATE_MENTORSHIP' && (
-                        <div className="sm:col-span-4">
-                          <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                            Payout Rate (₦ / cycle)
-                          </label>
+                  {/* Payer & Delivery Mode Row */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                        Billing Responsibility
+                      </label>
+                      <select
+                        value={cfg.billingSource}
+                        onChange={(e) => {
+                          const nextSource = e.target.value as 'PARENT_FUNDED' | 'SCHOOL_FUNDED' | 'COMPLIMENTARY';
+                          updateProgrammeConfig(prog.programId, (prev) => ({
+                            ...prev,
+                            billingSource: nextSource,
+                          }));
+                        }}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                      >
+                        <option value="PARENT_FUNDED">Parent-Funded (Parent pays)</option>
+                        <option value="SCHOOL_FUNDED">School-Funded (Covered by partner school)</option>
+                        <option value="COMPLIMENTARY">Complimentary / Waived (₦0)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                        Delivery Mode (affects catalogue reference price)
+                      </label>
+                      <select
+                        value={cfg.deliveryType}
+                        onChange={(e) => {
+                          const nextMode = e.target.value as ProgramDeliveryOption;
+                          updateProgrammeConfig(prog.programId, (prev) => ({
+                            ...prev,
+                            deliveryType: nextMode,
+                            ...(!prev.feeModifiedManually
+                              ? { useStandardCatalogFee: true, customAgreedFee: '' }
+                              : {}),
+                          }));
+                        }}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                      >
+                        <option value="PRIVATE_MENTORSHIP">Private 1-on-1 Mentorship</option>
+                        <option value="PUBLIC_GROUP">Group Cohort Class</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Agreed Fee Configuration */}
+                  {cfg.billingSource !== 'PARENT_FUNDED' ? (
+                    <div className="rounded-lg border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-slate-600 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-400">
+                      Configured as{' '}
+                      <strong>{cfg.billingSource === 'SCHOOL_FUNDED' ? 'School-Funded' : 'Complimentary'}</strong>.
+                      Excluded from parent billing (₦0 parent obligation).
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs dark:border-zinc-800 dark:bg-zinc-900/50">
+                        <label className="flex items-center gap-2 font-medium text-slate-700 dark:text-zinc-300 cursor-pointer">
                           <input
-                            type="number"
-                            min={0}
-                            step={500}
-                            value={row.payoutRate}
-                            onChange={(e) =>
-                              setTutorRows((prev) =>
-                                prev.map((item, i) =>
-                                  i === idx ? { ...item, payoutRate: e.target.value } : item
-                                )
-                              )
-                            }
-                            placeholder="e.g. 15000"
-                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono tabular-nums text-slate-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                            type="checkbox"
+                            checked={cfg.useStandardCatalogFee}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              updateProgrammeConfig(prog.programId, (prev) => ({
+                                ...prev,
+                                feeModifiedManually: true,
+                                useStandardCatalogFee: checked,
+                                customAgreedFee: checked ? String(standardCatalogFee) : prev.customAgreedFee || String(standardCatalogFee),
+                              }));
+                            }}
+                            className="h-4 w-4 rounded border-slate-300 accent-[#14284B]"
                           />
+                          Use standard catalogue fee ({formatNaira(standardCatalogFee)})
+                        </label>
+                        <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+                          Catalogue ref: <strong className="tabular-nums">{formatNaira(standardCatalogFee)}</strong>
+                        </span>
+                      </div>
+
+                      {!cfg.useStandardCatalogFee && (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                              Parent Agreed Fee (₦ / {billingCycle})
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              step={500}
+                              value={cfg.customAgreedFee}
+                              onChange={(e) =>
+                                updateProgrammeConfig(prog.programId, (prev) => ({
+                                  ...prev,
+                                  feeModifiedManually: true,
+                                  customAgreedFee: e.target.value,
+                                }))
+                              }
+                              placeholder={String(standardCatalogFee)}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold tabular-nums text-slate-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                              Effective Scope
+                            </label>
+                            <select
+                              value={cfg.effectiveScope}
+                              onChange={(e) =>
+                                updateProgrammeConfig(prog.programId, (prev) => ({
+                                  ...prev,
+                                  effectiveScope: e.target.value as 'CURRENT_PERIOD' | 'NEXT_PERIOD',
+                                }))
+                              }
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                            >
+                              <option value="CURRENT_PERIOD">Current open billing period</option>
+                              <option value="NEXT_PERIOD">Next billing period / renewal</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                              Internal Fee Notes (admin-only)
+                            </label>
+                            <input
+                              type="text"
+                              value={cfg.feeNotes}
+                              onChange={(e) =>
+                                updateProgrammeConfig(prog.programId, (prev) => ({
+                                  ...prev,
+                                  feeNotes: e.target.value,
+                                }))
+                              }
+                              placeholder="Optional audit note"
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                            />
+                          </div>
                         </div>
                       )}
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {deliveryType === 'PRIVATE_MENTORSHIP' ? (
-            <div className="rounded-lg border border-slate-200 bg-[#F8FAFC] px-3.5 py-2.5 text-[11px] text-slate-600 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-400 space-y-1">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="tabular-nums">
-                  Combined fixed payout: <strong className="text-slate-900 dark:text-white">{formatNaira(combinedTutorPayoutRate)}</strong> / billing cycle
-                  {effectiveAgreedFee > 0 && (
-                    <> · Platform retained: <strong className="text-slate-900 dark:text-white">{formatNaira(Math.max(0, effectiveAgreedFee - combinedTutorPayoutRate))}</strong></>
                   )}
-                </span>
-                {effectiveAgreedFee > 0 && combinedTutorPayoutRate > effectiveAgreedFee && (
-                  <span className="font-semibold text-[#B91C1C]">
-                    Exceeds agreed tuition ({formatNaira(effectiveAgreedFee)})
-                  </span>
-                )}
-              </div>
-              <p>
-                Payments for this private mentorship programme credit ONLY the tutor(s) assigned above up to each tutor&apos;s fixed Naira amount per billing cycle. Public group percentage splits are not applied.
-              </p>
-            </div>
-          ) : (
-            <div className="rounded-lg border border-slate-200 bg-[#F8FAFC] px-3.5 py-2.5 text-[11px] text-slate-600 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-400">
-              Public Group Cohort enrolments distribute revenue using the programme&apos;s configured percentage splits in Programs &amp; Courses. Every tutor assigned above receives roster and classroom access for this student.
+                </div>
+              ))}
             </div>
           )}
         </div>
       )}
 
-      {/* STEP 3 — BILLING RESPONSIBILITY */}
+      {/* STEP 3 — TEACHING ARRANGEMENT & TUTOR PAYOUTS (PER PROGRAMME) */}
       {step === 3 && (
         <div className="space-y-4">
           <div>
             <h4 className="text-sm font-semibold text-[#14284B] dark:text-white">
-              Billing Responsibility
+              Teaching Arrangement &amp; Programme-Based Tutor Payouts
             </h4>
             <p className="text-xs text-slate-500 dark:text-zinc-400">
-              Specify who is contractually responsible for this programme. School-sponsored programmes never appear as parent debts.
+              Assign tutor(s) for each programme {student.fullName} is enrolled in. You can assign a dedicated tutor to each programme, or add co-tutors under one programme to split that programme&apos;s fee.
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            {[
-              {
-                value: 'PARENT_FUNDED' as const,
-                title: 'Parent-Funded',
-                desc: 'Parent/guardian pays the agreed tuition for this programme.',
-              },
-              {
-                value: 'SCHOOL_FUNDED' as const,
-                title: 'School-Funded',
-                desc: 'Partner school covers tuition; excluded from parent checkout.',
-              },
-              {
-                value: 'COMPLIMENTARY' as const,
-                title: 'Complimentary',
-                desc: 'Explicit waived/scholarship arrangement (₦0 parent obligation).',
-              },
-            ].map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => setBillingSource(opt.value)}
-                className={`rounded-lg border p-3.5 text-left transition-colors cursor-pointer ${
-                  billingSource === opt.value
-                    ? 'border-[#14284B] bg-[#14284B]/5 dark:border-slate-300 dark:bg-white/10'
-                    : 'border-slate-200 hover:bg-slate-50 dark:border-zinc-800 dark:hover:bg-zinc-900'
-                }`}
-              >
-                <div className="text-xs font-semibold text-[#14284B] dark:text-white">
-                  {opt.title}
-                </div>
-                <p className="mt-1 text-[11px] text-slate-500 dark:text-zinc-400">{opt.desc}</p>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* STEP 4 — AGREED PROGRAMME FEES */}
-      {step === 4 && (
-        <div className="space-y-4">
-          <div>
-            <h4 className="text-sm font-semibold text-[#14284B] dark:text-white">
-              Agreed Programme Fee
-            </h4>
-            <p className="text-xs text-slate-500 dark:text-zinc-400">
-              Parents see only their final agreed tuition amount. Standard catalogue price and notes remain internal.
-            </p>
-          </div>
-
-          {billingSource !== 'PARENT_FUNDED' ? (
-            <div className="rounded-lg border border-slate-200 bg-[#F8FAFC] p-4 text-xs text-slate-600 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-300">
-              This programme is configured as{' '}
-              <strong>{billingSource === 'SCHOOL_FUNDED' ? 'School-Funded' : 'Complimentary'}</strong>.
-              Parent payable tuition is <strong>₦0</strong>.
+          {resolvedProgrammes.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-slate-300 p-5 text-center text-xs text-slate-500 dark:border-zinc-700 dark:text-zinc-400">
+              Select at least one active programme in Step 1 (Learning Pathway) to assign tutors.
             </div>
           ) : (
-            <div className="space-y-3">
-              {seriesBilling.primaryBillableStage && (
-                <div className="rounded-lg border border-slate-200 bg-[#F8FAFC] px-3.5 py-2.5 text-xs space-y-1 dark:border-zinc-800 dark:bg-zinc-900/50">
-                  {seriesBilling.primarySeriesPathway?.isMultiStageSeries && (
-                    <div className="text-[11px] text-slate-500 dark:text-zinc-400">
-                      Full Enrolled Programme:{' '}
-                      <strong className="text-slate-800 dark:text-zinc-200">
-                        {seriesBilling.primarySeriesPathway.seriesTitle}
-                      </strong>{' '}
-                      (Stage {seriesBilling.primarySeriesPathway.currentStageIndex} of{' '}
-                      {seriesBilling.primarySeriesPathway.totalStages} ·{' '}
-                      {seriesBilling.primarySeriesPathway.completedCount} completed)
-                    </div>
-                  )}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-slate-600 dark:text-zinc-400">
-                      Billing Current Active Stage:{' '}
-                      <strong className="text-[#14284B] dark:text-white">
-                        {seriesBilling.primaryBillableStage.title}
-                      </strong>
-                    </span>
-                    <span className="font-semibold tabular-nums text-[#14284B] dark:text-white">
-                      {formatNaira(standardCatalogFee)}
-                    </span>
-                  </div>
-                  {seriesBilling.primarySeriesPathway?.nextStage && (
-                    <div className="text-[11px] text-slate-500 dark:text-zinc-400">
-                      Next auto-scheduled stage:{' '}
-                      <strong>{seriesBilling.primarySeriesPathway.nextStage.title}</strong> (
-                      {formatNaira(seriesBilling.primarySeriesPathway.nextStage.fee)})
-                    </div>
-                  )}
-                </div>
-              )}
+            <div className="space-y-4">
+              {resolvedProgrammes.map(
+                ({
+                  prog,
+                  cfg,
+                  effectiveAgreedFee,
+                  tutorAssignments,
+                  combinedTutorPayout,
+                  platformRetained,
+                  payoutPercentOfFee,
+                }) => {
+                  const exceedsParentFee =
+                    cfg.deliveryType === 'PRIVATE_MENTORSHIP' &&
+                    effectiveAgreedFee > 0 &&
+                    combinedTutorPayout > effectiveAgreedFee;
 
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-[#F8FAFC] px-3.5 py-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-900/50">
-                <span className="text-slate-600 dark:text-zinc-400">
-                  Standard catalogue price ({deliveryType === 'PRIVATE_MENTORSHIP' ? 'Private Mentorship' : 'Group Cohort'}):
-                </span>
-                <span className="font-semibold tabular-nums text-[#14284B] dark:text-white">
-                  {formatNaira(standardCatalogFee)}
-                </span>
-              </div>
-
-              <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-zinc-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={useStandardCatalogFee}
-                  onChange={(e) => {
-                    setFeeModifiedManually(true);
-                    setUseStandardCatalogFee(e.target.checked);
-                    if (e.target.checked) setCustomAgreedFee(String(standardCatalogFee));
-                  }}
-                  className="h-4 w-4 rounded border-slate-300 accent-[#14284B]"
-                />
-                Accept standard catalogue price ({formatNaira(standardCatalogFee)})
-              </label>
-
-              {!useStandardCatalogFee && (
-                <div className="space-y-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1">
-                      Parent-Specific Agreed Fee (₦) — lower or higher than standard price
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      step={500}
-                      value={customAgreedFee}
-                      onChange={(e) => {
-                        setFeeModifiedManually(true);
-                        setCustomAgreedFee(e.target.value);
-                      }}
-                      placeholder={String(standardCatalogFee)}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold tabular-nums text-slate-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1">
-                      Effective Scope
-                    </label>
-                    <select
-                      value={effectiveScope}
-                      onChange={(e) =>
-                        setEffectiveScope(e.target.value as 'CURRENT_PERIOD' | 'NEXT_PERIOD')
-                      }
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                  return (
+                    <div
+                      key={prog.programId}
+                      className="rounded-lg border border-slate-200 bg-white p-4 space-y-3.5 dark:border-zinc-800 dark:bg-zinc-950/50"
                     >
-                      <option value="CURRENT_PERIOD">Current open billing period</option>
-                      <option value="NEXT_PERIOD">Next billing period / renewal</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1">
-                      Internal Fee Agreement Notes (admin-only)
-                    </label>
-                    <input
-                      type="text"
-                      value={feeNotes}
-                      onChange={(e) => setFeeNotes(e.target.value)}
-                      placeholder="Optional internal explanation for audit log"
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
-                    />
-                  </div>
-                </div>
+                      {/* Programme Header anchored to what Parent Pays */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5 dark:border-zinc-800">
+                        <div>
+                          {prog.isMultiStageSeries && prog.seriesTitle && (
+                            <div className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                              {prog.seriesTitle} · Stage {prog.stageOrder} of {prog.totalStages}
+                            </div>
+                          )}
+                          <h5 className="text-sm font-semibold text-[#14284B] dark:text-white">
+                            {prog.title}
+                          </h5>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3 text-xs">
+                          <div className="text-right">
+                            <span className="text-[11px] text-slate-500 dark:text-zinc-400 mr-1.5">
+                              Parent Pays:
+                            </span>
+                            <strong className="tabular-nums text-slate-900 dark:text-white">
+                              {cfg.billingSource === 'PARENT_FUNDED'
+                                ? `${formatNaira(effectiveAgreedFee)} / ${billingCycle}`
+                                : cfg.billingSource === 'SCHOOL_FUNDED'
+                                  ? 'School-Funded'
+                                  : 'Complimentary (₦0)'}
+                            </strong>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setStep(2)}
+                            className="text-[11px] font-medium text-slate-600 underline hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white cursor-pointer"
+                          >
+                            Edit Fee
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Delivery Mode & Session Format for THIS Programme */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                            Delivery Mode
+                          </label>
+                          <select
+                            value={cfg.deliveryType}
+                            onChange={(e) => {
+                              const nextMode = e.target.value as ProgramDeliveryOption;
+                              updateProgrammeConfig(prog.programId, (prev) => ({
+                                ...prev,
+                                deliveryType: nextMode,
+                              }));
+                            }}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                          >
+                            <option value="PRIVATE_MENTORSHIP">Private 1-on-1 Mentorship</option>
+                            <option value="PUBLIC_GROUP">Group Cohort Class</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                            Session Format
+                          </label>
+                          <select
+                            value={cfg.sessionFormat}
+                            onChange={(e) =>
+                              updateProgrammeConfig(prog.programId, (prev) => ({
+                                ...prev,
+                                sessionFormat: e.target.value as 'ONLINE' | 'PHYSICAL' | 'HYBRID',
+                              }))
+                            }
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                          >
+                            <option value="ONLINE">Online Live Sessions</option>
+                            <option value="PHYSICAL">Physical / In-Person</option>
+                            <option value="HYBRID">Hybrid</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      {/* Assigned Tutors for THIS Programme */}
+                      <div className="space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <span className="text-xs font-semibold text-slate-800 dark:text-zinc-200">
+                              Tutors for {prog.title} ({tutorAssignments.length})
+                            </span>
+                            <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                              {cfg.deliveryType === 'PRIVATE_MENTORSHIP'
+                                ? 'Assign one tutor or add a co-tutor to split this programme’s payout by fixed Naira or % of what the parent pays.'
+                                : 'Assign tutor(s) with roster & classroom access. Group cohort revenue uses programme-level splits.'}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateProgrammeConfig(prog.programId, (prev) => ({
+                                ...prev,
+                                tutorRows: [...prev.tutorRows, createEmptyTutorRow()],
+                              }))
+                            }
+                            disabled={tutors.length > 0 && cfg.tutorRows.length >= tutors.length}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
+                          >
+                            <Plus size={13} /> Add Another Tutor
+                          </button>
+                        </div>
+
+                        <div className="space-y-2">
+                          {cfg.tutorRows.map((row, idx) => {
+                            const selectedElsewhere = new Set(
+                              cfg.tutorRows
+                                .filter((_, i) => i !== idx)
+                                .map((r) => r.tutorId.trim())
+                                .filter(Boolean)
+                            );
+                            const rowResolvedNaira = resolveEffectiveTutorPayoutRate(
+                              {
+                                payoutBasis: row.payoutBasis,
+                                payoutPercentage:
+                                  row.payoutBasis === 'PERCENTAGE_OF_PROGRAMME_FEE'
+                                    ? Number(row.payoutPercentage || 0)
+                                    : null,
+                                payoutRate: Number(row.payoutRate || 0),
+                              },
+                              effectiveAgreedFee
+                            );
+                            const rowResolvedPct =
+                              effectiveAgreedFee > 0 && rowResolvedNaira > 0
+                                ? Math.round((rowResolvedNaira / effectiveAgreedFee) * 1000) / 10
+                                : 0;
+
+                            return (
+                              <div
+                                key={`${prog.programId}-tutor-${idx}`}
+                                className="rounded-lg border border-slate-200 bg-[#F8FAFC] p-3 space-y-2 dark:border-zinc-800 dark:bg-zinc-900/60"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-zinc-400">
+                                    {idx === 0 ? 'Tutor 1 — Lead Tutor' : `Tutor ${idx + 1} — Co-Tutor`}
+                                  </span>
+                                  {(cfg.tutorRows.length > 1 || row.tutorId) && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateProgrammeConfig(prog.programId, (prev) => ({
+                                          ...prev,
+                                          tutorRows:
+                                            prev.tutorRows.length <= 1
+                                              ? [createEmptyTutorRow()]
+                                              : prev.tutorRows.filter((_, i) => i !== idx),
+                                        }))
+                                      }
+                                      className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-[#B91C1C] cursor-pointer"
+                                    >
+                                      <Trash2 size={12} /> {cfg.tutorRows.length > 1 ? 'Remove' : 'Clear'}
+                                    </button>
+                                  )}
+                                </div>
+
+                                <div
+                                  className={`grid grid-cols-1 gap-2.5 ${
+                                    cfg.deliveryType === 'PRIVATE_MENTORSHIP'
+                                      ? 'sm:grid-cols-12'
+                                      : 'sm:grid-cols-2'
+                                  }`}
+                                >
+                                  <div className={cfg.deliveryType === 'PRIVATE_MENTORSHIP' ? 'sm:col-span-4' : ''}>
+                                    <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                                      Tutor
+                                    </label>
+                                    <select
+                                      value={row.tutorId}
+                                      onChange={(e) =>
+                                        updateProgrammeConfig(prog.programId, (prev) => ({
+                                          ...prev,
+                                          tutorRows: prev.tutorRows.map((item, i) =>
+                                            i === idx ? { ...item, tutorId: e.target.value } : item
+                                          ),
+                                        }))
+                                      }
+                                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                                    >
+                                      <option value="">Unassigned (assign later)</option>
+                                      {tutors
+                                        .filter((t) => !selectedElsewhere.has(t.id) || t.id === row.tutorId)
+                                        .map((t) => (
+                                          <option key={t.id} value={t.id}>
+                                            {t.name} {t.email ? `(${t.email})` : ''}
+                                          </option>
+                                        ))}
+                                    </select>
+                                  </div>
+
+                                  <div className={cfg.deliveryType === 'PRIVATE_MENTORSHIP' ? 'sm:col-span-3' : ''}>
+                                    <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                                      Role / Focus (Optional)
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={row.roleLabel}
+                                      onChange={(e) =>
+                                        updateProgrammeConfig(prog.programId, (prev) => ({
+                                          ...prev,
+                                          tutorRows: prev.tutorRows.map((item, i) =>
+                                            i === idx ? { ...item, roleLabel: e.target.value } : item
+                                          ),
+                                        }))
+                                      }
+                                      placeholder={idx === 0 ? 'e.g. Lead' : 'e.g. Practical'}
+                                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                                    />
+                                  </div>
+
+                                  {cfg.deliveryType === 'PRIVATE_MENTORSHIP' && (
+                                    <>
+                                      <div className="sm:col-span-2">
+                                        <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                                          Basis
+                                        </label>
+                                        <select
+                                          value={row.payoutBasis}
+                                          onChange={(e) => {
+                                            const nextBasis = e.target.value as TutorPayoutBasis;
+                                            updateProgrammeConfig(prog.programId, (prev) => ({
+                                              ...prev,
+                                              tutorRows: prev.tutorRows.map((item, i) => {
+                                                if (i !== idx) return item;
+                                                if (nextBasis === 'PERCENTAGE_OF_PROGRAMME_FEE') {
+                                                  const derivedPct =
+                                                    effectiveAgreedFee > 0 && Number(item.payoutRate || 0) > 0
+                                                      ? String(
+                                                          Math.min(
+                                                            100,
+                                                            Math.round(
+                                                              (Number(item.payoutRate) / effectiveAgreedFee) * 1000
+                                                            ) / 10
+                                                          )
+                                                        )
+                                                      : item.payoutPercentage;
+                                                  return {
+                                                    ...item,
+                                                    payoutBasis: nextBasis,
+                                                    payoutPercentage: derivedPct,
+                                                  };
+                                                }
+                                                const derivedNaira =
+                                                  effectiveAgreedFee > 0 && Number(item.payoutPercentage || 0) > 0
+                                                    ? String(
+                                                        Math.round(
+                                                          (effectiveAgreedFee * Number(item.payoutPercentage)) / 100
+                                                        )
+                                                      )
+                                                    : item.payoutRate;
+                                                return {
+                                                  ...item,
+                                                  payoutBasis: nextBasis,
+                                                  payoutRate: derivedNaira,
+                                                };
+                                              }),
+                                            }));
+                                          }}
+                                          className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs text-slate-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                                        >
+                                          <option value="FIXED_AMOUNT">Fixed ₦</option>
+                                          <option value="PERCENTAGE_OF_PROGRAMME_FEE">% of Fee</option>
+                                        </select>
+                                      </div>
+
+                                      <div className="sm:col-span-3">
+                                        <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                                          {row.payoutBasis === 'PERCENTAGE_OF_PROGRAMME_FEE'
+                                            ? '% of Parent Fee'
+                                            : `Payout (₦ / ${billingCycle})`}
+                                        </label>
+                                        {row.payoutBasis === 'PERCENTAGE_OF_PROGRAMME_FEE' ? (
+                                          <input
+                                            type="number"
+                                            min={0}
+                                            max={100}
+                                            step={1}
+                                            value={row.payoutPercentage}
+                                            onChange={(e) =>
+                                              updateProgrammeConfig(prog.programId, (prev) => ({
+                                                ...prev,
+                                                tutorRows: prev.tutorRows.map((item, i) =>
+                                                  i === idx
+                                                    ? { ...item, payoutPercentage: e.target.value }
+                                                    : item
+                                                ),
+                                              }))
+                                            }
+                                            placeholder="e.g. 50"
+                                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono tabular-nums text-slate-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                                          />
+                                        ) : (
+                                          <input
+                                            type="number"
+                                            min={0}
+                                            step={500}
+                                            value={row.payoutRate}
+                                            onChange={(e) =>
+                                              updateProgrammeConfig(prog.programId, (prev) => ({
+                                                ...prev,
+                                                tutorRows: prev.tutorRows.map((item, i) =>
+                                                  i === idx ? { ...item, payoutRate: e.target.value } : item
+                                                ),
+                                              }))
+                                            }
+                                            placeholder="e.g. 15000"
+                                            className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-mono tabular-nums text-slate-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                                          />
+                                        )}
+                                        {effectiveAgreedFee > 0 && rowResolvedNaira > 0 && (
+                                          <div className="mt-1 text-[10px] tabular-nums text-slate-500 dark:text-zinc-400">
+                                            {row.payoutBasis === 'PERCENTAGE_OF_PROGRAMME_FEE'
+                                              ? `= ${formatNaira(rowResolvedNaira)} / ${billingCycle}`
+                                              : `= ${rowResolvedPct}% of ${formatNaira(effectiveAgreedFee)}`}
+                                          </div>
+                                        )}
+                                      </div>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Per-Programme Financial Breakdown Footer */}
+                      {cfg.deliveryType === 'PRIVATE_MENTORSHIP' ? (
+                        <div
+                          className={`rounded-lg border px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                            exceedsParentFee
+                              ? 'border-red-300 bg-red-50/70 text-[#B91C1C] dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300'
+                              : 'border-slate-200 bg-[#F8FAFC] text-slate-600 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-400'
+                          }`}
+                        >
+                          <span className="tabular-nums">
+                            Parent Pays:{' '}
+                            <strong className="text-slate-900 dark:text-white">
+                              {formatNaira(effectiveAgreedFee)}
+                            </strong>{' '}
+                            · Tutor Payout{tutorAssignments.length > 1 ? 's' : ''}:{' '}
+                            <strong className="text-slate-900 dark:text-white">
+                              {formatNaira(combinedTutorPayout)}
+                            </strong>
+                            {effectiveAgreedFee > 0 ? ` (${payoutPercentOfFee}%)` : ''} · Platform Retains:{' '}
+                            <strong className="text-slate-900 dark:text-white">
+                              {formatNaira(platformRetained)}
+                            </strong>
+                          </span>
+                          {exceedsParentFee && (
+                            <span className="font-semibold">
+                              Exceeds what parent pays for {prog.title} ({formatNaira(effectiveAgreedFee)})
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="rounded-lg border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-[11px] text-slate-600 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-400">
+                          Public Group Cohort: payments for <strong>{prog.title}</strong> follow the programme-level group percentage split in Programs &amp; Courses.
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
               )}
             </div>
           )}
         </div>
       )}
 
-      {/* STEP 5 — BILLING SCHEDULE */}
-      {step === 5 && (
+      {/* STEP 4 — BILLING SCHEDULE */}
+      {step === 4 && (
         <div className="space-y-4">
           <div>
             <h4 className="text-sm font-semibold text-[#14284B] dark:text-white">
@@ -1478,90 +2020,114 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
         </div>
       )}
 
-      {/* STEP 6 — REVIEW & SAVE */}
-      {step === 6 && (
-        <div className="space-y-3">
-          <h4 className="text-sm font-semibold text-[#14284B] dark:text-white">
-            Review &amp; Save Configuration
-          </h4>
-          <div className="rounded-lg border border-slate-200 bg-[#F8FAFC] p-4 dark:border-zinc-800 dark:bg-zinc-900/50">
-            <dl className="grid grid-cols-1 sm:grid-cols-2 gap-y-2.5 gap-x-4 text-xs">
-              <div>
-                <dt className="text-slate-500 dark:text-zinc-400">Student</dt>
-                <dd className="font-semibold text-slate-900 dark:text-white">{student.fullName}</dd>
+      {/* STEP 5 — REVIEW & SAVE */}
+      {step === 5 && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-sm font-semibold text-[#14284B] dark:text-white">
+                Review &amp; Save Configuration
+              </h4>
+              <p className="text-xs text-slate-500 dark:text-zinc-400">
+                {student.fullName} · {billingCycle} · Next due: {nextDueDate || 'Not configured'}
+              </p>
+            </div>
+            <div className="text-right">
+              <div className="text-[11px] text-slate-500 dark:text-zinc-400">Total Parent Tuition</div>
+              <div className="text-sm font-semibold tabular-nums text-[#14284B] dark:text-white">
+                {formatNaira(totalParentCycleFee)} / {billingCycle}
               </div>
-              <div>
-                <dt className="text-slate-500 dark:text-zinc-400">Enrolled Programme / Pathway</dt>
-                <dd className="font-medium text-slate-900 dark:text-white">
-                  {seriesBilling.primarySeriesPathway?.seriesTitle
-                    ? `${seriesBilling.primarySeriesPathway.seriesTitle} (${seriesBilling.primarySeriesPathway.totalStages} stages)`
-                    : selectedProgramIds.length > 0
-                      ? selectedProgramIds.map((id) => programsMap.get(id)?.title || id).join(', ')
-                      : 'Cleared / Pending Confirmation'}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-slate-500 dark:text-zinc-400">Current Billable Stage</dt>
-                <dd className="font-semibold text-[#14284B] dark:text-white">
-                  {seriesBilling.primaryBillableStage?.title || primaryProgram?.title || 'Not configured'}
-                </dd>
-              </div>
-              {seriesBilling.primarySeriesPathway?.nextStage && (
-                <div>
-                  <dt className="text-slate-500 dark:text-zinc-400">Next Scheduled Stage</dt>
-                  <dd className="font-medium text-slate-900 dark:text-white">
-                    {seriesBilling.primarySeriesPathway.nextStage.title} (
-                    {formatNaira(seriesBilling.primarySeriesPathway.nextStage.fee)}) ·{' '}
-                    {autoAdvanceToNextStage ? 'Auto-advance on' : 'Manual advance'}
-                  </dd>
-                </div>
-              )}
-              {seriesBilling.allCompletedStageIds.length > 0 && (
-                <div className="sm:col-span-2">
-                  <dt className="text-slate-500 dark:text-zinc-400">Completed Levels (Excluded from Billing)</dt>
-                  <dd className="font-medium text-emerald-700 dark:text-emerald-400">
-                    {seriesBilling.allCompletedStageIds
-                      .map((pid) => programsMap.get(pid)?.title || pid)
-                      .join(', ')}
-                  </dd>
-                </div>
-              )}
-              <div>
-                <dt className="text-slate-500 dark:text-zinc-400">
-                  Teaching Mode &amp; {resolvedTutorAssignments.length > 1 ? 'Tutors' : 'Tutor'}
-                </dt>
-                <dd className="font-medium text-slate-900 dark:text-white">
-                  {deliveryType === 'PRIVATE_MENTORSHIP' ? 'Private 1-on-1' : 'Group Cohort'} ({sessionFormat})
-                  {resolvedTutorNamesDisplay ? ` · ${resolvedTutorNamesDisplay}` : ' · Unassigned'}
-                  {deliveryType === 'PRIVATE_MENTORSHIP' && combinedTutorPayoutRate > 0
-                    ? ` (${formatNaira(combinedTutorPayoutRate)}/cycle)`
-                    : ''}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-slate-500 dark:text-zinc-400">Billing Responsibility</dt>
-                <dd className="font-semibold text-[#14284B] dark:text-white">
-                  {billingSource === 'SCHOOL_FUNDED'
-                    ? 'School-Funded'
-                    : billingSource === 'COMPLIMENTARY'
-                      ? 'Complimentary'
-                      : 'Parent-Funded'}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-slate-500 dark:text-zinc-400">Agreed Tuition (Current Stage)</dt>
-                <dd className="font-semibold tabular-nums text-slate-900 dark:text-white">
-                  {billingSource === 'PARENT_FUNDED' ? formatNaira(effectiveAgreedFee) : '₦0 (Non-parent billed)'}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-slate-500 dark:text-zinc-400">Cycle &amp; Next Due</dt>
-                <dd className="font-medium text-slate-900 dark:text-white">
-                  {billingCycle} · {nextDueDate || 'Schedule not configured'}
-                </dd>
-              </div>
-            </dl>
+            </div>
           </div>
+
+          <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-zinc-800">
+            <table className="min-w-full divide-y divide-slate-200 text-xs dark:divide-zinc-800">
+              <thead className="bg-[#F8FAFC] dark:bg-zinc-900/60">
+                <tr className="text-left text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                  <th className="px-3 py-2">Programme</th>
+                  <th className="px-3 py-2">Payer &amp; Mode</th>
+                  <th className="px-3 py-2 text-right">Parent Pays</th>
+                  <th className="px-3 py-2">Assigned Tutor(s) &amp; Payout</th>
+                  <th className="px-3 py-2 text-right">Platform Retains</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-zinc-800">
+                {resolvedProgrammes.map(
+                  ({
+                    prog,
+                    cfg,
+                    effectiveAgreedFee,
+                    tutorAssignments,
+                    platformRetained,
+                  }) => (
+                    <tr key={prog.programId}>
+                      <td className="px-3 py-2.5">
+                        <div className="font-semibold text-slate-900 dark:text-white">{prog.title}</div>
+                        {prog.isMultiStageSeries && prog.seriesTitle && (
+                          <div className="text-[10px] text-slate-500 dark:text-zinc-400">
+                            {prog.seriesTitle} · Stage {prog.stageOrder}/{prog.totalStages}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-slate-700 dark:text-zinc-300">
+                        <div>
+                          {cfg.billingSource === 'SCHOOL_FUNDED'
+                            ? 'School-Funded'
+                            : cfg.billingSource === 'COMPLIMENTARY'
+                              ? 'Complimentary'
+                              : 'Parent-Funded'}
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-zinc-400">
+                          {cfg.deliveryType === 'PRIVATE_MENTORSHIP' ? 'Private 1-on-1' : 'Group Cohort'} ({cfg.sessionFormat})
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-slate-900 dark:text-white">
+                        {cfg.billingSource === 'PARENT_FUNDED' ? formatNaira(effectiveAgreedFee) : '₦0'}
+                      </td>
+                      <td className="px-3 py-2.5 text-slate-700 dark:text-zinc-300">
+                        {tutorAssignments.length === 0 ? (
+                          <span className="text-slate-400">Unassigned</span>
+                        ) : (
+                          <div className="space-y-0.5">
+                            {tutorAssignments.map((t) => (
+                              <div key={t.tutorId} className="tabular-nums">
+                                <span className="font-medium text-slate-900 dark:text-white">
+                                  {t.tutorName}
+                                </span>
+                                {t.roleLabel ? ` (${t.roleLabel})` : ''}
+                                {cfg.deliveryType === 'PRIVATE_MENTORSHIP' && t.payoutRate > 0 ? (
+                                  <span className="text-slate-500 dark:text-zinc-400">
+                                    {' '}— {formatNaira(t.payoutRate)}
+                                    {t.payoutBasis === 'PERCENTAGE_OF_PROGRAMME_FEE' && t.payoutPercentage
+                                      ? ` (${t.payoutPercentage}%)`
+                                      : ''}
+                                  </span>
+                                ) : null}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-right tabular-nums text-slate-700 dark:text-zinc-300">
+                        {cfg.deliveryType === 'PRIVATE_MENTORSHIP' && cfg.billingSource === 'PARENT_FUNDED'
+                          ? formatNaira(platformRetained)
+                          : '—'}
+                      </td>
+                    </tr>
+                  )
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {seriesBilling.allCompletedStageIds.length > 0 && (
+            <div className="rounded-lg border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-emerald-700 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-emerald-400">
+              Completed levels excluded from billing:{' '}
+              {seriesBilling.allCompletedStageIds
+                .map((pid) => programsMap.get(pid)?.title || pid)
+                .join(', ')}
+            </div>
+          )}
 
           <AdminStudentTimeZoneControl
             studentId={student.id}
@@ -1594,10 +2160,10 @@ export const StudentProgrammeSetup: React.FC<StudentProgrammeSetupProps> = ({
               <ChevronLeft size={14} /> Back
             </button>
           )}
-          {step < 6 ? (
+          {step < STEPS.length ? (
             <button
               type="button"
-              onClick={() => setStep((s) => Math.min(6, s + 1))}
+              onClick={() => setStep((s) => Math.min(STEPS.length, s + 1))}
               className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200 cursor-pointer"
             >
               Continue <ChevronRight size={14} />

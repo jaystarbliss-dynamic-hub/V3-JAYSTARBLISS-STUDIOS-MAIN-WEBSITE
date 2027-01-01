@@ -318,12 +318,33 @@ export interface CreatorEngineConfig {
   starterArcadeConfig: ArcadeEngineConfig;
 }
 
+export type CurriculumTierId = 'core_foundation' | 'expedition' | 'mastery';
+
+export type StudentIndependenceLevel =
+  | 'guided'
+  | 'scaffolded'
+  | 'independent'
+  | 'autonomous_project';
+
+export type ProblemSolvingFocus =
+  | 'comprehension'
+  | 'application'
+  | 'transfer'
+  | 'optimisation'
+  | 'debugging'
+  | 'synthesis';
+
 export interface CurriculumActDefinition {
   id: string;
   worldNumber: number;
   actNumber: number;
   title: string;
   summary: string;
+  learningObjective?: string;
+  conceptsIntroduced?: string[];
+  conceptsReinforced?: string[];
+  practicalApplication?: string;
+  educationalFocus?: string;
   levelStart: number;
   levelEnd: number;
   milestoneKind: MilestoneKind;
@@ -504,11 +525,18 @@ export interface CurriculumChapterDefinition {
   id: string;
   worldNumber: number;
   chapterNumber: number;
+  curriculumTier?: CurriculumTierId;
+  tierPurpose?: string;
   title: string;
   summary: string;
   learningObjective: string;
+  practicalApplication?: string;
+  independenceLevel?: StudentIndependenceLevel;
+  problemSolvingFocus?: ProblemSolvingFocus;
   conceptsIntroduced: string[];
   conceptsReinforced: string[];
+  prerequisiteWorlds?: number[];
+  documentedReinforcementReason?: string;
   archetypes: ChallengeArchetypeId[];
   slotStart: number;
   slotEnd: number;
@@ -566,10 +594,12 @@ export interface CodingLabLevelDefinition {
   /** Global slot index 1..3000 across the 10-world curriculum architecture. */
   globalLevelNumber: number;
   /**
-   * Contiguous 1-based published learning milestone index (1..1000 across published playable levels).
-   * Drives progressive text coding activation starting around milestone 100.
+   * Contiguous 1-based published learning milestone index (1..3000 across all 10 published worlds).
+   * Drives progressive text coding activation starting at milestone 100.
    */
   curriculumSequenceNumber?: number;
+  /** Curriculum tier within each 300-level world: Core Foundation (1–100), Expedition (101–200), Mastery (201–300). */
+  curriculumTier?: CurriculumTierId;
   /** Data-driven programming mode governing visual, code-reveal, and guided/independent text UX. */
   programmingMode?: ProgrammingMode;
   /** Core programming concept spotlighted when revealing or writing text code. */
@@ -585,7 +615,7 @@ export interface CodingLabLevelDefinition {
   gameType: CodingLabGameTypeId;
   /** Gameplay engine powering this level (defaults to 'navigation' for legacy definitions). */
   engineType?: CodingLabEngineType;
-  /** Connected 5-Act curriculum structure within each 100-level world (1..5). */
+  /** Connected 5-Act curriculum structure within each 300-level world (1..5; 60 levels per Act). */
   actNumber?: number;
   actTitle?: string;
   actPhase?: ActPhaseId;
@@ -609,8 +639,15 @@ export interface CodingLabLevelDefinition {
   ageBands: AgeBandId[];
   gradeBands: string[];
   learningObjective: string;
+  /** Concrete real-world or domain application context distinguishing transfer & mastery tasks. */
+  practicalApplication?: string;
+  /** Expected degree of learner independence on this mission. */
+  independenceLevel?: StudentIndependenceLevel;
+  /** Primary cognitive problem-solving focus of this challenge. */
+  problemSolvingFocus?: ProblemSolvingFocus;
   concepts: string[];
   conceptsTaught?: string[];
+  conceptsReinforced?: string[];
   conceptsAssessed?: string[];
   theme: WorldThemeId;
   defaultHero: HeroStyleId;
@@ -984,12 +1021,90 @@ export interface SolvabilityReport {
   referenceSolutionPassed?: boolean;
 }
 
+export type RepetitionClassification =
+  | 'distinct'
+  | 'useful_reinforcement'
+  | 'useful_transfer'
+  | 'unnecessary_repetition';
+
+export interface ChallengeSimilarityDimensions {
+  learningObjective: number;
+  conceptsIntroduced: number;
+  conceptsReinforced: number;
+  requiredBlocks: number;
+  mechanics: number;
+  structure: number;
+  problemSolving: number;
+  independence: number;
+  expectedSolution: number;
+  practicalApplication: number;
+}
+
 export interface SimilarityFlag {
   levelAId: string;
   levelBId: string;
   similarityScore: number;
   reasons: string[];
   adjacent: boolean;
+  classification?: RepetitionClassification;
+  dimensions?: ChallengeSimilarityDimensions;
+  scope?: 'intra_chapter' | 'cross_chapter' | 'cross_tier' | 'cross_world';
+}
+
+export interface GlobalRepetitionAuditFinding {
+  kind:
+    | 'exact_duplicate_challenge'
+    | 'near_identical_challenge'
+    | 'repeated_learning_objective'
+    | 'cosmetic_mechanic_repeat'
+    | 'false_new_concept_claim'
+    | 'shallow_difficulty_bump'
+    | 'tier_overlap'
+    | 'useful_reinforcement'
+    | 'useful_transfer';
+  classification: RepetitionClassification;
+  worldNumber: number;
+  chapterIds: string[];
+  levelIds: string[];
+  score?: number;
+  diagnostic: string;
+}
+
+export interface GlobalRepetitionAuditReport {
+  thresholds: {
+    adjacentSimilarity: number;
+    intraChapterSimilarity: number;
+    crossChapterSimilarity: number;
+    crossTierSimilarity: number;
+    learningObjectiveOverlap: number;
+  };
+  totals: {
+    pairsScanned: number;
+    exactDuplicates: number;
+    nearIdenticalCrossChapter: number;
+    repeatedChapterObjectives: number;
+    falseNewConceptClaims: number;
+    cosmeticMechanicRepeats: number;
+    shallowDifficultyBumps: number;
+    excessiveTierOverlap: number;
+    usefulReinforcementCount: number;
+    usefulTransferCount: number;
+    unnecessaryRepetitionCount: number;
+  };
+  tierProgressionByWorld: Array<{
+    worldNumber: number;
+    coreAvgComplexity: number;
+    expeditionAvgComplexity: number;
+    masteryAvgComplexity: number;
+    distinctChapterObjectives: number;
+    totalChapters: number;
+    independenceAdvancesAcrossTiers: boolean;
+    passedTierDistinction: boolean;
+  }>;
+  usefulReinforcement: GlobalRepetitionAuditFinding[];
+  usefulTransfer: GlobalRepetitionAuditFinding[];
+  unnecessaryRepetition: GlobalRepetitionAuditFinding[];
+  passedGlobalRepetitionAudit: boolean;
 }
 
 export interface CurriculumCapacitySummary {
@@ -1033,6 +1148,7 @@ export interface CurriculumQualityReport {
   unsolvableChallenges: string[];
   progressionWarnings: string[];
   tierDistribution: Record<DifficultyTier, number>;
+  globalRepetitionAudit?: GlobalRepetitionAuditReport;
   passedAllQualityGates: boolean;
 }
 

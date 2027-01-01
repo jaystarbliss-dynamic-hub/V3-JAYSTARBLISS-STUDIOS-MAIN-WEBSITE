@@ -1451,10 +1451,16 @@ service cloud.firestore {
         isAuth() && (
           resource.data.get('studentUid', '') == request.auth.uid ||
           resource.data.get('parentId', '') == request.auth.uid ||
-          resource.data.get('parentUid', '') == request.auth.uid
+          resource.data.get('parentUid', '') == request.auth.uid ||
+          (isStaffOrTutor() && (
+            resource.data.get('tutorId', '') == request.auth.uid ||
+            resource.data.get('assignedTutorId', '') == request.auth.uid ||
+            request.auth.uid in resource.data.get('assignedTutorIds', [])
+          ))
         )
       );
-      allow create: if isAuth() &&
+      allow create: if isAnyAdmin() || (
+        isAuth() &&
         request.resource.data.get('studentUid', '') == request.auth.uid &&
         request.resource.data.get('enrollmentStatus', '') == 'PENDING_ADMIN_REVIEW' &&
         request.resource.data.get('paymentStatus', '') == 'UNPAID' &&
@@ -1468,7 +1474,8 @@ service cloud.firestore {
         (!('subscriptionId' in request.resource.data) || request.resource.data.subscriptionId == null) &&
         (!('subscriptionStatus' in request.resource.data) || request.resource.data.subscriptionStatus == null) &&
         (!('paystackPlanCode' in request.resource.data) || request.resource.data.paystackPlanCode == null) &&
-        (!('paystackSubscriptionCode' in request.resource.data) || request.resource.data.paystackSubscriptionCode == null);
+        (!('paystackSubscriptionCode' in request.resource.data) || request.resource.data.paystackSubscriptionCode == null)
+      );
       allow update, delete: if isAnyAdmin();
     }
     match /invoices/{invoiceId} {

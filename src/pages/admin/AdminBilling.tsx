@@ -667,6 +667,51 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
             existing.feeSource = feeSummary.feeSource;
             existing.isCustomAgreement = feeSummary.isCustomAgreement;
           }
+          if (Array.isArray(item.enrolledPrograms) && item.enrolledPrograms.length > 0) {
+            const incomingSummary = item.enrolledPrograms
+              .filter(
+                (ep: any) =>
+                  ep &&
+                  typeof ep === 'object' &&
+                  String(ep.programId || ep.id || '').trim() &&
+                  !['COMPLETED', 'CANCELLED', 'ARCHIVED'].includes(
+                    String(ep.status || ep.enrollmentStatus || '').toUpperCase()
+                  )
+              )
+              .map((ep: any) => {
+                const epTutors = Array.isArray(ep.privateTutorAssignments)
+                  ? ep.privateTutorAssignments
+                  : [];
+                const epTutorDisplay =
+                  epTutors.length > 0
+                    ? epTutors
+                        .map((entry: any) => String(entry?.tutorName || '').trim())
+                        .filter(Boolean)
+                        .join(', ')
+                    : String(ep.tutorName || ep.assignedTutorName || '').trim();
+                const epFee = Number(
+                  ep.agreedFee ?? ep.parentAgreedFee ?? ep.tuitionFee ?? ep.fee ?? 0
+                );
+                return {
+                  programId: String(ep.programId || ep.id || '').trim(),
+                  programName:
+                    String(ep.programTitle || ep.programName || ep.title || '').trim() ||
+                    'Programme',
+                  agreedFee: Number.isFinite(epFee) && epFee >= 0 ? epFee : 0,
+                  tutorName: epTutorDisplay || 'Unassigned',
+                  tutorPayoutRate: Number(ep.tutorPayoutRate || 0),
+                  deliveryType: ep.deliveryType || ep.teachingMode || undefined,
+                  privateTutorAssignments: epTutors.length > 0 ? epTutors : undefined,
+                };
+              });
+            if (incomingSummary.length > (existing.enrolledProgramsSummary?.length || 0)) {
+              existing.enrolledProgramsSummary = incomingSummary;
+              if (!existing.isSchoolStudent && incomingSummary.length > 1) {
+                const combinedFee = incomingSummary.reduce((sum: number, p: any) => sum + (p.agreedFee || 0), 0);
+                if (combinedFee > 0) existing.amount = combinedFee;
+              }
+            }
+          }
           return;
         }
 
@@ -694,6 +739,51 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
             ? 'EXEMPT'
             : rawPayStatus || (paidAmt > 0 && remBal > 0 ? 'PARTIALLY_PAID' : paidAmt > 0 && remBal === 0 ? 'PAID' : 'UNPAID');
 
+        const structuredEnrolledSummary = Array.isArray(item.enrolledPrograms)
+          ? item.enrolledPrograms
+              .filter(
+                (ep: any) =>
+                  ep &&
+                  typeof ep === 'object' &&
+                  String(ep.programId || ep.id || '').trim() &&
+                  !['COMPLETED', 'CANCELLED', 'ARCHIVED'].includes(
+                    String(ep.status || ep.enrollmentStatus || '').toUpperCase()
+                  )
+              )
+              .map((ep: any) => {
+                const epTutors = Array.isArray(ep.privateTutorAssignments)
+                  ? ep.privateTutorAssignments
+                  : [];
+                const epTutorDisplay =
+                  epTutors.length > 0
+                    ? epTutors
+                        .map((entry: any) => String(entry?.tutorName || '').trim())
+                        .filter(Boolean)
+                        .join(', ')
+                    : String(ep.tutorName || ep.assignedTutorName || '').trim();
+                const epFee = Number(
+                  ep.agreedFee ?? ep.parentAgreedFee ?? ep.tuitionFee ?? ep.fee ?? 0
+                );
+                return {
+                  programId: String(ep.programId || ep.id || '').trim(),
+                  programName:
+                    String(ep.programTitle || ep.programName || ep.title || '').trim() ||
+                    'Programme',
+                  agreedFee: Number.isFinite(epFee) && epFee >= 0 ? epFee : 0,
+                  tutorName: epTutorDisplay || 'Unassigned',
+                  tutorPayoutRate: Number(ep.tutorPayoutRate || 0),
+                  deliveryType: ep.deliveryType || ep.teachingMode || undefined,
+                  privateTutorAssignments: epTutors.length > 0 ? epTutors : undefined,
+                };
+              })
+          : [];
+        const multiProgCombinedFee =
+          !isSchoolBilled && !isComplimentaryCore && structuredEnrolledSummary.length > 1
+            ? structuredEnrolledSummary.reduce((sum: number, p: any) => sum + (p.agreedFee || 0), 0)
+            : 0;
+        const effectiveRowFee =
+          multiProgCombinedFee > 0 ? multiProgCombinedFee : feeSummary.contractFee;
+
         const canonicalRecord: UnifiedParentStudent = {
           id: docId,
           source,
@@ -707,7 +797,7 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
             item.currentBillableProgramTitle || item.programTitle || item.programName || item.track || item.plan || item.courseName || item.program || item.subjects
           ),
           programId: feeSummary.programId || undefined,
-          amount: feeSummary.contractFee,
+          amount: effectiveRowFee,
           standardCatalogFee: feeSummary.standardCatalogFee,
           feeSource: feeSummary.feeSource,
           isCustomAgreement: feeSummary.isCustomAgreement,
@@ -728,6 +818,8 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
           assignedTutorIds: Array.isArray(item.assignedTutorIds)
             ? item.assignedTutorIds
             : undefined,
+          enrolledProgramsSummary:
+            structuredEnrolledSummary.length > 0 ? structuredEnrolledSummary : undefined,
           status: String(item.accountStatus || item.status || 'ACTIVE').toUpperCase(),
           paymentStatus: resolvedPayStatus,
           amountPaid: paidAmt,
@@ -3566,22 +3658,44 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
                                           </div>
                                         </div>
 
-                                        <div className="space-y-0.5 min-w-[180px]">
-                                          <span className="text-[10px] font-bold text-slate-400 uppercase">Assigned Program</span>
-                                          <div>
-                                            {child.plan ? (
-                                              <span className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 text-xs font-semibold inline-block">
-                                                {String(child.plan)}
-                                              </span>
-                                            ) : (
-                                              <span className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 text-slate-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 text-xs font-medium inline-block">
-                                                {child.isSchoolStudent ? 'School Programme' : 'No Current Plan'}
-                                              </span>
-                                            )}
-                                          </div>
-                                          <div className="text-[10px] text-slate-400 capitalize">
-                                            {child.teachingMode || (child.isSchoolStudent ? 'School Programme' : 'Public Group Class')} • {child.cycle || (child.isSchoolStudent ? 'Termly' : 'Monthly')}
-                                          </div>
+                                        <div className="space-y-1 min-w-[200px]">
+                                          <span className="text-[10px] font-bold text-slate-400 uppercase">
+                                            {child.enrolledProgramsSummary && child.enrolledProgramsSummary.length > 1
+                                              ? `Assigned Programmes (${child.enrolledProgramsSummary.length})`
+                                              : 'Assigned Program'}
+                                          </span>
+                                          {child.enrolledProgramsSummary && child.enrolledProgramsSummary.length > 1 ? (
+                                            <div className="space-y-1">
+                                              {child.enrolledProgramsSummary.map((progItem) => (
+                                                <div
+                                                  key={progItem.programId}
+                                                  className="text-xs text-slate-800 dark:text-zinc-100 leading-snug"
+                                                >
+                                                  <span className="font-semibold">{progItem.programName}</span>
+                                                  <span className="text-[11px] text-slate-500 dark:text-zinc-400">
+                                                    {' '}· {formatNaira(progItem.agreedFee)} · {progItem.tutorName}
+                                                  </span>
+                                                </div>
+                                              ))}
+                                            </div>
+                                          ) : (
+                                            <>
+                                              <div>
+                                                {child.plan ? (
+                                                  <span className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 text-xs font-semibold inline-block">
+                                                    {String(child.plan)}
+                                                  </span>
+                                                ) : (
+                                                  <span className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 text-slate-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 text-xs font-medium inline-block">
+                                                    {child.isSchoolStudent ? 'School Programme' : 'No Current Plan'}
+                                                  </span>
+                                                )}
+                                              </div>
+                                              <div className="text-[10px] text-slate-400 capitalize">
+                                                {child.teachingMode || (child.isSchoolStudent ? 'School Programme' : 'Public Group Class')} • {child.cycle || (child.isSchoolStudent ? 'Termly' : 'Monthly')}
+                                              </div>
+                                            </>
+                                          )}
                                         </div>
 
                                         <div className="space-y-0.5 min-w-[140px]">
@@ -3597,7 +3711,13 @@ const AdminBilling: React.FC<AdminBillingProps> = ({ initialView = 'hub' }) => {
                                               <>
                                                 <span>{formatNaira(childFee)}</span>
                                                 <span className="font-sans text-[10px] font-medium px-1.5 py-0.5 rounded border border-slate-200 bg-white text-slate-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400">
-                                                  {child.feeSource === 'CATALOG_DEFAULT' ? 'Original fee' : child.isCustomAgreement ? 'Custom fee' : 'Configured'}
+                                                  {child.enrolledProgramsSummary && child.enrolledProgramsSummary.length > 1
+                                                    ? `${child.enrolledProgramsSummary.length} programmes`
+                                                    : child.feeSource === 'CATALOG_DEFAULT'
+                                                      ? 'Original fee'
+                                                      : child.isCustomAgreement
+                                                        ? 'Custom fee'
+                                                        : 'Configured'}
                                                 </span>
                                               </>
                                             ) : (

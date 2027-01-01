@@ -8,11 +8,11 @@ import {
   CreditCard,
   ExternalLink,
   GraduationCap,
+  KeyRound,
   Loader2,
   Lock,
   Receipt,
   RefreshCw,
-  School,
   ShieldAlert,
   SlidersHorizontal,
   Square,
@@ -23,6 +23,7 @@ import {
 import { billingPost, formatNaira } from '../../lib/billing';
 import { useToast } from '../../contexts/ToastContext';
 import { triggerEntitlementRefresh } from '../../contexts/SubscriptionEntitlementContext';
+import { ParentTempAccessModal } from './billing/ParentTempAccessModal';
 
 export interface AccountDrawerTarget {
   accountType: 'PARENT' | 'PARENT_CHILD' | 'INDIVIDUAL_STUDENT' | 'SCHOOL' | string;
@@ -94,6 +95,9 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
   const [draftBillingSource, setDraftBillingSource] = useState<'SCHOOL_FUNDED' | 'PARENT_FUNDED' | 'COMPLIMENTARY'>('PARENT_FUNDED');
   const [draftFeeAmount, setDraftFeeAmount] = useState<string>('');
   const [savingPayer, setSavingPayer] = useState(false);
+
+  // Temporary parent portal access modal
+  const [tempAccessOpen, setTempAccessOpen] = useState(false);
 
   const loadDetails = useCallback(async () => {
     if (!open || !target) return;
@@ -398,20 +402,20 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
     <div className="fixed inset-0 z-[70] flex justify-end bg-slate-950/50 backdrop-blur-[2px]">
       <div className="w-full max-w-3xl bg-white dark:bg-[#0B1120] h-full shadow-2xl border-l border-slate-200 dark:border-slate-800 flex flex-col">
         {/* Drawer Header */}
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 flex items-start justify-between gap-3 shrink-0">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-900/80 flex items-start justify-between gap-3 shrink-0">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-[#14284B] text-white dark:bg-white dark:text-[#14284B]">
-                {isParent ? <Users size={11} /> : isSchool ? <Building2 size={11} /> : <GraduationCap size={11} />}
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                {isParent ? <Users size={12} /> : isSchool ? <Building2 size={12} /> : <GraduationCap size={12} />}
                 {isParent ? 'Parent Account' : isSchool ? 'School Account' : 'Student Account'}
               </span>
               {activeRestrictions.length > 0 && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-[#B91C1C] text-white">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wider bg-[#B91C1C] text-white">
                   <ShieldAlert size={11} /> {activeRestrictions.length} Active {activeRestrictions.length === 1 ? 'Restriction' : 'Restrictions'}
                 </span>
               )}
             </div>
-            <h2 className="text-lg font-black text-[#14284B] dark:text-white mt-1 truncate">
+            <h2 className="text-lg font-bold text-[#1E293B] dark:text-white mt-1 truncate">
               {details?.account?.name || target.accountName}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
@@ -454,7 +458,7 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
                 <button
                   type="button"
                   onClick={() => void loadDetails()}
-                  className="mt-2 text-xs font-bold underline text-[#14284B] dark:text-white cursor-pointer"
+                  className="mt-2 text-xs font-bold underline text-[#1E293B] dark:text-white cursor-pointer"
                 >
                   Try again
                 </button>
@@ -465,65 +469,83 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
               {/* Quick Summary Metrics */}
               {isParent ? (
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Parent Payable</p>
-                    <p className="text-base font-black text-[#B91C1C] tabular-nums mt-0.5">
+                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-900/60">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Parent Payable</p>
+                    <p
+                      className={`text-base font-bold tabular-nums mt-0.5 ${
+                        Number(details.summary?.totalParentPayable || 0) > 0
+                          ? 'text-[#B91C1C] dark:text-red-400'
+                          : 'text-[#1E293B] dark:text-white'
+                      }`}
+                    >
                       {formatNaira(details.summary?.totalParentPayable || 0)}
                     </p>
-                    <p className="text-[10px] text-slate-400">Excludes school-billed</p>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">Excludes school-billed</p>
                   </div>
-                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Verified Children</p>
-                    <p className="text-base font-black text-[#14284B] dark:text-white tabular-nums mt-0.5">
+                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-900/60">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Verified Children</p>
+                    <p className="text-base font-bold text-[#1E293B] dark:text-white tabular-nums mt-0.5">
                       {childrenList.length}
                     </p>
-                    <p className="text-[10px] text-slate-400">{details.summary?.eligibleChildIds?.length || 0} with dues</p>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">{details.summary?.eligibleChildIds?.length || 0} with dues</p>
                   </div>
-                  <div className="p-3.5 rounded-xl border border-blue-200 dark:border-blue-900/50 bg-blue-50/50 dark:bg-blue-950/20">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-blue-700 dark:text-blue-300">School-Sponsored</p>
-                    <p className="text-base font-black text-blue-800 dark:text-blue-200 tabular-nums mt-0.5">
+                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-900/60">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">School-Sponsored</p>
+                    <p className="text-base font-bold text-[#1E293B] dark:text-white tabular-nums mt-0.5">
                       {details.summary?.schoolSponsoredCount || 0}
                     </p>
-                    <p className="text-[10px] text-blue-600/80 dark:text-blue-300/70">Billed to school</p>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">Billed to school</p>
                   </div>
-                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Restrictions</p>
-                    <p className={`text-base font-black tabular-nums mt-0.5 ${activeRestrictions.length > 0 ? 'text-[#B91C1C]' : 'text-emerald-600'}`}>
+                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-900/60">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Restrictions</p>
+                    <p
+                      className={`text-base font-bold tabular-nums mt-0.5 ${
+                        activeRestrictions.length > 0
+                          ? 'text-[#B91C1C] dark:text-red-400'
+                          : 'text-[#1E293B] dark:text-white'
+                      }`}
+                    >
                       {activeRestrictions.length}
                     </p>
-                    <p className="text-[10px] text-slate-400">{paymentHistory.length} parent receipts</p>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">{paymentHistory.length} parent receipts</p>
                   </div>
                 </div>
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Account Status</p>
-                    <p className="text-sm font-black text-[#14284B] dark:text-white mt-1">
+                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-900/60">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Account Status</p>
+                    <p className="text-sm font-bold text-[#1E293B] dark:text-white mt-1">
                       {details.account?.billingStatus || details.account?.status || 'ACTIVE'}
                     </p>
                   </div>
-                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Active Restrictions</p>
-                    <p className={`text-base font-black tabular-nums mt-0.5 ${activeRestrictions.length > 0 ? 'text-[#B91C1C]' : 'text-emerald-600'}`}>
+                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-900/60">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Active Restrictions</p>
+                    <p
+                      className={`text-base font-bold tabular-nums mt-0.5 ${
+                        activeRestrictions.length > 0
+                          ? 'text-[#B91C1C] dark:text-red-400'
+                          : 'text-[#1E293B] dark:text-white'
+                      }`}
+                    >
                       {activeRestrictions.length}
                     </p>
                   </div>
-                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Verified Payments</p>
-                    <p className="text-base font-black text-[#14284B] dark:text-white tabular-nums mt-0.5">
+                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-900/60">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Verified Payments</p>
+                    <p className="text-base font-bold text-[#1E293B] dark:text-white tabular-nums mt-0.5">
                       {paymentHistory.length}
                     </p>
                   </div>
                 </div>
               )}
 
-              {/* Quick Restriction Action Buttons */}
+              {/* Quick Account & Restriction Action Buttons */}
               <div className="flex flex-wrap items-center gap-2">
                 {onOpenLock && (
                   <button
                     type="button"
                     onClick={() => onOpenLock(target)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-bold cursor-pointer transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold cursor-pointer transition-colors"
                   >
                     <Lock size={13} /> Apply Restriction
                   </button>
@@ -532,9 +554,18 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
                   <button
                     type="button"
                     onClick={() => onOpenManageRestrictions(target)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14284B] hover:bg-slate-800 dark:bg-white dark:text-[#14284B] text-white text-xs font-bold cursor-pointer transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1E293B] hover:bg-slate-800 dark:bg-white dark:text-[#1E293B] text-white text-xs font-semibold cursor-pointer transition-colors"
                   >
                     <Unlock size={13} /> Manage / Lift Restrictions
+                  </button>
+                )}
+                {isParent && (
+                  <button
+                    type="button"
+                    onClick={() => setTempAccessOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-[#1E293B] dark:text-slate-200 text-xs font-semibold cursor-pointer transition-colors"
+                  >
+                    <KeyRound size={13} /> Issue Temp Password
                   </button>
                 )}
               </div>
@@ -603,28 +634,39 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
                     )}
                   </div>
 
-                  {/* Quick Programme Payment Status Breakdown */}
+                  {/* Restrained Programme Payment Status Summary */}
                   {childrenList.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                      <span className="px-2.5 py-1 rounded-full font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/60">
-                        {programmeStatusCounts.paid} Paid
-                      </span>
-                      <span className="px-2.5 py-1 rounded-full font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-200/70 dark:border-amber-800/60">
-                        {programmeStatusCounts.partial} Partially Paid
-                      </span>
-                      <span className="px-2.5 py-1 rounded-full font-bold bg-red-50 text-[#B91C1C] dark:bg-red-950/40 dark:text-red-300 border border-red-200/70 dark:border-red-800/60">
-                        {programmeStatusCounts.unpaid} Unpaid
-                      </span>
-                      <span className="px-2.5 py-1 rounded-full font-bold bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300 border border-blue-200/70 dark:border-blue-800/60">
-                        {programmeStatusCounts.schoolBilled} School-Billed
-                      </span>
-                      {programmeStatusCounts.complimentary > 0 && (
-                        <span className="px-2.5 py-1 rounded-full font-bold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                          {programmeStatusCounts.complimentary} Free
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-900/50 px-3.5 py-2 text-[11px] text-slate-600 dark:text-slate-300">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+                        <span>
+                          <strong className="text-[#1E293B] dark:text-white">{programmeStatusCounts.paid}</strong> Paid
                         </span>
-                      )}
-                      <span className="text-slate-400 ml-auto hidden sm:inline">
-                        Use <strong className="text-slate-600 dark:text-slate-300">Change Payer</strong> to separate School vs Parent programmes.
+                        <span className="text-slate-300 dark:text-slate-700">·</span>
+                        <span>
+                          <strong className="text-[#1E293B] dark:text-white">{programmeStatusCounts.partial}</strong> Partially Paid
+                        </span>
+                        <span className="text-slate-300 dark:text-slate-700">·</span>
+                        <span className={programmeStatusCounts.unpaid > 0 ? 'text-[#B91C1C] dark:text-red-400 font-semibold' : ''}>
+                          <strong className={programmeStatusCounts.unpaid > 0 ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#1E293B] dark:text-white'}>
+                            {programmeStatusCounts.unpaid}
+                          </strong>{' '}
+                          Unpaid
+                        </span>
+                        <span className="text-slate-300 dark:text-slate-700">·</span>
+                        <span>
+                          <strong className="text-[#1E293B] dark:text-white">{programmeStatusCounts.schoolBilled}</strong> School-Billed
+                        </span>
+                        {programmeStatusCounts.complimentary > 0 && (
+                          <>
+                            <span className="text-slate-300 dark:text-slate-700">·</span>
+                            <span>
+                              <strong className="text-[#1E293B] dark:text-white">{programmeStatusCounts.complimentary}</strong> Free
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      <span className="text-slate-500 dark:text-slate-400 hidden sm:inline">
+                        Use <strong className="text-[#1E293B] dark:text-slate-200">Change Payer</strong> to separate School vs Parent programmes.
                       </span>
                     </div>
                   )}
@@ -649,7 +691,7 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
                             className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-white dark:bg-slate-900/40"
                           >
                             {/* Child Header */}
-                            <div className="px-4 py-3 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                            <div className="px-4 py-3 bg-[#F8FAFC] dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
                               <div className="flex items-center gap-2.5 min-w-0">
                                 {childEligible.length > 0 ? (
                                   <button
@@ -665,16 +707,16 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
                                 )}
                                 <div className="min-w-0">
                                   <div className="flex items-center gap-2 flex-wrap">
-                                    <p className="text-xs font-black text-[#14284B] dark:text-white truncate">
+                                    <p className="text-xs font-bold text-[#1E293B] dark:text-white truncate">
                                       {child.childName}
                                     </p>
                                     {child.isSchoolStudent && (
-                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
-                                        <School size={10} /> {child.schoolName || 'School Learner'}
+                                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                        · {child.schoolName || 'School Learner'}
                                       </span>
                                     )}
                                     {child.activeRestrictionsCount > 0 && (
-                                      <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#B91C1C] text-white">
+                                      <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#B91C1C] text-white">
                                         {child.activeRestrictionsCount} Locked
                                       </span>
                                     )}
@@ -683,12 +725,21 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
                                     {child.className || 'Learner'}
                                     {child.username ? ` · @${child.username}` : ''}
                                     {` · Access: ${child.accessStatus}`}
+                                    {(child.programmes || []).length > 1
+                                      ? ` · ${(child.programmes || []).length} programmes`
+                                      : ''}
                                   </p>
                                 </div>
                               </div>
                               <div className="text-right shrink-0">
-                                <p className="text-[10px] uppercase font-bold text-slate-400">Parent Due</p>
-                                <p className="text-xs font-black text-[#14284B] dark:text-white tabular-nums">
+                                <p className="text-[10px] uppercase font-semibold text-slate-500 dark:text-slate-400">Parent Due</p>
+                                <p
+                                  className={`text-xs font-bold tabular-nums ${
+                                    Number(child.parentPayableBalance || 0) > 0
+                                      ? 'text-[#B91C1C] dark:text-red-400'
+                                      : 'text-[#1E293B] dark:text-white'
+                                  }`}
+                                >
                                   {formatNaira(child.parentPayableBalance || 0)}
                                 </p>
                               </div>
@@ -703,16 +754,30 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
                                 const isChecked = selectedProgrammeIds.includes(String(prog.id));
                                 const isEditingPayer = editingPayerKey === String(prog.id);
                                 const defaultAmt = Number(prog.remainingBalance || prog.feeAmount || 0);
+                                const statusLabel = isSchoolFunded
+                                  ? 'School-Billed'
+                                  : isComplimentary
+                                    ? 'Free'
+                                    : prog.status === 'PAID'
+                                      ? 'Paid'
+                                      : prog.status === 'PARTIALLY_PAID'
+                                        ? 'Partially Paid'
+                                        : 'Unpaid';
+                                const payerLabel = isSchoolFunded
+                                  ? 'School-billed · excluded'
+                                  : isComplimentary
+                                    ? 'Complimentary'
+                                    : prog.billingSource === 'PARENT_FUNDED'
+                                      ? 'Parent-funded'
+                                      : String(prog.billingSource || 'Parent-funded');
 
                                 return (
                                   <div
                                     key={prog.id}
                                     className={`px-4 py-3 space-y-2.5 ${
-                                      isSchoolFunded
-                                        ? 'bg-blue-50/30 dark:bg-blue-950/10'
-                                        : isChecked
-                                          ? 'bg-red-50/40 dark:bg-red-950/15'
-                                          : ''
+                                      isChecked
+                                        ? 'bg-red-50/40 dark:bg-red-950/15'
+                                        : ''
                                     }`}
                                   >
                                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -729,41 +794,27 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
                                           <span className="mt-0.5 w-4 h-4 rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 shrink-0" />
                                         )}
                                         <div className="min-w-0">
-                                          <div className="flex items-center gap-1.5 flex-wrap">
-                                            <p className="text-xs font-bold text-[#14284B] dark:text-white">
+                                          <div className="flex items-center gap-x-2 gap-y-0.5 flex-wrap">
+                                            <p className="text-xs font-semibold text-[#1E293B] dark:text-white">
                                               {prog.programName}
                                             </p>
-                                            {isSchoolFunded ? (
-                                              <span className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase bg-blue-100 dark:bg-blue-950 text-blue-800 dark:text-blue-200">
-                                                School-Sponsored · Excluded
-                                              </span>
-                                            ) : isComplimentary ? (
-                                              <span className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
-                                                Complimentary / Free
-                                              </span>
-                                            ) : prog.billingSource === 'PARENT_FUNDED' ? (
-                                              <span className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                                                Parent-Paid
-                                              </span>
-                                            ) : (
-                                              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                                                {prog.billingSource}
-                                              </span>
-                                            )}
+                                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                              · {payerLabel}
+                                            </span>
                                             {prog.hasActiveOverride && (
                                               <span
-                                                className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800"
+                                                className="text-[11px] font-medium text-[#B91C1C] dark:text-red-400"
                                                 title={prog.overrideReason || 'Temporary access override is active (fees remain due)'}
                                               >
-                                                Override until {prog.overrideExpiresAt ? formatShortDate(prog.overrideExpiresAt) : 'active'}
+                                                · Override until {prog.overrideExpiresAt ? formatShortDate(prog.overrideExpiresAt) : 'active'}
                                               </span>
                                             )}
                                             {prog.isExempt && !isComplimentary && (
                                               <span
-                                                className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase bg-[#14284B]/10 dark:bg-slate-800 text-[#14284B] dark:text-slate-200 border border-[#14284B]/20 dark:border-slate-700"
+                                                className="text-[11px] font-medium text-slate-500 dark:text-slate-400"
                                                 title={prog.exemptionReason || 'Subscription is marked exempt'}
                                               >
-                                                Exempt
+                                                · Exempt
                                               </span>
                                             )}
                                           </div>
@@ -782,13 +833,15 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
                                                       : ''
                                                   }${
                                                     prog.paidThrough ? ` · Valid until ${formatShortDate(prog.paidThrough)}` : ''
+                                                  }${
+                                                    prog.tutorName ? ` · Tutor: ${prog.tutorName}` : ''
                                                   }`}
                                           </p>
                                           {!isSchoolFunded &&
                                             !isComplimentary &&
                                             prog.status !== 'PAID' &&
                                             Number(prog.feeAmount || 0) <= 0 && (
-                                              <p className="text-[10px] font-bold text-amber-700 dark:text-amber-300 mt-0.5">
+                                              <p className="text-[10px] font-medium text-[#B91C1C] dark:text-red-400 mt-0.5">
                                                 No active parent fee set yet
                                                 {Number(prog.catalogFee || 0) > 0
                                                   ? ` — catalog price is ${formatNaira(prog.catalogFee)}. Click "Activate Fee" to apply it.`
@@ -797,28 +850,24 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
                                             )}
                                         </div>
                                       </div>
-                                      <div className="flex items-center flex-wrap gap-2 shrink-0 pl-6 sm:pl-0">
+                                      <div className="flex items-center flex-wrap gap-3 shrink-0 pl-6 sm:pl-0">
                                         <span
-                                          className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                                            isSchoolFunded
-                                              ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/50 dark:text-blue-200'
-                                              : isComplimentary
-                                                ? 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                                                : prog.status === 'PAID'
-                                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200'
-                                                  : prog.status === 'PARTIALLY_PAID'
-                                                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200'
-                                                    : 'bg-red-100 text-[#B91C1C] dark:bg-red-900/40 dark:text-red-300'
+                                          className={`text-[11px] font-semibold ${
+                                            !isSchoolFunded && !isComplimentary && prog.status === 'UNPAID'
+                                              ? 'text-[#B91C1C] dark:text-red-400'
+                                              : 'text-slate-600 dark:text-slate-300'
                                           }`}
                                         >
-                                          {isSchoolFunded
-                                            ? 'School-Billed'
-                                            : isComplimentary
-                                              ? 'Free'
-                                              : String(prog.status || 'UNPAID').replace(/_/g, ' ')}
+                                          {statusLabel}
                                         </span>
                                         {!isSchoolFunded && !isComplimentary && (
-                                          <span className="text-xs font-black text-[#14284B] dark:text-white tabular-nums">
+                                          <span
+                                            className={`text-xs font-bold tabular-nums ${
+                                              Number(prog.remainingBalance || 0) > 0
+                                                ? 'text-[#B91C1C] dark:text-red-400'
+                                                : 'text-[#1E293B] dark:text-white'
+                                            }`}
+                                          >
                                             {formatNaira(prog.remainingBalance || 0)}
                                           </span>
                                         )}
@@ -827,7 +876,7 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
                                           onClick={() =>
                                             isEditingPayer ? setEditingPayerKey(null) : openPayerEditor(prog)
                                           }
-                                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[10px] font-bold text-[#14284B] dark:text-slate-200 cursor-pointer transition-colors"
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium text-[#1E293B] dark:text-slate-200 cursor-pointer transition-colors"
                                           title="Explicitly assign this programme to School, Parent, or Complimentary billing and activate/update its fee"
                                         >
                                           <SlidersHorizontal size={11} />
@@ -980,17 +1029,17 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
                               href={p.proofUrl}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-600 hover:underline mt-0.5"
+                              className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#1E293B] dark:text-slate-300 hover:underline mt-0.5"
                             >
                               View Proof <ExternalLink size={10} />
                             </a>
                           )}
                         </div>
                         <div className="text-right shrink-0">
-                          <p className="text-xs font-black text-[#14284B] dark:text-white tabular-nums">
+                          <p className="text-xs font-bold text-[#1E293B] dark:text-white tabular-nums">
                             {formatNaira(p.amount)}
                           </p>
-                          <p className="text-[10px] font-bold text-emerald-600 uppercase">{p.status}</p>
+                          <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400 uppercase">{p.status}</p>
                         </div>
                       </div>
                     ))}
@@ -1154,8 +1203,8 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
               />
             </div>
 
-            <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800 text-[11px] text-emerald-800 dark:text-emerald-200 flex items-start gap-2">
-              <CheckCircle2 size={15} className="shrink-0 mt-0.5" />
+            <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 flex items-start gap-2">
+              <CheckCircle2 size={15} className="shrink-0 mt-0.5 text-[#1E293B] dark:text-slate-200" />
               <span>
                 Confirming will create one verified payment record, activate subscriptions &amp; portal access for the selected children/programmes, allocate tutor earnings, and lift payment-related restrictions on settled accounts.
               </span>
@@ -1165,14 +1214,14 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
               <button
                 type="button"
                 onClick={() => setReviewOpen(false)}
-                className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-[#14284B] dark:text-white cursor-pointer"
+                className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-[#1E293B] dark:text-white cursor-pointer"
               >
                 Back
               </button>
               <button
                 type="submit"
                 disabled={submitting}
-                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-black uppercase tracking-wider cursor-pointer disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-bold uppercase tracking-wider cursor-pointer disabled:opacity-60"
               >
                 {submitting && <Loader2 size={13} className="animate-spin" />}
                 Confirm &amp; Record {formatNaira(combinedSelectedTotal)}
@@ -1180,6 +1229,17 @@ export const AdminAccountBillingDrawer: React.FC<AdminAccountBillingDrawerProps>
             </div>
           </form>
         </div>
+      )}
+
+      {/* Temporary Parent Portal Access Modal */}
+      {isParent && (
+        <ParentTempAccessModal
+          open={tempAccessOpen}
+          parentId={String(details?.account?.id || target.accountId || '')}
+          parentName={String(details?.account?.name || target.accountName || 'Parent Account')}
+          parentEmail={String(details?.account?.email || '')}
+          onClose={() => setTempAccessOpen(false)}
+        />
       )}
     </div>
   );

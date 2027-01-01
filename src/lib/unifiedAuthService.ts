@@ -710,26 +710,48 @@ async function trySchoolTemporaryActivation(
     }
 
     const created = await createUserWithEmailAndPassword(auth, cleanEmail, rawCredential.trim());
-    const resolvedSchoolId = String(hashMatch.schoolId || hashMatch.id || "").trim();
-    const resolvedSchoolName = String(hashMatch.schoolName || hashMatch.name || "Partner School").trim();
-    await setDoc(
-      doc(db, "users", created.user.uid),
-      {
-        uid: created.user.uid,
-        email: cleanEmail,
-        name: hashMatch.contactName || `${resolvedSchoolName} Administrator`,
-        fullName: hashMatch.contactName || `${resolvedSchoolName} Administrator`,
-        role: "SCHOOL",
-        schoolId: resolvedSchoolId || created.user.uid,
-        schoolName: resolvedSchoolName,
-        accountStatus: "ACTIVE",
-        status: "ACTIVE",
-        forcePasswordReset: true,
-        tempPasswordExpiresAt: hashMatch.tempPasswordExpiresAt || null,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    const matchedRole = String(hashMatch.role || "SCHOOL").trim().toUpperCase();
+    const isParentActivation = matchedRole === "PARENT" || matchedRole === "GUARDIAN";
+    if (isParentActivation) {
+      const resolvedParentName = String(hashMatch.name || hashMatch.fullName || "Parent / Guardian").trim();
+      await setDoc(
+        doc(db, "users", created.user.uid),
+        {
+          uid: created.user.uid,
+          email: cleanEmail,
+          name: resolvedParentName,
+          fullName: resolvedParentName,
+          role: "PARENT",
+          accountStatus: "ACTIVE",
+          status: "ACTIVE",
+          forcePasswordReset: true,
+          tempPasswordExpiresAt: hashMatch.tempPasswordExpiresAt || null,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    } else {
+      const resolvedSchoolId = String(hashMatch.schoolId || hashMatch.id || "").trim();
+      const resolvedSchoolName = String(hashMatch.schoolName || hashMatch.name || "Partner School").trim();
+      await setDoc(
+        doc(db, "users", created.user.uid),
+        {
+          uid: created.user.uid,
+          email: cleanEmail,
+          name: hashMatch.contactName || `${resolvedSchoolName} Administrator`,
+          fullName: hashMatch.contactName || `${resolvedSchoolName} Administrator`,
+          role: "SCHOOL",
+          schoolId: resolvedSchoolId || created.user.uid,
+          schoolName: resolvedSchoolName,
+          accountStatus: "ACTIVE",
+          status: "ACTIVE",
+          forcePasswordReset: true,
+          tempPasswordExpiresAt: hashMatch.tempPasswordExpiresAt || null,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
 
     const account = await resolveAccountWorkspaces(created.user);
     clearOneTapSuppressionOnLogin();

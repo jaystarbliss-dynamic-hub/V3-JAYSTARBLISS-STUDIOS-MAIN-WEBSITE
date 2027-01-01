@@ -7,6 +7,7 @@ import {
   Clock,
   CreditCard,
   Edit3,
+  KeyRound,
   Loader2,
   Lock,
   MoreHorizontal,
@@ -16,15 +17,19 @@ import {
   ShieldAlert,
   SlidersHorizontal,
   Trash2,
+  UserCheck,
   UserCog,
   Users,
   X,
 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
 import { db } from '../../../lib/firebase';
 import { billingPost, formatNaira } from '../../../lib/billing';
 import { useToast } from '../../../contexts/ToastContext';
 import { triggerEntitlementRefresh } from '../../../contexts/SubscriptionEntitlementContext';
+import { startImpersonation } from '../../../utils/impersonation';
+import { ParentTempAccessModal } from './ParentTempAccessModal';
 import {
   ProgrammeFeeAgreementEditor,
   type ProgrammeFeeAgreementTarget,
@@ -38,7 +43,10 @@ import { resolveEarliestPayableDueDate } from '../../../../api/_lib/parent-billi
 import {
   formatAssignedTutorsDisplay,
   normalizeEnrolmentTutorEntries,
+  normalizeTutorPayoutBasis,
+  resolveEffectiveTutorPayoutRate,
   type EnrolmentTutorEntry,
+  type TutorPayoutBasis,
 } from '../../../../api/_lib/programme-tutor-earnings-core';
 
 type WorkspaceTab =
@@ -115,12 +123,14 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
   onOpenLock,
   onOpenManageRestrictions,
 }) => {
+  const navigate = useNavigate();
   const { toast } = useToast();
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [details, setDetails] = useState<any | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [tempAccessOpen, setTempAccessOpen] = useState(false);
 
   // Embedded student management setup
   const [managingChild, setManagingChild] = useState<StudentProgrammeSetupStudent | null>(null);
@@ -137,7 +147,13 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
     programName: string;
     feeAmount: number;
     deliveryType: 'PUBLIC_GROUP' | 'PRIVATE_MENTORSHIP';
-    tutorRows: Array<{ tutorId: string; payoutRate: string; roleLabel: string }>;
+    tutorRows: Array<{
+      tutorId: string;
+      payoutBasis: TutorPayoutBasis;
+      payoutRate: string;
+      payoutPercentage: string;
+      roleLabel: string;
+    }>;
     billingCycle: string;
     notes: string;
   } | null>(null);
@@ -202,6 +218,7 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
       rawDelivery.includes('MENTOR')
         ? 'PRIVATE_MENTORSHIP'
         : 'PUBLIC_GROUP';
+    const progFee = Math.max(0, Number(prog.feeAmount || prog.agreedFee || 0));
     const initialEntries = normalizeEnrolmentTutorEntries(
       prog.privateTutorAssignments || prog.tutorAssignments,
       prog.tutorId
@@ -210,8 +227,28 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
             tutorName: prog.tutorName,
             payoutRate: Number(prog.tutorPayoutRate || 0),
           }
-        : null
+        : null,
+      progFee
     );
+    const toRows = (entries: EnrolmentTutorEntry[]) =>
+      entries.length > 0
+        ? entries.map((entry) => {
+            const basis = normalizeTutorPayoutBasis(entry.payoutBasis);
+            return {
+              tutorId: entry.tutorId,
+              payoutBasis: basis,
+              payoutRate: entry.payoutRate > 0 ? String(entry.payoutRate) : '',
+              payoutPercentage:
+                basis === 'PERCENTAGE_OF_PROGRAMME_FEE' &&
+                typeof entry.payoutPercentage === 'number' &&
+                entry.payoutPercentage > 0
+                  ? String(entry.payoutPercentage)
+                  : '',
+              roleLabel: entry.roleLabel || '',
+            };
+          })
+        : [{ tutorId: '', payoutBasis: 'FIXED_AMOUNT' as TutorPayoutBasis, payoutRate: '', payoutPercentage: '', roleLabel: '' }];
+
     const enrId = prog.programmeEnrollmentId ? String(prog.programmeEnrollmentId) : undefined;
     setTutorEditorTarget({
       childId: String(child.childId || ''),
@@ -219,16 +256,9 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
       programmeEnrollmentId: enrId,
       programId: String(prog.programId || ''),
       programName: String(prog.programName || 'Programme'),
-      feeAmount: Math.max(0, Number(prog.feeAmount || prog.agreedFee || 0)),
+      feeAmount: progFee,
       deliveryType,
-      tutorRows:
-        initialEntries.length > 0
-          ? initialEntries.map((entry) => ({
-              tutorId: entry.tutorId,
-              payoutRate: entry.payoutRate > 0 ? String(entry.payoutRate) : '',
-              roleLabel: entry.roleLabel || '',
-            }))
-          : [{ tutorId: '', payoutRate: '', roleLabel: '' }],
+      tutorRows: toRows(initialEntries),
       billingCycle: String(prog.cycle || 'monthly'),
       notes: '',
     });
@@ -246,18 +276,15 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                   tutorName: d.tutorName || d.assignedTutorName,
                   payoutRate: Number(d.tutorPayoutRate || d.privateTutorPayoutRate || 0),
                 }
-              : null
+              : null,
+            progFee
           );
           if (hydrated.length > 0) {
             setTutorEditorTarget((prev) =>
               prev && prev.programmeEnrollmentId === enrId
                 ? {
                     ...prev,
-                    tutorRows: hydrated.map((entry) => ({
-                      tutorId: entry.tutorId,
-                      payoutRate: entry.payoutRate > 0 ? String(entry.payoutRate) : '',
-                      roleLabel: entry.roleLabel || '',
-                    })),
+                    tutorRows: toRows(hydrated),
                   }
                 : prev
             );
@@ -276,24 +303,44 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
       const tid = row.tutorId.trim();
       if (!tid || seen.has(tid)) continue;
       seen.add(tid);
+      const basis = normalizeTutorPayoutBasis(row.payoutBasis);
+      const parsedPct = Number(row.payoutPercentage || 0);
       const parsedRate = Number(row.payoutRate || 0);
-      if (
-        tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' &&
-        (!Number.isFinite(parsedRate) || parsedRate < 0)
-      ) {
-        toast('Each private tutor payout rate must be a valid non-negative Naira amount.', 'error');
-        return;
+
+      if (tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP') {
+        if (basis === 'PERCENTAGE_OF_PROGRAMME_FEE') {
+          if (!Number.isFinite(parsedPct) || parsedPct < 0 || parsedPct > 100) {
+            toast('Each private tutor percentage must be between 0% and 100%.', 'error');
+            return;
+          }
+        } else if (!Number.isFinite(parsedRate) || parsedRate < 0) {
+          toast('Each private tutor payout rate must be a valid non-negative Naira amount.', 'error');
+          return;
+        }
       }
+
+      const resolvedRate =
+        tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP'
+          ? resolveEffectiveTutorPayoutRate(
+              {
+                payoutBasis: basis,
+                payoutPercentage: basis === 'PERCENTAGE_OF_PROGRAMME_FEE' ? parsedPct : null,
+                payoutRate: parsedRate,
+              },
+              tutorEditorTarget.feeAmount
+            )
+          : 0;
       const pickedTutor = availableTutors.find((t) => t.id === tid);
       const role = row.roleLabel.trim();
       assignments.push({
         tutorId: tid,
         tutorName: pickedTutor?.name || tid,
         tutorEmail: pickedTutor?.email || '',
-        payoutRate:
-          tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' && Number.isFinite(parsedRate)
-            ? Math.max(0, Math.round(parsedRate * 100) / 100)
-            : 0,
+        payoutRate: resolvedRate,
+        payoutBasis: basis,
+        ...(basis === 'PERCENTAGE_OF_PROGRAMME_FEE' && Number.isFinite(parsedPct) && parsedPct > 0
+          ? { payoutPercentage: Math.round(Math.min(100, Math.max(0, parsedPct)) * 100) / 100 }
+          : {}),
         ...(role ? { roleLabel: role } : {}),
       });
     }
@@ -301,15 +348,15 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
     if (
       tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' &&
       assignments.length > 0 &&
-      !assignments.some((a) => a.payoutRate > 0)
+      !assignments.some((a) => a.payoutRate > 0 || (a.payoutBasis === 'PERCENTAGE_OF_PROGRAMME_FEE' && (a.payoutPercentage || 0) > 0))
     ) {
-      toast('Enter a positive private tutor payout rate (₦ / billing cycle) for at least one tutor.', 'error');
+      toast('Enter a positive private tutor payout (₦/cycle or % of parent fee) for at least one tutor.', 'error');
       return;
     }
 
     const primaryTutor = assignments[0] || null;
     const joinedNames = formatAssignedTutorsDisplay(assignments);
-    const totalRate = assignments.reduce((sum, a) => sum + (a.payoutRate || 0), 0);
+    const totalRate = Math.round(assignments.reduce((sum, a) => sum + (a.payoutRate || 0), 0) * 100) / 100;
 
     setSavingTutor(true);
     try {
@@ -323,6 +370,7 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
         tutorName: joinedNames || null,
         tutorEmail: primaryTutor?.tutorEmail || '',
         tutorPayoutRate: tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' ? totalRate : 0,
+        programmeAgreedFee: tutorEditorTarget.feeAmount,
         tutorAssignments: assignments,
         billingCycle: tutorEditorTarget.billingCycle || 'monthly',
         notes: tutorEditorTarget.notes.trim() || undefined,
@@ -613,7 +661,11 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                 </h2>
                 <StatusPill
                   label={String(account.status || 'ACTIVE')}
-                  tone={String(account.status || '').toUpperCase() === 'ACTIVE' ? 'green' : 'amber'}
+                  tone={
+                    String(account.status || '').toUpperCase() === 'ACTIVE'
+                      ? 'neutral'
+                      : 'red'
+                  }
                 />
                 {unresolvedQueries > 0 && (
                   <StatusPill
@@ -649,7 +701,40 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                   <span className="hidden sm:inline">Actions</span>
                 </button>
                 {menuOpen && (
-                  <div className="absolute right-0 mt-1.5 w-48 rounded-lg border border-slate-200 bg-white py-1 shadow-lg z-30 dark:border-zinc-700 dark:bg-zinc-900">
+                  <div className="absolute right-0 mt-1.5 w-56 rounded-lg border border-slate-200 bg-white py-1 shadow-lg z-30 dark:border-zinc-700 dark:bg-zinc-900">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setTempAccessOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 dark:text-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
+                    >
+                      <KeyRound size={13} /> Issue Temporary Password
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        startImpersonation(
+                          {
+                            id: String(account.id || target.accountId || ''),
+                            uid: String(account.id || target.accountId || ''),
+                            name: String(account.name || target.accountName || 'Parent'),
+                            email: String(account.email || ''),
+                            role: 'PARENT',
+                            phone: String(account.phone || ''),
+                          },
+                          navigate
+                        );
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-50 dark:text-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
+                    >
+                      <UserCheck size={13} /> Log In As Parent
+                    </button>
+                    {(onOpenManageRestrictions || onOpenLock) && (
+                      <div className="my-1 border-t border-slate-100 dark:border-zinc-800" />
+                    )}
                     {onOpenManageRestrictions && (
                       <button
                         type="button"
@@ -844,10 +929,30 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                                   </div>
                                 </td>
                                 <td className="px-3.5 py-2.5 text-slate-700 dark:text-zinc-300">
-                                  {child.currentProgramTitle || 'Not configured'}
+                                  {(child.programmes || []).length > 1 ? (
+                                    <div className="space-y-1">
+                                      {(child.programmes || []).map((p: any, pIdx: number) => (
+                                        <div key={p.programmeEnrollmentId || p.programId || pIdx} className="leading-snug">
+                                          {p.programName || 'Programme'}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    child.currentProgramTitle || 'Not configured'
+                                  )}
                                 </td>
                                 <td className="px-3.5 py-2.5 text-slate-600 dark:text-zinc-400">
-                                  {child.tutorName || 'Unassigned'}
+                                  {(child.programmes || []).length > 1 ? (
+                                    <div className="space-y-1">
+                                      {(child.programmes || []).map((p: any, pIdx: number) => (
+                                        <div key={p.programmeEnrollmentId || p.programId || pIdx} className="leading-snug">
+                                          {p.tutorName || 'Unassigned'}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    child.tutorName || 'Unassigned'
+                                  )}
                                 </td>
                                 <td className="px-3.5 py-2.5 text-right font-semibold tabular-nums text-slate-900 dark:text-white">
                                   {formatNaira(Number(child.parentPayableBalance || 0))}
@@ -998,7 +1103,11 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                           <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3 border-t border-slate-100 pt-3 text-xs dark:border-zinc-800/80">
                             <div>
                               <span className="text-[11px] text-slate-500 dark:text-zinc-400 block">
-                                {child.enrolledSeriesTitle ? 'Enrolled Series & Active Stage' : 'Current Programme'}
+                                {(child.programmes || []).length > 1
+                                  ? `Active Programmes (${(child.programmes || []).length})`
+                                  : child.enrolledSeriesTitle
+                                    ? 'Enrolled Series & Active Stage'
+                                    : 'Current Programme'}
                               </span>
                               {child.enrolledSeriesTitle && (
                                 <span className="block text-[11px] font-semibold text-[#14284B] dark:text-slate-300">
@@ -1006,7 +1115,9 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                                 </span>
                               )}
                               <span className="font-medium text-slate-900 dark:text-white">
-                                {child.currentProgramTitle || 'Not configured'}
+                                {(child.programmes || []).length > 1
+                                  ? (child.programmes || []).map((p: any) => p.programName).filter(Boolean).join(' · ')
+                                  : child.currentProgramTitle || 'Not configured'}
                               </span>
                               {child.nextScheduledStageTitle && (
                                 <span className="block text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
@@ -1028,9 +1139,19 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                               </span>
                             </div>
                             <div>
-                              <span className="text-[11px] text-slate-500 dark:text-zinc-400 block">Current Fee / Balance</span>
+                              <span className="text-[11px] text-slate-500 dark:text-zinc-400 block">
+                                {(child.programmes || []).length > 1 ? 'Combined Fee / Balance' : 'Current Fee / Balance'}
+                              </span>
                               <span className="font-semibold tabular-nums text-slate-900 dark:text-white">
-                                {formatNaira(Number(firstProg?.agreedFee ?? firstProg?.feeAmount ?? 0))} /{' '}
+                                {formatNaira(
+                                  (child.programmes || []).length > 1
+                                    ? (child.programmes || []).reduce(
+                                        (sum: number, p: any) => sum + Number(p.agreedFee ?? p.feeAmount ?? 0),
+                                        0
+                                      )
+                                    : Number(firstProg?.agreedFee ?? firstProg?.feeAmount ?? 0)
+                                )}{' '}
+                                /{' '}
                                 <span className={Number(child.parentPayableBalance || 0) > 0 ? 'text-[#B91C1C] dark:text-red-400' : ''}>
                                   {formatNaira(Number(child.parentPayableBalance || 0))} due
                                 </span>
@@ -1043,6 +1164,55 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                               </span>
                             </div>
                           </div>
+
+                          {(child.programmes || []).length > 1 && (
+                            <div className="mt-3 rounded-lg border border-slate-200 bg-[#F8FAFC] divide-y divide-slate-200 text-xs dark:border-zinc-800 dark:bg-zinc-900/50 dark:divide-zinc-800">
+                              {(child.programmes || []).map((p: any, pIdx: number) => {
+                                const pFee = Number(p.agreedFee ?? p.feeAmount ?? 0);
+                                const pAssignments: any[] = Array.isArray(p.privateTutorAssignments)
+                                  ? p.privateTutorAssignments
+                                  : [];
+                                return (
+                                  <div
+                                    key={p.programmeEnrollmentId || p.programId || pIdx}
+                                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                                  >
+                                    <div className="min-w-0">
+                                      <span className="font-medium text-slate-900 dark:text-white">
+                                        {p.programName || 'Programme'}
+                                      </span>
+                                      <span className="mx-1.5 text-slate-300 dark:text-zinc-600">·</span>
+                                      <span className="tabular-nums text-slate-600 dark:text-zinc-300">
+                                        Parent Pays {formatNaira(pFee)}
+                                      </span>
+                                      <span className="mx-1.5 text-slate-300 dark:text-zinc-600">·</span>
+                                      <span className="text-slate-600 dark:text-zinc-400">
+                                        {pAssignments.length > 1
+                                          ? pAssignments
+                                              .map((entry: any) =>
+                                                entry.payoutBasis === 'PERCENTAGE_OF_PROGRAMME_FEE' &&
+                                                Number(entry.payoutPercentage || 0) > 0
+                                                  ? `${entry.tutorName || 'Tutor'} (${Number(entry.payoutPercentage)}% · ${formatNaira(Number(entry.payoutRate || 0))})`
+                                                  : `${entry.tutorName || 'Tutor'} (${formatNaira(Number(entry.payoutRate || 0))})`
+                                              )
+                                              .join(', ')
+                                          : p.tutorName
+                                            ? `${p.tutorName}${Number(p.tutorPayoutRate || 0) > 0 ? ` (${formatNaira(Number(p.tutorPayoutRate || 0))})` : ''}`
+                                            : 'Tutor unassigned'}
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => openProgrammeTutorModal(child, p)}
+                                      className="text-[11px] font-medium text-[#14284B] hover:underline dark:text-slate-300 cursor-pointer"
+                                    >
+                                      Assign / Split Tutor
+                                    </button>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
 
                           {Array.isArray(child.completedStages) && child.completedStages.length > 0 && (
                             <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2.5 text-[11px] dark:border-zinc-800/80">
@@ -1151,15 +1321,40 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                                         ? 'Private 1-on-1'
                                         : 'Public Group'}
                                     </span>
-                                    <span className="text-slate-600 dark:text-zinc-400">
-                                      Tutor: <strong>{prog.tutorName || 'Unassigned'}</strong>
-                                    </span>
-                                    {String(prog.deliveryType || '').toUpperCase() === 'PRIVATE_MENTORSHIP' &&
-                                      Number(prog.tutorPayoutRate || 0) > 0 && (
-                                        <span className="font-mono font-medium text-slate-700 dark:text-zinc-300">
-                                          · Payout {formatNaira(Number(prog.tutorPayoutRate))}/{prog.cycle || 'cycle'}
+                                    {Array.isArray(prog.privateTutorAssignments) &&
+                                    prog.privateTutorAssignments.length > 1 &&
+                                    String(prog.deliveryType || '').toUpperCase() === 'PRIVATE_MENTORSHIP' ? (
+                                      <span className="text-slate-600 dark:text-zinc-400">
+                                        Split:{' '}
+                                        {prog.privateTutorAssignments.map((t: any, i: number) => (
+                                          <React.Fragment key={`${prog.id}-t-${t.tutorId || i}`}>
+                                            {i > 0 ? ', ' : ''}
+                                            <strong className="text-slate-800 dark:text-zinc-200">
+                                              {t.tutorName || t.tutorId}
+                                            </strong>{' '}
+                                            <span className="font-mono">
+                                              ({formatNaira(Number(t.payoutRate || 0))}
+                                              {t.payoutBasis === 'PERCENTAGE_OF_PROGRAMME_FEE' && t.payoutPercentage
+                                                ? ` · ${t.payoutPercentage}%`
+                                                : ''}
+                                              )
+                                            </span>
+                                          </React.Fragment>
+                                        ))}
+                                      </span>
+                                    ) : (
+                                      <>
+                                        <span className="text-slate-600 dark:text-zinc-400">
+                                          Tutor: <strong>{prog.tutorName || 'Unassigned'}</strong>
                                         </span>
-                                      )}
+                                        {String(prog.deliveryType || '').toUpperCase() === 'PRIVATE_MENTORSHIP' &&
+                                          Number(prog.tutorPayoutRate || 0) > 0 && (
+                                            <span className="font-mono font-medium text-slate-700 dark:text-zinc-300">
+                                              · Payout {formatNaira(Number(prog.tutorPayoutRate))}/{prog.cycle || 'cycle'}
+                                            </span>
+                                          )}
+                                      </>
+                                    )}
                                     {(prog.requiresTutorAssignment ||
                                       (String(prog.deliveryType || '').toUpperCase() === 'PRIVATE_MENTORSHIP' &&
                                         (!prog.tutorId || Number(prog.tutorPayoutRate || 0) <= 0))) && (
@@ -1367,6 +1562,50 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
               {/* TAB E: ACCESS & OVERRIDES */}
               {activeTab === 'access' && (
                 <div className="space-y-6">
+                  {/* Parent Portal Access & Recovery */}
+                  <div className="rounded-lg border border-slate-200 bg-[#F8FAFC] p-4 dark:border-zinc-800 dark:bg-zinc-900/50">
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <h4 className="text-xs font-semibold text-[#1E293B] dark:text-white">
+                          Parent Portal Access &amp; Password Recovery
+                        </h4>
+                        <p className="text-xs text-slate-600 dark:text-zinc-400">
+                          Issue a 72-hour single-use temporary password if the parent forgot their credentials, or open their portal view for support.
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setTempAccessOpen(true)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E293B] hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 px-3 py-2 text-xs font-medium text-white cursor-pointer"
+                        >
+                          <KeyRound size={13} />
+                          Issue Temporary Password
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            startImpersonation(
+                              {
+                                id: String(account.id || target.accountId || ''),
+                                uid: String(account.id || target.accountId || ''),
+                                name: String(account.name || target.accountName || 'Parent'),
+                                email: String(account.email || ''),
+                                role: 'PARENT',
+                                phone: String(account.phone || ''),
+                              },
+                              navigate
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-3 py-2 text-xs font-medium text-[#1E293B] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800 cursor-pointer"
+                        >
+                          <UserCheck size={13} />
+                          Log In As Parent
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
                   <div className="rounded-lg border border-slate-200 bg-[#F8FAFC] p-3.5 text-xs text-slate-600 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-300">
                     <strong>Temporary access overrides</strong> temporarily restore portal access while keeping contractual tuition balances intact. <strong>Complimentary exemptions</strong> formally waive payment obligations.
                   </div>
@@ -1690,8 +1929,13 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
             </div>
 
             <div className="max-h-[70vh] overflow-y-auto px-5 py-4 space-y-3.5 text-xs">
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-600 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300">
-                Changes apply strictly to <strong>{tutorEditorTarget.programName}</strong> and will not overwrite tutors assigned to this student&apos;s other programmes.
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300">
+                <span>
+                  Applies strictly to <strong>{tutorEditorTarget.programName}</strong> — other programmes for {tutorEditorTarget.childName} remain untouched.
+                </span>
+                <span className="font-semibold tabular-nums text-slate-900 dark:text-white">
+                  Parent Pays: {formatNaira(tutorEditorTarget.feeAmount)} / {tutorEditorTarget.billingCycle}
+                </span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1728,7 +1972,7 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                           : 'border-slate-300 text-slate-700 dark:border-zinc-700 dark:text-zinc-300'
                       }`}
                     >
-                      Private 1-on-1 (₦/cycle)
+                      Private 1-on-1 (₦ or %)
                     </button>
                   </div>
                 </div>
@@ -1768,7 +2012,7 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                               ...prev,
                               tutorRows: [
                                 ...prev.tutorRows,
-                                { tutorId: '', payoutRate: '', roleLabel: '' },
+                                { tutorId: '', payoutBasis: 'FIXED_AMOUNT', payoutRate: '', payoutPercentage: '', roleLabel: '' },
                               ],
                             }
                           : prev
@@ -1791,6 +2035,21 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                       .map((r) => r.tutorId.trim())
                       .filter(Boolean)
                   );
+                  const rowResolvedNaira = resolveEffectiveTutorPayoutRate(
+                    {
+                      payoutBasis: row.payoutBasis,
+                      payoutPercentage:
+                        row.payoutBasis === 'PERCENTAGE_OF_PROGRAMME_FEE'
+                          ? Number(row.payoutPercentage || 0)
+                          : null,
+                      payoutRate: Number(row.payoutRate || 0),
+                    },
+                    tutorEditorTarget.feeAmount
+                  );
+                  const rowResolvedPct =
+                    tutorEditorTarget.feeAmount > 0 && rowResolvedNaira > 0
+                      ? Math.round((rowResolvedNaira / tutorEditorTarget.feeAmount) * 1000) / 10
+                      : 0;
                   return (
                     <div
                       key={`ws-tutor-row-${idx}`}
@@ -1810,7 +2069,7 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                                       ...prev,
                                       tutorRows:
                                         prev.tutorRows.length <= 1
-                                          ? [{ tutorId: '', payoutRate: '', roleLabel: '' }]
+                                          ? [{ tutorId: '', payoutBasis: 'FIXED_AMOUNT', payoutRate: '', payoutPercentage: '', roleLabel: '' }]
                                           : prev.tutorRows.filter((_, i) => i !== idx),
                                     }
                                   : prev
@@ -1824,7 +2083,7 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                       </div>
 
                       <div className={`grid grid-cols-1 gap-2 ${tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' ? 'sm:grid-cols-12' : 'sm:grid-cols-2'}`}>
-                        <div className={tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' ? 'sm:col-span-5' : ''}>
+                        <div className={tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' ? 'sm:col-span-4' : ''}>
                           <select
                             value={row.tutorId}
                             onChange={(e) =>
@@ -1877,28 +2136,95 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
                         </div>
 
                         {tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' && (
-                          <div className="sm:col-span-4">
-                            <input
-                              type="number"
-                              min={0}
-                              step={500}
-                              value={row.payoutRate}
-                              onChange={(e) =>
-                                setTutorEditorTarget((prev) =>
-                                  prev
-                                    ? {
-                                        ...prev,
-                                        tutorRows: prev.tutorRows.map((item, i) =>
-                                          i === idx ? { ...item, payoutRate: e.target.value } : item
-                                        ),
-                                      }
-                                    : prev
-                                )
-                              }
-                              placeholder="₦ / cycle (e.g. 15000)"
-                              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-mono tabular-nums dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
-                            />
-                          </div>
+                          <>
+                            <div className="sm:col-span-2">
+                              <select
+                                value={row.payoutBasis}
+                                onChange={(e) => {
+                                  const nextBasis = e.target.value as TutorPayoutBasis;
+                                  setTutorEditorTarget((prev) => {
+                                    if (!prev) return prev;
+                                    const fee = prev.feeAmount;
+                                    return {
+                                      ...prev,
+                                      tutorRows: prev.tutorRows.map((item, i) => {
+                                        if (i !== idx) return item;
+                                        if (nextBasis === 'PERCENTAGE_OF_PROGRAMME_FEE') {
+                                          const derivedPct =
+                                            fee > 0 && Number(item.payoutRate || 0) > 0
+                                              ? String(Math.min(100, Math.round((Number(item.payoutRate) / fee) * 1000) / 10))
+                                              : item.payoutPercentage;
+                                          return { ...item, payoutBasis: nextBasis, payoutPercentage: derivedPct };
+                                        }
+                                        const derivedNaira =
+                                          fee > 0 && Number(item.payoutPercentage || 0) > 0
+                                            ? String(Math.round((fee * Number(item.payoutPercentage)) / 100))
+                                            : item.payoutRate;
+                                        return { ...item, payoutBasis: nextBasis, payoutRate: derivedNaira };
+                                      }),
+                                    };
+                                  });
+                                }}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                              >
+                                <option value="FIXED_AMOUNT">Fixed ₦</option>
+                                <option value="PERCENTAGE_OF_PROGRAMME_FEE">% of Fee</option>
+                              </select>
+                            </div>
+                            <div className="sm:col-span-3">
+                              {row.payoutBasis === 'PERCENTAGE_OF_PROGRAMME_FEE' ? (
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={100}
+                                  step={1}
+                                  value={row.payoutPercentage}
+                                  onChange={(e) =>
+                                    setTutorEditorTarget((prev) =>
+                                      prev
+                                        ? {
+                                            ...prev,
+                                            tutorRows: prev.tutorRows.map((item, i) =>
+                                              i === idx ? { ...item, payoutPercentage: e.target.value } : item
+                                            ),
+                                          }
+                                        : prev
+                                    )
+                                  }
+                                  placeholder="% (e.g. 50)"
+                                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-mono tabular-nums dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                                />
+                              ) : (
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={500}
+                                  value={row.payoutRate}
+                                  onChange={(e) =>
+                                    setTutorEditorTarget((prev) =>
+                                      prev
+                                        ? {
+                                            ...prev,
+                                            tutorRows: prev.tutorRows.map((item, i) =>
+                                              i === idx ? { ...item, payoutRate: e.target.value } : item
+                                            ),
+                                          }
+                                        : prev
+                                    )
+                                  }
+                                  placeholder="₦ / cycle"
+                                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-mono tabular-nums dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                                />
+                              )}
+                              {tutorEditorTarget.feeAmount > 0 && rowResolvedNaira > 0 && (
+                                <div className="mt-1 text-[10px] tabular-nums text-slate-500 dark:text-zinc-400">
+                                  {row.payoutBasis === 'PERCENTAGE_OF_PROGRAMME_FEE'
+                                    ? `= ${formatNaira(rowResolvedNaira)}`
+                                    : `= ${rowResolvedPct}% of fee`}
+                                </div>
+                              )}
+                            </div>
+                          </>
                         )}
                       </div>
                     </div>
@@ -1908,21 +2234,39 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
 
               {tutorEditorTarget.deliveryType === 'PRIVATE_MENTORSHIP' ? (
                 (() => {
-                  const combined = tutorEditorTarget.tutorRows.reduce(
-                    (sum, r) => sum + (r.tutorId.trim() ? Math.max(0, Number(r.payoutRate || 0) || 0) : 0),
-                    0
-                  );
+                  const combined = tutorEditorTarget.tutorRows.reduce((sum, r) => {
+                    if (!r.tutorId.trim()) return sum;
+                    return (
+                      sum +
+                      resolveEffectiveTutorPayoutRate(
+                        {
+                          payoutBasis: r.payoutBasis,
+                          payoutPercentage:
+                            r.payoutBasis === 'PERCENTAGE_OF_PROGRAMME_FEE'
+                              ? Number(r.payoutPercentage || 0)
+                              : null,
+                          payoutRate: Number(r.payoutRate || 0),
+                        },
+                        tutorEditorTarget.feeAmount
+                      )
+                    );
+                  }, 0);
+                  const platformRetained = Math.max(0, tutorEditorTarget.feeAmount - combined);
+                  const pctOfFee =
+                    tutorEditorTarget.feeAmount > 0
+                      ? Math.round((combined / tutorEditorTarget.feeAmount) * 1000) / 10
+                      : 0;
                   return (
                     <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-400">
                       <span className="tabular-nums">
-                        Combined payout: <strong className="text-slate-900 dark:text-white">{formatNaira(combined)}</strong> / {tutorEditorTarget.billingCycle}
-                        {tutorEditorTarget.feeAmount > 0 && (
-                          <> · Tuition fee: <strong className="text-slate-900 dark:text-white">{formatNaira(tutorEditorTarget.feeAmount)}</strong></>
-                        )}
+                        Parent Pays: <strong className="text-slate-900 dark:text-white">{formatNaira(tutorEditorTarget.feeAmount)}</strong> ·
+                        Tutors Total: <strong className="text-slate-900 dark:text-white">{formatNaira(combined)}</strong>
+                        {tutorEditorTarget.feeAmount > 0 ? ` (${pctOfFee}%)` : ''} ·
+                        Platform Retains: <strong className="text-slate-900 dark:text-white">{formatNaira(platformRetained)}</strong>
                       </span>
                       {tutorEditorTarget.feeAmount > 0 && combined > tutorEditorTarget.feeAmount && (
                         <p className="mt-1 font-semibold text-[#B91C1C]">
-                          Combined tutor payouts exceed this programme&apos;s agreed tuition fee.
+                          Combined tutor payouts exceed what the parent pays for this programme ({formatNaira(tutorEditorTarget.feeAmount)}).
                         </p>
                       )}
                     </div>
@@ -1973,6 +2317,14 @@ export const ParentAccountWorkspace: React.FC<ParentAccountWorkspaceProps> = ({
           </div>
         </div>
       )}
+
+      <ParentTempAccessModal
+        open={tempAccessOpen}
+        parentId={String(account.id || target.accountId || '')}
+        parentName={String(account.name || target.accountName || 'Parent')}
+        parentEmail={String(account.email || '')}
+        onClose={() => setTempAccessOpen(false)}
+      />
     </div>
   );
 };

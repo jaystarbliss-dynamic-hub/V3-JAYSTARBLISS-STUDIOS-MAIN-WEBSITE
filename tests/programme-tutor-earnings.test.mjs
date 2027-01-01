@@ -11,12 +11,18 @@ import {
   resolvePrivateEnrolmentTutorAssignment,
   resolvePrivateEnrolmentTutorAssignments,
   normalizeEnrolmentTutorEntries,
+  normalizeTutorPayoutBasis,
+  resolveEffectiveTutorPayoutRate,
   formatAssignedTutorsDisplay,
   resolveAuthoritativeTutorAllocation,
   buildBillingCycleKey,
   computeWalletReversalAdjustment,
   summarizeProgrammeTutorEarnings,
 } from "../api/_lib/programme-tutor-earnings-core.ts";
+
+import {
+  resolveActiveBillableProgrammesFromSeriesState,
+} from "../api/_lib/series-billing-progression.ts";
 
 import {
   allocateProgrammeTutorEarningsForPayment,
@@ -1446,3 +1452,512 @@ test("Test 12: Multi-tutor configuration is integrated across Parent Billing UI 
   assert.ok(billingAdmin.includes("body.tutorAssignments"), "billing-admin must accept tutorAssignments");
   assert.ok(billingFallback.includes("body.tutorAssignments"), "billingFirestoreFallback must accept tutorAssignments");
 });
+
+// ---------------------------------------------------------------------------
+// TEST 13: Splitting ONE Programme Between 2 Tutors via % of Parent's Programme Fee
+// ---------------------------------------------------------------------------
+test("Test 13: Splitting one programme across co-tutors using % of Parent's Programme Fee dynamically tracks fee changes and partial payments", async () => {
+  // Pure helper checks
+  assert.equal(normalizeTutorPayoutBasis("PERCENTAGE_OF_PROGRAMME_FEE"), "PERCENTAGE_OF_PROGRAMME_FEE");
+  assert.equal(normalizeTutorPayoutBasis("FIXED_AMOUNT"), "FIXED_AMOUNT");
+  assert.equal(normalizeTutorPayoutBasis("unexpected"), "FIXED_AMOUNT");
+
+  assert.equal(
+    resolveEffectiveTutorPayoutRate(
+      { payoutBasis: "PERCENTAGE_OF_PROGRAMME_FEE", payoutPercentage: 40, payoutRate: 0 },
+      60_000
+    ),
+    24_000
+  );
+  assert.equal(
+    resolveEffectiveTutorPayoutRate(
+      { payoutBasis: "FIXED_AMOUNT", payoutRate: 18_500 },
+      60_000
+    ),
+    18_500
+  );
+
+  const db = createMockFirestore({
+    users: {
+      tutor_lead: { name: "CM John", email: "john@jaystarbliss.com" },
+      tutor_co: { name: "Hanna Leigh", email: "hanna@jaystarbliss.com" },
+    },
+    programs: {
+      prog_coding: { title: "Developers — Early Stage" },
+    },
+    individualStudents: {
+      stu_split_pct: {
+        fullName: "Shawn Learner",
+        currentBillableProgramId: "prog_coding",
+        enrolledPrograms: [
+          {
+            programId: "prog_coding",
+            programTitle: "Developers — Early Stage",
+            deliveryType: "PRIVATE_MENTORSHIP",
+            agreedFee: 60_000,
+          },
+        ],
+      },
+    },
+    programme_enrollments: {
+      enr_split_pct: {
+        studentDocId: "stu_split_pct",
+        programId: "prog_coding",
+        programTitle: "Developers — Early Stage",
+        deliveryType: "PRIVATE_MENTORSHIP",
+        agreedFee: 60_000,
+      },
+    },
+    payments: {
+      PAY_PCT_FULL: { amount: 60_000, baseAmount: 60_000, status: "PAID" },
+      PAY_PCT_PART_1: { amount: 30_000, baseAmount: 30_000, status: "PARTIALLY_PAID" },
+      PAY_PCT_PART_2: { amount: 30_000, baseAmount: 30_000, status: "PAID" },
+      PAY_PCT_RAISED: { amount: 80_000, baseAmount: 80_000, status: "PAID" },
+    },
+  });
+
+  // Save 40% + 25% split anchored to parent's ₦60,000 fee
+  const saved = await updateProgrammeEnrollmentTutorAssignment(db, {
+    studentId: "stu_split_pct",
+    programmeEnrollmentId: "enr_split_pct",
+    programId: "prog_coding",
+    programTitle: "Developers — Early Stage",
+    deliveryType: "PRIVATE_MENTORSHIP",
+    programmeAgreedFee: 60_000,
+    tutorAssignments: [
+      {
+        tutorId: "tutor_lead",
+        payoutBasis: "PERCENTAGE_OF_PROGRAMME_FEE",
+        payoutPercentage: 40,
+        payoutRate: 0,
+        roleLabel: "Lead",
+      },
+      {
+        tutorId: "tutor_co",
+        payoutBasis: "PERCENTAGE_OF_PROGRAMME_FEE",
+        payoutPercentage: 25,
+        payoutRate: 0,
+        roleLabel: "Practical",
+      },
+    ],
+    billingCycle: "monthly",
+    actorUid: "admin_1",
+  });
+
+  assert.equal(saved.updated, true);
+  assert.equal(saved.tutorPayoutRate, 39_000); // 40% (24k) + 25% (15k)
+  assert.equal(saved.privateTutorAssignments[0].payoutBasis, "PERCENTAGE_OF_PROGRAMME_FEE");
+  assert.equal(saved.privateTutorAssignments[0].payoutPercentage, 40);
+  assert.equal(saved.privateTutorAssignments[0].payoutRate, 24_000);
+  assert.equal(saved.privateTutorAssignments[1].payoutPercentage, 25);
+  assert.equal(saved.privateTutorAssignments[1].payoutRate, 15_000);
+
+  // Full ₦60,000 payment → Tutor Lead ₦24,000 (40%), Tutor Co ₦15,000 (25%), Platform retains ₦21,000
+  const fullRes = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_PCT_FULL",
+    programmeEnrollmentId: "enr_split_pct",
+    programId: "prog_coding",
+    studentId: "stu_split_pct",
+    paidAmount: 60_000,
+    contractAmount: 60_000,
+    paidAt: "2026-09-05T10:00:00.000Z",
+    paymentSource: "PAYSTACK_VERIFY",
+  });
+  assert.equal(fullRes.allocated, true);
+  assert.equal(fullRes.totalAllocatedAmount, 39_000);
+  assert.equal(fullRes.platformRetainedAmount, 21_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_lead")?.availableBalance, 24_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_co")?.availableBalance, 15_000);
+
+  const ledgerFull = db._getAll("programmeTutorEarnings").filter((r) => r.paymentReference === "PAY_PCT_FULL");
+  assert.equal(ledgerFull.length, 2);
+  const leadLedger = ledgerFull.find((r) => r.tutorId === "tutor_lead");
+  const coLedger = ledgerFull.find((r) => r.tutorId === "tutor_co");
+  assert.equal(leadLedger?.payoutMethod, "PERCENTAGE");
+  assert.equal(leadLedger?.percentage, 40);
+  assert.equal(coLedger?.payoutMethod, "PERCENTAGE");
+  assert.equal(coLedger?.percentage, 25);
+
+  // Two 50% partial instalments in October 2026 → ₦12,000 + ₦7,500 each instalment, capping at ₦24,000 + ₦15,000
+  const p1 = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_PCT_PART_1",
+    programmeEnrollmentId: "enr_split_pct",
+    programId: "prog_coding",
+    studentId: "stu_split_pct",
+    paidAmount: 30_000,
+    contractAmount: 60_000,
+    paidAt: "2026-10-05T10:00:00.000Z",
+    paymentSource: "ADMIN_MANUAL",
+  });
+  assert.equal(p1.totalAllocatedAmount, 19_500);
+  assert.equal(db._getDoc("staffWallets", "tutor_lead")?.availableBalance, 36_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_co")?.availableBalance, 22_500);
+
+  const p2 = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_PCT_PART_2",
+    programmeEnrollmentId: "enr_split_pct",
+    programId: "prog_coding",
+    studentId: "stu_split_pct",
+    paidAmount: 30_000,
+    contractAmount: 60_000,
+    paidAt: "2026-10-15T10:00:00.000Z",
+    paymentSource: "ADMIN_MANUAL",
+  });
+  assert.equal(p2.totalAllocatedAmount, 19_500);
+  assert.equal(db._getDoc("staffWallets", "tutor_lead")?.availableBalance, 48_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_co")?.availableBalance, 30_000);
+
+  // Dynamic fee sync: parent's agreed fee rises to ₦80,000 in November → percentage entries resolve to ₦32,000 + ₦20,000 automatically!
+  await db.collection("programme_enrollments").doc("enr_split_pct").set({ agreedFee: 80_000 }, { merge: true });
+  const raisedRes = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_PCT_RAISED",
+    programmeEnrollmentId: "enr_split_pct",
+    programId: "prog_coding",
+    studentId: "stu_split_pct",
+    paidAmount: 80_000,
+    contractAmount: 80_000,
+    paidAt: "2026-11-05T10:00:00.000Z",
+    paymentSource: "PAYSTACK_VERIFY",
+  });
+  assert.equal(raisedRes.allocated, true);
+  assert.equal(raisedRes.totalAllocatedAmount, 52_000); // 40% (32k) + 25% (20k)
+  assert.equal(raisedRes.platformRetainedAmount, 28_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_lead")?.availableBalance, 80_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_co")?.availableBalance, 50_000);
+});
+
+// ---------------------------------------------------------------------------
+// TEST 14: Same Child on TWO Different Programmes with Separate Tutors & Parent Fees
+// ---------------------------------------------------------------------------
+test("Test 14: Same child enrolled in two different programmes keeps each programme's parent fee and tutor payout strictly isolated", async () => {
+  const db = createMockFirestore({
+    users: {
+      tutor_john: { name: "CM John", email: "john@jaystarbliss.com" },
+      tutor_co_a: { name: "Co Mentor A", email: "coa@jaystarbliss.com" },
+      tutor_hanna: { name: "Hanna Leigh", email: "hanna@jaystarbliss.com" },
+    },
+    programs: {
+      prog_a: { title: "Developers — Early Stage" },
+      prog_b: { title: "UI/UX Design Track" },
+    },
+    individualStudents: {
+      stu_two_progs: {
+        fullName: "Shawn Torru",
+        selectedProgramIds: ["prog_a", "prog_b"],
+        enrolledPrograms: [
+          {
+            programId: "prog_a",
+            programTitle: "Developers — Early Stage",
+            programmeEnrollmentId: "enr_prog_a",
+            deliveryType: "PRIVATE_MENTORSHIP",
+            agreedFee: 35_000,
+          },
+          {
+            programId: "prog_b",
+            programTitle: "UI/UX Design Track",
+            programmeEnrollmentId: "enr_prog_b",
+            deliveryType: "PRIVATE_MENTORSHIP",
+            agreedFee: 50_000,
+          },
+        ],
+      },
+    },
+    programme_enrollments: {
+      enr_prog_a: {
+        studentDocId: "stu_two_progs",
+        programId: "prog_a",
+        programTitle: "Developers — Early Stage",
+        deliveryType: "PRIVATE_MENTORSHIP",
+        agreedFee: 35_000,
+      },
+      enr_prog_b: {
+        studentDocId: "stu_two_progs",
+        programId: "prog_b",
+        programTitle: "UI/UX Design Track",
+        deliveryType: "PRIVATE_MENTORSHIP",
+        agreedFee: 50_000,
+      },
+    },
+    payments: {
+      PAY_PROG_A: { amount: 35_000, baseAmount: 35_000, status: "PAID" },
+      PAY_PROG_B: { amount: 50_000, baseAmount: 50_000, status: "PAID" },
+      PAY_PROG_A_SPLIT: { amount: 35_000, baseAmount: 35_000, status: "PAID" },
+    },
+  });
+
+  // Assign Programme A (₦35,000) to CM John @ fixed ₦20,000
+  await updateProgrammeEnrollmentTutorAssignment(db, {
+    studentId: "stu_two_progs",
+    programmeEnrollmentId: "enr_prog_a",
+    programId: "prog_a",
+    programTitle: "Developers — Early Stage",
+    deliveryType: "PRIVATE_MENTORSHIP",
+    programmeAgreedFee: 35_000,
+    tutorAssignments: [
+      { tutorId: "tutor_john", payoutBasis: "FIXED_AMOUNT", payoutRate: 20_000 },
+    ],
+    actorUid: "admin_1",
+  });
+
+  // Assign Programme B (₦50,000) to Hanna Leigh @ 60% of parent's ₦50,000 fee (= ₦30,000)
+  await updateProgrammeEnrollmentTutorAssignment(db, {
+    studentId: "stu_two_progs",
+    programmeEnrollmentId: "enr_prog_b",
+    programId: "prog_b",
+    programTitle: "UI/UX Design Track",
+    deliveryType: "PRIVATE_MENTORSHIP",
+    programmeAgreedFee: 50_000,
+    tutorAssignments: [
+      {
+        tutorId: "tutor_hanna",
+        payoutBasis: "PERCENTAGE_OF_PROGRAMME_FEE",
+        payoutPercentage: 60,
+        payoutRate: 0,
+      },
+    ],
+    actorUid: "admin_1",
+  });
+
+  // Verify Programme A still has CM John @ ₦20,000 and Programme B has Hanna @ ₦30,000 (60%)
+  assert.equal(db._getDoc("programme_enrollments", "enr_prog_a")?.tutorId, "tutor_john");
+  assert.equal(db._getDoc("programme_enrollments", "enr_prog_a")?.tutorPayoutRate, 20_000);
+  assert.equal(db._getDoc("programme_enrollments", "enr_prog_b")?.tutorId, "tutor_hanna");
+  assert.equal(db._getDoc("programme_enrollments", "enr_prog_b")?.tutorPayoutRate, 30_000);
+
+  // Payment for Programme A credits ONLY CM John ₦20,000 (₦0 to Hanna)
+  const allocA = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_PROG_A",
+    programmeEnrollmentId: "enr_prog_a",
+    programId: "prog_a",
+    studentId: "stu_two_progs",
+    paidAmount: 35_000,
+    contractAmount: 35_000,
+    paidAt: "2026-09-05T10:00:00.000Z",
+    paymentSource: "PAYSTACK_VERIFY",
+  });
+  assert.equal(allocA.totalAllocatedAmount, 20_000);
+  assert.equal(allocA.platformRetainedAmount, 15_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_john")?.availableBalance, 20_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_hanna")?.availableBalance ?? 0, 0);
+
+  // Payment for Programme B credits ONLY Hanna Leigh ₦30,000 (CM John stays at ₦20,000)
+  const allocB = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_PROG_B",
+    programmeEnrollmentId: "enr_prog_b",
+    programId: "prog_b",
+    studentId: "stu_two_progs",
+    paidAmount: 50_000,
+    contractAmount: 50_000,
+    paidAt: "2026-09-05T10:05:00.000Z",
+    paymentSource: "PAYSTACK_VERIFY",
+  });
+  assert.equal(allocB.totalAllocatedAmount, 30_000);
+  assert.equal(allocB.platformRetainedAmount, 20_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_john")?.availableBalance, 20_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_hanna")?.availableBalance, 30_000);
+
+  // Combined case: split Programme A between 2 tutors (₦12k + ₦8k) without touching Programme B (Hanna ₦30k)
+  await updateProgrammeEnrollmentTutorAssignment(db, {
+    studentId: "stu_two_progs",
+    programmeEnrollmentId: "enr_prog_a",
+    programId: "prog_a",
+    programTitle: "Developers — Early Stage",
+    deliveryType: "PRIVATE_MENTORSHIP",
+    programmeAgreedFee: 35_000,
+    tutorAssignments: [
+      { tutorId: "tutor_john", payoutBasis: "FIXED_AMOUNT", payoutRate: 12_000, roleLabel: "Lead" },
+      { tutorId: "tutor_co_a", payoutBasis: "FIXED_AMOUNT", payoutRate: 8_000, roleLabel: "Lab" },
+    ],
+    actorUid: "admin_1",
+  });
+
+  // Programme B untouched
+  assert.equal(db._getDoc("programme_enrollments", "enr_prog_b")?.tutorId, "tutor_hanna");
+  assert.equal(db._getDoc("programme_enrollments", "enr_prog_b")?.tutorPayoutRate, 30_000);
+
+  // October renewal on Programme A splits ₦12k + ₦8k cleanly; Hanna untouched at ₦30k
+  const allocASplit = await allocateProgrammeTutorEarningsForPayment(db, {
+    paymentReference: "PAY_PROG_A_SPLIT",
+    programmeEnrollmentId: "enr_prog_a",
+    programId: "prog_a",
+    studentId: "stu_two_progs",
+    paidAmount: 35_000,
+    contractAmount: 35_000,
+    paidAt: "2026-10-05T10:00:00.000Z",
+    paymentSource: "PAYSTACK_VERIFY",
+  });
+  assert.equal(allocASplit.totalAllocatedAmount, 20_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_john")?.availableBalance, 32_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_co_a")?.availableBalance, 8_000);
+  assert.equal(db._getDoc("staffWallets", "tutor_hanna")?.availableBalance, 30_000);
+});
+
+// ---------------------------------------------------------------------------
+// TEST 15: Multi-Programme Helper & Per-Programme Fee-Anchored UI/Backend Guards
+// ---------------------------------------------------------------------------
+test("Test 15: resolveActiveBillableProgrammesFromSeriesState returns all active programmes and UI/backend wire per-programme fee-anchored payouts", () => {
+  const active = resolveActiveBillableProgrammesFromSeriesState({
+    seriesPathways: [
+      {
+        seriesId: "ser_dev",
+        seriesTitle: "Developers Series",
+        isMultiStageSeries: true,
+        totalStages: 2,
+        currentStage: {
+          programId: "prog_dev_1",
+          title: "Developers — Early Stage",
+          order: 1,
+          fee: 35_000,
+          status: "CURRENT",
+        },
+        orderedStages: [
+          { programId: "prog_dev_1", title: "Developers — Early Stage", order: 1, fee: 35_000, status: "CURRENT" },
+          { programId: "prog_dev_2", title: "Developers — Mid Stage", order: 2, fee: 45_000, status: "UPCOMING" },
+        ],
+      },
+    ],
+    standaloneStages: [
+      { programId: "prog_design", title: "UI/UX Design Track", order: 1, fee: 50_000, status: "CURRENT" },
+      { programId: "prog_done", title: "Completed Scratch", order: 1, fee: 20_000, status: "COMPLETED" },
+    ],
+  });
+
+  assert.equal(active.length, 2);
+  assert.deepEqual(
+    active.map((p) => p.programId),
+    ["prog_dev_1", "prog_design"]
+  );
+  assert.equal(active[0].catalogFee, 35_000);
+  assert.equal(active[1].catalogFee, 50_000);
+  assert.equal(active[0].isMultiStageSeries, true);
+  assert.equal(active[1].isMultiStageSeries, false);
+
+  const root = process.cwd();
+  const files = [
+    ["StudentProgrammeSetup", "src/components/admin/billing/StudentProgrammeSetup.tsx"],
+    ["ParentAccountWorkspace", "src/components/admin/billing/ParentAccountWorkspace.tsx"],
+    ["ParentTuitionModal", "src/components/portal/ParentTuitionModal.tsx"],
+    ["billing-admin", "netlify/functions/billing-admin.ts"],
+    ["billingFirestoreFallback", "src/lib/billingFirestoreFallback.ts"],
+  ];
+
+  for (const [label, relPath] of files) {
+    const src = fs.readFileSync(path.join(root, relPath), "utf8");
+    assert.ok(src.includes("payoutBasis"), `${label} must support payoutBasis (fixed vs % of programme fee)`);
+    assert.ok(src.includes("payoutPercentage"), `${label} must support payoutPercentage`);
+    assert.ok(src.includes("programmeAgreedFee"), `${label} must anchor tutor payouts to programmeAgreedFee`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// TEST 16: New Programme Enrollment Inherits Active Paid Cycle Coverage & UI Save Ordering Guards
+// ---------------------------------------------------------------------------
+test("Test 16: Creating a new programme_enrollments doc for an already-PAID student preserves PAID coverage and UI save flows run tutor assignment first", async () => {
+  const db = createMockFirestore({
+    users: {
+      tutor_john: { name: "CM JOHN", email: "john@jaystarbliss.com" },
+      tutor_hanna: { name: "Hanna Leigh", email: "hanna@jaystarbliss.com" },
+    },
+    programs: {
+      prog_dev: { title: "Developers — Early Stage", price: 35_000 },
+      prog_design: { title: "UI/UX Design Track", price: 50_000 },
+    },
+    individualStudents: {
+      stu_paid_multi: {
+        fullName: "Shawn Torru",
+        parentId: "parent_torru",
+        programId: "prog_dev",
+        currentBillableProgramId: "prog_dev",
+        paymentStatus: "PAID",
+        remainingBalance: 0,
+        paidThrough: "2027-02-02T23:59:59.000Z",
+        nextDueDate: "2027-02-02T00:00:00.000Z",
+        enrolledPrograms: [
+          {
+            programId: "prog_dev",
+            programTitle: "Developers — Early Stage",
+            agreedFee: 35_000,
+            deliveryType: "PRIVATE_MENTORSHIP",
+            tutorId: "tutor_john",
+            tutorName: "CM JOHN",
+            tutorPayoutRate: 20_000,
+            paymentStatus: "PAID",
+            remainingBalance: 0,
+            paidThrough: "2027-02-02T23:59:59.000Z",
+          },
+          {
+            programId: "prog_design",
+            programTitle: "UI/UX Design Track",
+            agreedFee: 50_000,
+            deliveryType: "PRIVATE_MENTORSHIP",
+          },
+        ],
+      },
+    },
+  });
+
+  // Programme 2 has no programme_enrollments doc yet; assigning tutor creates it cleanly without flipping PAID status
+  const res = await updateProgrammeEnrollmentTutorAssignment(db, {
+    studentId: "stu_paid_multi",
+    programId: "prog_design",
+    programTitle: "UI/UX Design Track",
+    deliveryType: "PRIVATE_MENTORSHIP",
+    programmeAgreedFee: 50_000,
+    tutorAssignments: [
+      { tutorId: "tutor_hanna", payoutBasis: "PERCENTAGE_OF_PROGRAMME_FEE", payoutPercentage: 60, roleLabel: "Lead" },
+    ],
+    billingCycle: "monthly",
+    actorUid: "admin_1",
+  });
+
+  assert.ok(res.programmeEnrollmentId, "Should return the created programmeEnrollmentId");
+  const createdEnr = db._getDoc("programme_enrollments", res.programmeEnrollmentId);
+  assert.ok(createdEnr, "New programme_enrollments doc should be created");
+  assert.equal(createdEnr.parentId, "parent_torru");
+  assert.equal(createdEnr.status, "ACTIVE");
+  assert.equal(createdEnr.agreedFee, 50_000);
+  assert.equal(createdEnr.tutorId, "tutor_hanna");
+  assert.equal(createdEnr.tutorPayoutRate, 30_000);
+  assert.equal(createdEnr.paymentStatus, "PAID", "Must inherit PAID status from student active coverage");
+  assert.equal(createdEnr.remainingBalance, 0, "Must preserve ₦0 balance when student is paid through future date");
+  assert.equal(createdEnr.paidThrough, "2027-02-02T23:59:59.000Z");
+
+  // Programme 1 on individualStudents.enrolledPrograms must remain completely untouched
+  const stu = db._getDoc("individualStudents", "stu_paid_multi");
+  const prog1 = stu.enrolledPrograms.find((p) => p.programId === "prog_dev");
+  const prog2 = stu.enrolledPrograms.find((p) => p.programId === "prog_design");
+  assert.equal(prog1.tutorId, "tutor_john");
+  assert.equal(prog1.tutorPayoutRate, 20_000);
+  assert.equal(prog2.tutorId, "tutor_hanna");
+  assert.equal(prog2.tutorPayoutRate, 30_000);
+  assert.equal(prog2.programmeEnrollmentId, res.programmeEnrollmentId);
+
+  // Guard save ordering in StudentProgrammeSetup & ParentTuitionModal + multi-tutor support in AdminProgrammeTutorEarningsPanel
+  const root = process.cwd();
+  const setupSrc = fs.readFileSync(path.join(root, "src/components/admin/billing/StudentProgrammeSetup.tsx"), "utf8");
+  const setupTutorIdx = setupSrc.indexOf("action: 'update_programme_tutor_assignment'");
+  const setupFeeIdx = setupSrc.indexOf("action: 'update_programme_fee_agreement'");
+  assert.ok(setupTutorIdx > 0 && setupFeeIdx > setupTutorIdx, "StudentProgrammeSetup must call update_programme_tutor_assignment BEFORE update_programme_fee_agreement");
+  assert.ok(setupSrc.includes("const resolvedEnrId"), "StudentProgrammeSetup must pass resolvedEnrId to subsequent billing actions");
+
+  const modalSrc = fs.readFileSync(path.join(root, "src/components/portal/ParentTuitionModal.tsx"), "utf8");
+  const modalTutorIdx = modalSrc.indexOf("action: 'update_programme_tutor_assignment'");
+  const modalFeeIdx = modalSrc.indexOf("action: 'update_programme_fee_agreement'");
+  assert.ok(modalTutorIdx > 0 && modalFeeIdx > modalTutorIdx, "ParentTuitionModal must call update_programme_tutor_assignment BEFORE update_programme_fee_agreement");
+  assert.ok(modalSrc.includes("isMultiProgrammeStudent"), "ParentTuitionModal must guard root student doc writes for multi-programme students");
+
+  const earningsPanelSrc = fs.readFileSync(path.join(root, "src/components/admin/AdminProgrammeTutorEarningsPanel.tsx"), "utf8");
+  assert.ok(earningsPanelSrc.includes("Add Another Tutor"), "AdminProgrammeTutorEarningsPanel review modal must support multi-tutor splitting");
+  assert.ok(earningsPanelSrc.includes("PERCENTAGE_OF_PROGRAMME_FEE"), "AdminProgrammeTutorEarningsPanel must support % of Parent Fee payout basis");
+  assert.ok(earningsPanelSrc.includes("tutorAssignments"), "AdminProgrammeTutorEarningsPanel must forward tutorAssignments during reallocation");
+
+  const rulesSrc = fs.readFileSync(path.join(root, "firestore.rules"), "utf8");
+  const enrRulesStart = rulesSrc.indexOf("match /programme_enrollments/{enrollmentId}");
+  const enrRulesSnippet = rulesSrc.slice(enrRulesStart, enrRulesStart + 900);
+  assert.ok(
+    enrRulesSnippet.includes("allow create: if isAnyAdmin() ||"),
+    "firestore.rules must allow admins (isAnyAdmin()) to create programme_enrollments documents"
+  );
+});
+
+

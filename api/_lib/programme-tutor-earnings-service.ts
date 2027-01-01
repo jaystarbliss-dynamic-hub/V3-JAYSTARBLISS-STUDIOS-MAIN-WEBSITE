@@ -7,13 +7,16 @@ import {
   isPrivateMentorshipEarningRecord,
   normalizeEnrolmentTutorEntries,
   normalizeProgrammeTutorAssignments,
+  normalizeTutorPayoutBasis,
   resolveAuthoritativeDeliveryMode,
   resolveAuthoritativeTutorAllocation,
+  resolveEffectiveTutorPayoutRate,
   validateProgrammeTutorAssignments,
   type AuthoritativeTutorAllocationDecision,
   type EnrolmentTutorEntry,
   type ProgrammeTutorAssignment,
   type ProgrammeTutorEarningRecord,
+  type TutorPayoutBasis,
 } from "./programme-tutor-earnings-core.ts";
 
 /**
@@ -1392,11 +1395,14 @@ export async function updateProgrammeEnrollmentTutorAssignment(
     tutorName?: string | null;
     tutorEmail?: string | null;
     tutorPayoutRate?: number | null;
+    programmeAgreedFee?: number | null;
     tutorAssignments?: Array<{
       tutorId: string;
       tutorName?: string | null;
       tutorEmail?: string | null;
       payoutRate?: number | null;
+      payoutBasis?: TutorPayoutBasis | string | null;
+      payoutPercentage?: number | null;
       roleLabel?: string | null;
     }> | null;
     billingCycle?: string | null;
@@ -1437,22 +1443,53 @@ export async function updateProgrammeEnrollmentTutorAssignment(
     throw new Error("STUDENT_AND_PROGRAMME_REQUIRED");
   }
 
+  if (!existingEnrData) {
+    const qSnap = await db
+      .collection("programme_enrollments")
+      .where("studentDocId", "==", studentId)
+      .limit(30)
+      .get()
+      .catch(() => ({ docs: [] as FirebaseFirestore.QueryDocumentSnapshot[] }));
+    const found = (qSnap.docs || []).find((d) => {
+      const data = d.data() || {};
+      return asString(data.programId || data.programmeId) === programId;
+    });
+    if (found) {
+      enrId = found.id;
+      existingEnrData = found.data() || {};
+    }
+  }
+
+  const effectiveProgrammeFee = Number(
+    params.programmeAgreedFee ??
+      existingEnrData?.agreedFee ??
+      existingEnrData?.parentAgreedFee ??
+      existingEnrData?.approvedFee ??
+      existingEnrData?.tuitionFee ??
+      existingEnrData?.fee ??
+      0
+  );
+
   const nowIso = new Date().toISOString();
   const effectiveNotes = asString(params.notes || params.reason) || null;
 
   // Build normalized list of assigned tutors (1 or more co-tutors for this child & programme)
   const hasExplicitMultiList = Array.isArray(params.tutorAssignments);
   const rawEntries: EnrolmentTutorEntry[] = hasExplicitMultiList
-    ? normalizeEnrolmentTutorEntries(params.tutorAssignments)
-    : normalizeEnrolmentTutorEntries(null, {
-        tutorId: params.tutorId,
-        tutorName: params.tutorName,
-        tutorEmail: params.tutorEmail,
-        payoutRate:
-          params.tutorPayoutRate !== undefined && params.tutorPayoutRate !== null
-            ? params.tutorPayoutRate
-            : existingEnrData?.tutorPayoutRate || 0,
-      });
+    ? normalizeEnrolmentTutorEntries(params.tutorAssignments, null, effectiveProgrammeFee)
+    : normalizeEnrolmentTutorEntries(
+        null,
+        {
+          tutorId: params.tutorId,
+          tutorName: params.tutorName,
+          tutorEmail: params.tutorEmail,
+          payoutRate:
+            params.tutorPayoutRate !== undefined && params.tutorPayoutRate !== null
+              ? params.tutorPayoutRate
+              : existingEnrData?.tutorPayoutRate || 0,
+        },
+        effectiveProgrammeFee
+      );
 
   // Resolve missing tutor names/emails from `users/{id}` in parallel
   const resolvedEntries: EnrolmentTutorEntry[] = await Promise.all(
@@ -1467,11 +1504,24 @@ export async function updateProgrammeEnrollmentTutorAssignment(
           email = email || asString(td.email);
         }
       }
+      const basis = normalizeTutorPayoutBasis(entry.payoutBasis);
+      const payoutPercentage =
+        basis === "PERCENTAGE_OF_PROGRAMME_FEE" &&
+        typeof entry.payoutPercentage === "number" &&
+        entry.payoutPercentage > 0
+          ? roundTwo(Math.min(100, Math.max(0, entry.payoutPercentage)))
+          : null;
+      const computedRate = resolveEffectiveTutorPayoutRate(
+        { payoutBasis: basis, payoutPercentage, payoutRate: entry.payoutRate },
+        effectiveProgrammeFee
+      );
       return {
         tutorId: entry.tutorId,
         tutorName: name || entry.tutorId,
         tutorEmail: email,
-        payoutRate: roundTwo(Math.max(0, Number(entry.payoutRate) || 0)),
+        payoutRate: computedRate,
+        payoutBasis: basis,
+        ...(payoutPercentage !== null ? { payoutPercentage } : {}),
         ...(entry.roleLabel ? { roleLabel: entry.roleLabel } : {}),
       };
     })
@@ -1498,23 +1548,6 @@ export async function updateProgrammeEnrollmentTutorAssignment(
       ? "INACTIVE"
       : "ACTIVE"
     : "UNASSIGNED";
-
-  if (!existingEnrData) {
-    const qSnap = await db
-      .collection("programme_enrollments")
-      .where("studentDocId", "==", studentId)
-      .limit(30)
-      .get()
-      .catch(() => ({ docs: [] as FirebaseFirestore.QueryDocumentSnapshot[] }));
-    const found = (qSnap.docs || []).find((d) => {
-      const data = d.data() || {};
-      return asString(data.programId || data.programmeId) === programId;
-    });
-    if (found) {
-      enrId = found.id;
-      existingEnrData = found.data() || {};
-    }
-  }
 
   if (!enrId) {
     const safeSid = studentId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 48);
@@ -1622,11 +1655,37 @@ export async function updateProgrammeEnrollmentTutorAssignment(
     tutorAssignmentHistory: FieldValue.arrayUnion(auditEntry),
     updatedAt: nowIso,
     ...(!existingEnrData
-      ? {
-          createdAt: nowIso,
-          enrollmentStatus: "ACTIVE",
-          billingSource: studentDoc.schoolId ? "SCHOOL_FUNDED" : "PARENT_FUNDED",
-        }
+      ? (() => {
+          const stuPayStatus = asString(studentDoc.paymentStatus).toUpperCase();
+          const stuPaidThrough = asString(studentDoc.paidThrough || studentDoc.nextDueDate || studentDoc.currentPeriodEndAt);
+          const stuPaidThroughMs = stuPaidThrough ? Date.parse(stuPaidThrough) : NaN;
+          const inheritPaidCycle =
+            (stuPayStatus === "PAID" || stuPayStatus === "COMPLETED") &&
+            (!Number.isFinite(stuPaidThroughMs) || stuPaidThroughMs > Date.now());
+          return {
+            createdAt: nowIso,
+            status: "ACTIVE",
+            enrollmentStatus: "ACTIVE",
+            billingSource: studentDoc.schoolId ? "SCHOOL_FUNDED" : "PARENT_FUNDED",
+            ...(effectiveProgrammeFee > 0
+              ? {
+                  agreedFee: effectiveProgrammeFee,
+                  tuitionFee: effectiveProgrammeFee,
+                  fee: effectiveProgrammeFee,
+                  remainingBalance: inheritPaidCycle ? 0 : effectiveProgrammeFee,
+                }
+              : {}),
+            ...(inheritPaidCycle
+              ? {
+                  paymentStatus: "PAID",
+                  remainingBalance: 0,
+                  ...(stuPaidThrough ? { paidThrough: stuPaidThrough, nextDueDate: stuPaidThrough } : {}),
+                }
+              : stuPaidThrough
+              ? { nextDueDate: stuPaidThrough }
+              : {}),
+          };
+        })()
       : {}),
   };
 

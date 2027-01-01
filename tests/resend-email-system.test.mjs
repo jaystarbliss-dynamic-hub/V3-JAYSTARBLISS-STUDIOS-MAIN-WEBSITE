@@ -19,6 +19,7 @@ import {
   SYSTEM_EMAIL_TEMPLATES,
   AUTOMATED_EMAIL_EVENT_SLOTS,
   renderJaystarblissEmailHtml,
+  renderJaystarblissEmailText,
   sanitizeEmailImageUrl,
   validateDefaultTemplateAssignment,
   resolveEffectiveTemplateForEvent,
@@ -1185,5 +1186,146 @@ test('Email Templates: all 22 system templates include HTTPS imagery, centered b
     );
   }
 });
+
+test('Email Templates: removes Notice Details box from all 5 layout variants and renders priority unboxed in HTML & plain text', () => {
+  const layouts = [
+    'transactional_minimal',
+    'billing_summary',
+    'academic_report',
+    'newsletter_feature',
+    'editorial_hero',
+  ];
+  const priorities = [
+    { value: 'urgent', label: 'Priority: Urgent' },
+    { value: 'high', label: 'Priority: High' },
+    { value: 'normal', label: 'Priority: Normal' },
+  ];
+
+  for (const layoutVariant of layouts) {
+    for (const { value: priority, label } of priorities) {
+      const input = {
+        layoutVariant,
+        eyebrow: 'Official Academy Communication',
+        title: 'Mid-Term Schedule Update',
+        greeting: 'Hello Parent,',
+        messageLines: ['Classes resume next Monday at 9:00 AM.'],
+        priority,
+        // Even if legacy callers pass a Notice Details highlight box, it must be suppressed
+        highlightBox: {
+          title: 'Notice Details',
+          items: [
+            { label: 'Priority', value: priority.toUpperCase() },
+            { label: 'Category', value: 'Academic' },
+          ],
+        },
+        footerNote: 'Thank you for partnering with Jaystarbliss Studios.',
+      };
+
+      const html = renderJaystarblissEmailHtml(input);
+      const text = renderJaystarblissEmailText(input);
+
+      assert.ok(
+        !/Notice Details/i.test(html),
+        `${layoutVariant} (${priority}) HTML must not render a Notice Details box`
+      );
+      assert.ok(
+        !/Notice Details/i.test(text),
+        `${layoutVariant} (${priority}) plain text must not include Notice Details`
+      );
+      assert.ok(
+        html.includes(label),
+        `${layoutVariant} (${priority}) HTML must display unboxed "${label}"`
+      );
+      assert.ok(
+        text.includes(label),
+        `${layoutVariant} (${priority}) plain text must display "${label}"`
+      );
+
+      // Ensure the priority line is rendered as plain typographic text, NOT inside a bordered/background box
+      const priorityMatch = html.match(/<div[^>]*>[^<]*Priority:\s*(Urgent|High|Normal)[^<]*<\/div>/i);
+      assert.ok(
+        priorityMatch,
+        `${layoutVariant} (${priority}) priority must be rendered in a clean standalone unboxed <div> line`
+      );
+      const tag = priorityMatch[0];
+      assert.ok(
+        !/border\s*:|background(?:-color)?\s*:/i.test(tag),
+        `${layoutVariant} (${priority}) priority element must NOT have box border or background styling: ${tag}`
+      );
+    }
+  }
+});
+
+test('Admin Notifications Dispatch: sends priority unboxed and never injects Notice Details box into outgoing email HTML', async () => {
+  await withEnv(
+    {
+      RESEND_API_KEY: 're_test_valid_key',
+      EMAIL_FROM: 'Jaystarbliss Studios <notifications@jaystarblissstudios.com>',
+      EMAIL_REPLY_TO: 'support@jaystarblissstudios.com',
+    },
+    async () => {
+      const sentPayloads = [];
+      const db = createInMemoryFirestore({
+        users: {
+          admin_notice_test: {
+            role: 'admin',
+            email: 'admin@jaystarblissstudios.com',
+            name: 'Academy Admin',
+            accountStatus: 'ACTIVE',
+          },
+          parent_notice_1: {
+            role: 'parent',
+            email: 'parent.notice@jaystar-mail.org',
+            name: 'Amara Okonkwo',
+            accountStatus: 'ACTIVE',
+          },
+        },
+        notifications: {},
+        emailDeliveries: {},
+        emailSuppressions: {},
+      });
+
+      const handler = createAdminNotificationsDispatchHandler({
+        db,
+        verifyIdToken: async () => ({
+          uid: 'admin_notice_test',
+          email: 'admin@jaystarblissstudios.com',
+          email_verified: true,
+        }),
+        fetchImpl: async (_url, init) => {
+          sentPayloads.push(JSON.parse(init.body));
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ id: `re_notice_${sentPayloads.length}` }),
+          };
+        },
+      });
+
+      const res = await handler({
+        httpMethod: 'POST',
+        headers: { authorization: 'Bearer test-token' },
+        body: JSON.stringify({
+          action: 'dispatch_notification',
+          recipientType: 'all_parents',
+          deliveryChannel: 'portal_and_email',
+          category: 'broadcast',
+          priority: 'urgent',
+          title: 'Important Studio Timing Update',
+          message: 'Saturday coding sessions will start 30 minutes earlier this week.',
+        }),
+      });
+
+      assert.equal(res.statusCode, 200);
+      assert.equal(sentPayloads.length, 1);
+      assert.ok(!/Notice Details/i.test(sentPayloads[0].html), 'Dispatched HTML must not include Notice Details');
+      assert.ok(!/Notice Details/i.test(sentPayloads[0].text), 'Dispatched text must not include Notice Details');
+      assert.ok(sentPayloads[0].html.includes('Priority: Urgent'), 'Dispatched HTML must show Priority: Urgent');
+      assert.ok(sentPayloads[0].text.includes('Priority: Urgent'), 'Dispatched text must show Priority: Urgent');
+    }
+  );
+});
+
+
 
 

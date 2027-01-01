@@ -100,10 +100,13 @@ export interface AutomatedEmailEventSlot {
   lockedSystemOnly?: boolean;
 }
 
+export type EmailDisplayPriority = "normal" | "high" | "urgent";
+
 export interface EmailRenderInput {
   templateId?: string;
   layoutVariant?: EmailLayoutVariant;
   eyebrow?: string;
+  priority?: EmailDisplayPriority;
   title: string;
   previewText?: string;
   greeting?: string;
@@ -1447,8 +1450,39 @@ function getTonePalette(
   }
 }
 
+function normalizeDisplayPriority(priority?: string | null): EmailDisplayPriority | null {
+  const norm = String(priority || "").trim().toLowerCase();
+  if (norm === "urgent" || norm === "high" || norm === "normal") return norm;
+  return null;
+}
+
+function formatPriorityLabel(priority: EmailDisplayPriority): string {
+  if (priority === "urgent") return "Urgent";
+  if (priority === "high") return "High";
+  return "Normal";
+}
+
+function renderUnboxedPriorityLineHtml(
+  priority?: EmailDisplayPriority | null,
+  centered = false
+): string {
+  const norm = normalizeDisplayPriority(priority);
+  if (!norm) return "";
+  const label = formatPriorityLabel(norm);
+  const color = norm === "urgent" || norm === "high" ? "#B91C1C" : "#64748B";
+  const align = centered ? "center" : "left";
+  return `<div style="margin:0 0 8px 0;font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:${color};text-align:${align};">Priority: ${escapeEmailHtml(label)}</div>`;
+}
+
+function isNoticeDetailsBox(box?: EmailHighlightBox): boolean {
+  if (!box) return false;
+  return /^notice\s+details$/i.test(String(box.title || "").trim());
+}
+
 function renderHighlightTableHtml(box?: EmailHighlightBox): string {
-  if (!box || !Array.isArray(box.items) || box.items.length === 0) return "";
+  if (!box || isNoticeDetailsBox(box) || !Array.isArray(box.items) || box.items.length === 0) {
+    return "";
+  }
   const rows = box.items
     .map(
       (item, idx) => `
@@ -1626,6 +1660,7 @@ export function renderJaystarblissEmailHtml(input: EmailRenderInput): string {
           <tr>
             <td style="padding:${heroHtml ? "8px" : "28px"} 32px 28px 32px;">
               <div style="text-align:center;margin-bottom:22px;">
+                ${renderUnboxedPriorityLineHtml(input.priority, true)}
                 <h1 style="margin:0;color:#0F172A;font-size:22px;line-height:1.3;font-weight:700;letter-spacing:-0.02em;">${safeTitle}</h1>
               </div>
               ${safeGreeting ? `<p style="margin:0 0 14px 0;color:#0F172A;font-size:15px;font-weight:600;">${safeGreeting}</p>` : ""}
@@ -1678,6 +1713,7 @@ export function renderJaystarblissEmailHtml(input: EmailRenderInput): string {
           ${heroHtml ? `<tr><td style="height:20px;font-size:0;line-height:0;">&nbsp;</td></tr>${heroHtml}` : ""}
           <tr>
             <td style="padding:${heroHtml ? "6px" : "26px"} 32px 28px 32px;">
+              ${renderUnboxedPriorityLineHtml(input.priority, false)}
               <h1 style="margin:0 0 16px 0;color:#0F172A;font-size:22px;line-height:1.32;font-weight:700;letter-spacing:-0.02em;">${safeTitle}</h1>
               ${safeGreeting ? `<p style="margin:0 0 14px 0;color:#0F172A;font-size:15px;font-weight:600;">${safeGreeting}</p>` : ""}
               ${paragraphsHtml}
@@ -1726,6 +1762,7 @@ export function renderJaystarblissEmailHtml(input: EmailRenderInput): string {
           ${heroHtml}
           <tr>
             <td style="padding:30px 32px;">
+              ${renderUnboxedPriorityLineHtml(input.priority, false)}
               <h1 style="margin:0 0 18px 0;color:#0F172A;font-size:22px;line-height:1.3;font-weight:700;letter-spacing:-0.02em;">${safeTitle}</h1>
               ${safeGreeting ? `<p style="margin:0 0 14px 0;color:#0F172A;font-size:15px;font-weight:600;">${safeGreeting}</p>` : ""}
               ${paragraphsHtml}
@@ -1774,6 +1811,7 @@ export function renderJaystarblissEmailHtml(input: EmailRenderInput): string {
           ${heroHtml}
           <tr>
             <td style="padding:4px 32px 30px 32px;">
+              ${renderUnboxedPriorityLineHtml(input.priority, false)}
               <h1 style="margin:0 0 18px 0;color:#0F172A;font-size:24px;line-height:1.25;font-weight:700;letter-spacing:-0.025em;">${safeTitle}</h1>
               ${safeGreeting ? `<p style="margin:0 0 14px 0;color:#0F172A;font-size:15px;font-weight:600;">${safeGreeting}</p>` : ""}
               ${paragraphsHtml}
@@ -1821,6 +1859,7 @@ export function renderJaystarblissEmailHtml(input: EmailRenderInput): string {
           ${heroHtml}
           <tr>
             <td style="padding:32px 32px 28px 32px;">
+              ${renderUnboxedPriorityLineHtml(input.priority, false)}
               <h1 style="margin:0 0 18px 0;color:#0F172A;font-size:24px;line-height:1.28;font-weight:700;letter-spacing:-0.02em;">${safeTitle}</h1>
               ${safeGreeting ? `<p style="margin:0 0 14px 0;color:#0F172A;font-size:15px;font-weight:600;">${safeGreeting}</p>` : ""}
               ${paragraphsHtml}
@@ -1846,8 +1885,10 @@ export function renderJaystarblissEmailHtml(input: EmailRenderInput): string {
 export function renderJaystarblissEmailText(input: EmailRenderInput): string {
   const publicAppUrl = String(input.publicAppUrl || DEFAULT_PUBLIC_APP_URL).replace(/\/+$/, "");
   const supportEmail = input.supportEmail || DEFAULT_SUPPORT_EMAIL;
+  const normPriority = normalizeDisplayPriority(input.priority);
   const parts: string[] = [
     `JAYSTARBLISS STUDIOS${input.eyebrow ? ` — ${input.eyebrow}` : ""}`,
+    ...(normPriority ? [`Priority: ${formatPriorityLabel(normPriority)}`] : []),
     input.title,
     "=".repeat(Math.min(64, Math.max(20, input.title.length))),
     "",
@@ -1860,7 +1901,7 @@ export function renderJaystarblissEmailText(input: EmailRenderInput): string {
     const trimmed = String(line || "").trim();
     if (trimmed) parts.push(trimmed, "");
   }
-  if (input.highlightBox && input.highlightBox.items.length > 0) {
+  if (input.highlightBox && !isNoticeDetailsBox(input.highlightBox) && input.highlightBox.items.length > 0) {
     parts.push(input.highlightBox.title.toUpperCase());
     for (const item of input.highlightBox.items) {
       parts.push(`- ${item.label}: ${item.value}`);

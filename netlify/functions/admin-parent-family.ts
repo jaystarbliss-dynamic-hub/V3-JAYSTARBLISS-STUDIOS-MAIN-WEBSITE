@@ -1,6 +1,7 @@
 import type { Handler } from "@netlify/functions";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { adminAuth, adminDb, applyRequestDatabaseHeader } from "../../api/_lib/firebase-admin";
+import { requestBrandedPasswordReset } from "../../api/_lib/password-reset-service";
 import {
   buildCarryoverSubscriptionAndBillingPatch,
   isRealPartnerSchoolId,
@@ -25,7 +26,7 @@ const ADMIN_ROLES = new Set([
 
 const json = (statusCode: number, body: Record<string, unknown>) => ({
   statusCode,
-  headers: { "Content-Type": "application/json" },
+  headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
   body: JSON.stringify(body)
 });
 
@@ -35,6 +36,9 @@ const getBearerToken = (event: any) => {
 };
 
 const temporaryPassword = () => `Jb!${randomBytes(15).toString("base64url")}9#`;
+const parentResetTempPassword = () => `JBS-${randomBytes(6).toString("base64url")}-26!`;
+const isBlockedStatus = (value: unknown) =>
+  ["SUSPENDED", "BANNED", "DISABLED"].includes(String(value || "ACTIVE").toUpperCase());
 
 const normalize = (value: unknown) => String(value || "").trim().toLowerCase();
 
@@ -82,11 +86,157 @@ export const handler: Handler = async (event) => {
     const callerRole = normalize(callerProfile.role);
     const callerIsAdminDoc = (await adminDb.collection("admins").doc(decoded.uid).get()).exists;
 
-    if (!ADMIN_ROLES.has(callerRole) && !callerIsAdminDoc) {
+    const callerStatusBlocked = isBlockedStatus(callerProfile.accountStatus || callerProfile.status);
+    if (callerStatusBlocked || (!ADMIN_ROLES.has(callerRole) && !callerIsAdminDoc)) {
       return json(403, { error: "Administrator permissions are required." });
     }
 
     const body = JSON.parse(event.body || "{}");
+    const action = normalize(body.action);
+
+    if (action === "issue_temp_password") {
+      const requestedParentId = String(body.parentId || body.uid || "").trim();
+      let resolvedEmail = normalize(body.parentEmail || body.email);
+      let resolvedName = String(body.parentName || body.name || "").trim();
+      let targetUserDoc: Record<string, any> | null = null;
+      let targetParentDoc: Record<string, any> | null = null;
+
+      if (requestedParentId) {
+        const [uSnap, pSnap] = await Promise.all([
+          adminDb.collection("users").doc(requestedParentId).get().catch(() => null),
+          adminDb.collection("parents").doc(requestedParentId).get().catch(() => null),
+        ]);
+        if (uSnap?.exists) targetUserDoc = uSnap.data() || {};
+        if (pSnap?.exists) targetParentDoc = pSnap.data() || {};
+        if (!resolvedEmail) {
+          resolvedEmail = normalize(targetUserDoc?.email || targetParentDoc?.email);
+        }
+        if (!resolvedName) {
+          resolvedName = String(
+            targetUserDoc?.fullName ||
+              targetUserDoc?.name ||
+              targetParentDoc?.fullName ||
+              targetParentDoc?.name ||
+              ""
+          ).trim();
+        }
+      }
+
+      if (!resolvedEmail || !resolvedEmail.includes("@")) {
+        return json(400, { error: "A valid parent email address is required to issue temporary access." });
+      }
+
+      const targetRole = normalize(targetUserDoc?.role);
+      if (targetRole && (ADMIN_ROLES.has(targetRole) || targetRole === "school" || targetRole === "staff" || targetRole === "tutor")) {
+        return json(403, { error: "Temporary parent access can only be issued for parent accounts." });
+      }
+
+      const tempPassword = parentResetTempPassword();
+      const tempPasswordHash = createHash("sha256").update(tempPassword).digest("hex");
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + 72 * 60 * 60 * 1000);
+      const displayName = resolvedName || "Parent / Guardian";
+
+      let authUser;
+      try {
+        authUser = requestedParentId
+          ? await adminAuth.getUser(requestedParentId).catch(() => adminAuth.getUserByEmail(resolvedEmail))
+          : await adminAuth.getUserByEmail(resolvedEmail);
+        authUser = await adminAuth.updateUser(authUser.uid, {
+          password: tempPassword,
+          disabled: false,
+          displayName: authUser.displayName || displayName,
+        });
+      } catch (err: any) {
+        if (err?.code === "auth/user-not-found") {
+          authUser = await adminAuth.createUser({
+            email: resolvedEmail,
+            password: tempPassword,
+            displayName,
+            emailVerified: true,
+          });
+        } else {
+          throw err;
+        }
+      }
+
+      const uid = authUser.uid;
+      const credentialMeta = {
+        email: resolvedEmail,
+        name: displayName,
+        fullName: displayName,
+        role: "PARENT",
+        accountStatus: "ACTIVE",
+        status: "ACTIVE",
+        forcePasswordReset: true,
+        tempPasswordSingleUse: true,
+        tempPasswordHash,
+        tempPasswordIssuedAt: now.toISOString(),
+        tempPasswordExpiresAt: expiresAt.toISOString(),
+        tempPasswordIssuedBy: decoded.uid,
+        updatedAt: now,
+      };
+
+      const batch = adminDb.batch();
+      batch.set(adminDb.collection("users").doc(uid), { uid, ...credentialMeta }, { merge: true });
+      batch.set(adminDb.collection("parents").doc(uid), { uid, ...credentialMeta }, { merge: true });
+      if (requestedParentId && requestedParentId !== uid) {
+        batch.set(adminDb.collection("parents").doc(requestedParentId), { uid, ...credentialMeta }, { merge: true });
+      }
+      batch.set(
+        adminDb.collection("invites").doc(resolvedEmail),
+        {
+          email: resolvedEmail,
+          name: displayName,
+          role: "PARENT",
+          parentUid: uid,
+          status: "ACTIVE",
+          forcePasswordReset: true,
+          tempPasswordSingleUse: true,
+          tempPasswordHash,
+          tempPasswordIssuedAt: now.toISOString(),
+          tempPasswordExpiresAt: expiresAt.toISOString(),
+          tempPasswordIssuedBy: decoded.uid,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+      batch.set(adminDb.collection("adminAuditLogs").doc(), {
+        action: "PARENT_TEMP_PASSWORD_ISSUED",
+        actorUid: decoded.uid,
+        actorEmail: decoded.email || callerProfile.email || "",
+        actorRole: callerRole || "ADMIN",
+        targetUid: uid,
+        targetEmail: resolvedEmail,
+        targetName: displayName,
+        expiresAt: expiresAt.toISOString(),
+        timestamp: now,
+      });
+      await batch.commit();
+
+      let emailSent = false;
+      if (body.sendResetEmail === true) {
+        try {
+          const resetRes = await requestBrandedPasswordReset({ email: resolvedEmail, requesterIp: null });
+          emailSent = Boolean(resetRes?.ok);
+        } catch {
+          emailSent = false;
+        }
+      }
+
+      return json(200, {
+        success: true,
+        parentId: uid,
+        email: resolvedEmail,
+        parentName: displayName,
+        temporaryPassword: tempPassword,
+        tempPasswordExpiresAt: expiresAt.toISOString(),
+        authPasswordUpdated: true,
+        emailSent,
+        message: "Temporary parent access password issued. Share securely; expires in 72 hours and requires a password change on sign-in.",
+      });
+    }
+
     const parentName = String(body.parentName || body.name || "").trim();
     const parentEmail = normalize(body.parentEmail || body.email);
     const parentPhone = String(body.parentPhone || body.phone || "").trim();

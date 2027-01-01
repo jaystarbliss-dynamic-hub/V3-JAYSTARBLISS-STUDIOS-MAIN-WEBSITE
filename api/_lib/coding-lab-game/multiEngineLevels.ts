@@ -42,16 +42,16 @@ import type {
   PatternShapeId,
   StageType,
 } from './types.ts';
-import { getChapterForSlot, LEVELS_PER_CHAPTER } from './chapters.ts';
+import { getChapterForSlot, LEVELS_PER_CHAPTER, resolveCurriculumTierForSlot } from './chapters.ts';
 import { calculateCalibratedXpReward, evaluateChallengeComplexity } from './complexity.ts';
-import { computeCanonicalGameplayFingerprint } from './validator.ts';
+import { computeCanonicalGameplayFingerprint, computeChallengeSimilarity } from './validator.ts';
 import { ACTIVE_CURRICULUM_RELEASE_ID } from './releases.ts';
 
 const ALL_AGES: AgeBandId[] = ['early_6_8', 'primary_9_11', 'junior_12_14', 'senior_15_18'];
 const PRIMARY_UP: AgeBandId[] = ['primary_9_11', 'junior_12_14', 'senior_15_18'];
 const JUNIOR_UP: AgeBandId[] = ['junior_12_14', 'senior_15_18'];
 
-/** 5-Act Metadata & Milestone Assignment for every 100-level world (20 levels per Act). */
+/** 5-Act Metadata & Milestone Assignment for every 300-level world (60 levels per Act). */
 export const WORLD_ACT_TITLES: Record<number, [string, string, string, string, string]> = {
   1: [
     'Act 1: First Steps & Commands',
@@ -139,30 +139,10 @@ export function resolveActAndMilestone(worldNumber: number, levelNumber: number)
 } {
   const actNumber = resolveActIndex(levelNumber);
   const actIdx = actNumber - 1;
-  const posInAct = ((levelNumber - 1) % 20) + 1;
+  const posInAct60 = ((levelNumber - 1) % 60) + 1;
+  const posInBlock20 = ((levelNumber - 1) % 20) + 1;
+  const tier = resolveCurriculumTierForSlot(levelNumber);
   const actTitle = (WORLD_ACT_TITLES[worldNumber] || WORLD_ACT_TITLES[1])[actIdx];
-
-  let actPhase: ActPhaseId = 'discover';
-  let stageType: StageType = 'introduction';
-  if (posInAct <= 4) {
-    actPhase = 'discover';
-    stageType = posInAct <= 2 ? 'introduction' : 'guided_practice';
-  } else if (posInAct <= 8) {
-    actPhase = 'experiment';
-    stageType = 'guided_practice';
-  } else if (posInAct <= 12) {
-    actPhase = 'combine';
-    stageType = 'reinforcement';
-  } else if (posInAct <= 17) {
-    actPhase = 'build';
-    stageType = 'independent';
-  } else if (posInAct <= 19) {
-    actPhase = 'test_improve';
-    stageType = 'optimisation';
-  } else {
-    actPhase = 'act_finale';
-    stageType = 'mastery';
-  }
 
   let milestoneKind: MilestoneKind | undefined;
   if (levelNumber === 300) {
@@ -171,6 +151,103 @@ export function resolveActAndMilestone(worldNumber: number, levelNumber: number)
     milestoneKind = 'major_build';
   } else if (levelNumber % 20 === 0) {
     milestoneKind = 'mini_build';
+  }
+
+  // World-tailored and tier-adapted Act phase cadence (eliminating identical 20-level loops across worlds & tiers)
+  let actPhase: ActPhaseId;
+  if (posInAct60 === 60 || posInBlock20 === 20) {
+    actPhase = 'act_finale';
+  } else if (worldNumber === 9) {
+    // Debugging District: trace -> experiment -> test_improve -> combine -> build
+    if (tier === 'core_foundation') {
+      actPhase = posInBlock20 <= 4 ? 'discover' : posInBlock20 <= 10 ? 'test_improve' : posInBlock20 <= 15 ? 'experiment' : 'combine';
+    } else if (tier === 'expedition') {
+      actPhase = posInBlock20 <= 5 ? 'experiment' : posInBlock20 <= 12 ? 'test_improve' : posInBlock20 <= 16 ? 'combine' : 'build';
+    } else {
+      actPhase = posInBlock20 <= 6 ? 'test_improve' : posInBlock20 <= 13 ? 'combine' : 'build';
+    }
+  } else if (worldNumber === 10) {
+    // Creator Universe: arcade wiring early -> build-test-iterate heavy in Creator Studio (181..300)
+    if (levelNumber > 180) {
+      actPhase = posInBlock20 <= 4 ? 'combine' : posInBlock20 <= 12 ? 'build' : 'test_improve';
+    } else if (tier === 'core_foundation') {
+      actPhase = posInBlock20 <= 4 ? 'discover' : posInBlock20 <= 9 ? 'experiment' : posInBlock20 <= 14 ? 'build' : 'test_improve';
+    } else {
+      actPhase = posInBlock20 <= 5 ? 'combine' : posInBlock20 <= 13 ? 'build' : 'test_improve';
+    }
+  } else if (worldNumber === 3 || worldNumber === 4) {
+    // Iterative & Pattern Worlds: rapid discovery -> pattern combination -> compression testing
+    if (tier === 'core_foundation') {
+      actPhase = posInBlock20 <= 3 ? 'discover' : posInBlock20 <= 8 ? 'experiment' : posInBlock20 <= 14 ? 'combine' : posInBlock20 <= 17 ? 'build' : 'test_improve';
+    } else if (tier === 'expedition') {
+      actPhase = posInBlock20 <= 6 ? 'experiment' : posInBlock20 <= 12 ? 'combine' : posInBlock20 <= 16 ? 'build' : 'test_improve';
+    } else {
+      actPhase = posInBlock20 <= 6 ? 'combine' : posInBlock20 <= 13 ? 'build' : 'test_improve';
+    }
+  } else if (worldNumber === 5 || worldNumber === 6) {
+    // Structural & Reactive Worlds: build-verify and conditional-combine cycles
+    if (tier === 'core_foundation') {
+      actPhase = posInBlock20 <= 4 ? 'discover' : posInBlock20 <= 9 ? 'experiment' : posInBlock20 <= 14 ? 'build' : posInBlock20 <= 17 ? 'combine' : 'test_improve';
+    } else if (tier === 'expedition') {
+      actPhase = posInBlock20 <= 5 ? 'experiment' : posInBlock20 <= 11 ? 'combine' : posInBlock20 <= 16 ? 'build' : 'test_improve';
+    } else {
+      actPhase = posInBlock20 <= 5 ? 'combine' : posInBlock20 <= 12 ? 'build' : 'test_improve';
+    }
+  } else if (worldNumber === 7 || worldNumber === 8) {
+    // State & Modular Worlds: stateful build & DRY refactor cycles
+    if (tier === 'core_foundation') {
+      actPhase = posInBlock20 <= 3 ? 'discover' : posInBlock20 <= 8 ? 'experiment' : posInBlock20 <= 13 ? 'build' : posInBlock20 <= 17 ? 'combine' : 'test_improve';
+    } else if (tier === 'expedition') {
+      actPhase = posInBlock20 <= 5 ? 'combine' : posInBlock20 <= 12 ? 'build' : 'test_improve';
+    } else {
+      actPhase = posInBlock20 <= 7 ? 'build' : posInBlock20 <= 14 ? 'test_improve' : 'combine';
+    }
+  } else {
+    // Worlds 1 & 2 (Sequential & Directional Navigation): strong guided discovery in Foundation, transfer in Expedition, synthesis in Mastery
+    if (tier === 'core_foundation') {
+      actPhase = posInBlock20 <= 5 ? 'discover' : posInBlock20 <= 10 ? 'experiment' : posInBlock20 <= 14 ? 'combine' : posInBlock20 <= 17 ? 'build' : 'test_improve';
+    } else if (tier === 'expedition') {
+      actPhase = posInBlock20 <= 5 ? 'experiment' : posInBlock20 <= 11 ? 'combine' : posInBlock20 <= 16 ? 'build' : 'test_improve';
+    } else {
+      actPhase = posInBlock20 <= 6 ? 'combine' : posInBlock20 <= 13 ? 'build' : 'test_improve';
+    }
+  }
+
+  // Tier-aware stageType so Expedition and Mastery genuinely advance cognitive & independence demands
+  let stageType: StageType;
+  if (actPhase === 'act_finale' || milestoneKind) {
+    stageType = 'mastery';
+  } else if (tier === 'core_foundation') {
+    stageType =
+      actPhase === 'discover'
+        ? posInBlock20 <= 2
+          ? 'introduction'
+          : 'guided_practice'
+        : actPhase === 'experiment'
+          ? 'guided_practice'
+          : actPhase === 'combine'
+            ? 'reinforcement'
+            : actPhase === 'build'
+              ? 'independent'
+              : 'optimisation';
+  } else if (tier === 'expedition') {
+    stageType =
+      actPhase === 'experiment'
+        ? 'applied'
+        : actPhase === 'combine'
+          ? 'combined'
+          : actPhase === 'build'
+            ? 'independent'
+            : 'optimisation';
+  } else {
+    stageType =
+      actPhase === 'combine'
+        ? 'combined'
+        : actPhase === 'build'
+          ? posInAct60 >= 45
+            ? 'special_mission'
+            : 'advanced'
+          : 'optimisation';
   }
 
   return { actNumber, actTitle, actPhase, milestoneKind, stageType };
@@ -334,6 +411,49 @@ function finalizeSpecializedLevel(params: {
   const chNum = Math.ceil(params.levelNumber / LEVELS_PER_CHAPTER);
   const chapter = getChapterForSlot(params.world.worldNumber, params.levelNumber);
   const actMeta = resolveActAndMilestone(params.world.worldNumber, params.levelNumber);
+  const tier = chapter?.curriculumTier || resolveCurriculumTierForSlot(params.levelNumber);
+
+  // Calibrate instruction budgets by tier while ALWAYS guaranteeing the reference AST passes cleanly
+  const refBlocks = params.referenceSolutionAst.totalBlocks;
+  const tierMaxBlocks =
+    tier === 'core_foundation'
+      ? Math.max(params.maxBlocks, refBlocks)
+      : tier === 'expedition'
+        ? Math.max(refBlocks + 2, Math.min(params.maxBlocks, refBlocks + 4))
+        : Math.max(refBlocks + 1, Math.min(params.maxBlocks, refBlocks + 2));
+
+  // Calibrate guidance scaffolding by tier so students progressively earn true independence
+  const tierHints =
+    tier === 'core_foundation'
+      ? params.hints
+      : tier === 'expedition'
+        ? [
+            params.hints[0]
+              ? `Expedition Transfer (${chapter?.practicalApplication || 'Applied Mission'}): ${params.hints[0]}`
+              : `Apply prior skills to ${chapter?.practicalApplication || 'this mission'} within ${tierMaxBlocks} blocks.`,
+          ]
+        : actMeta.milestoneKind || params.levelNumber % 10 === 0
+          ? []
+          : [
+              `Mastery Checkpoint (${chapter?.problemSolvingFocus || 'synthesis'}): Verify invariants and keep your solution within ${tierMaxBlocks} blocks.`,
+            ];
+
+  // Differentiate learningObjective cleanly by tier + practical application without repeating verbatim across tiers
+  const baseObjective = params.learningObjective.trim().replace(/\.$/, '');
+  const tierLearningObjective =
+    tier === 'core_foundation'
+      ? params.learningObjective
+      : tier === 'expedition'
+        ? `${baseObjective} — transferred to ${chapter?.practicalApplication || `Expedition Ch ${chNum}`} under tighter constraints.`
+        : `${baseObjective} — engineered independently for ${chapter?.practicalApplication || `Mastery Ch ${chNum}`} with ${chapter?.problemSolvingFocus || 'synthesis'} discipline.`;
+
+  const conceptsTaught = Array.from(
+    new Set([...(chapter?.conceptsIntroduced || []), ...params.concepts.slice(0, 2)])
+  );
+  const conceptsReinforced = Array.from(new Set(chapter?.conceptsReinforced || []));
+  const combinedConcepts = Array.from(
+    new Set([...conceptsTaught, ...params.concepts])
+  );
 
   const draft: CodingLabLevelDefinition = {
     schemaVersion: 'game-v2',
@@ -343,6 +463,7 @@ function finalizeSpecializedLevel(params: {
     worldNumber: params.world.worldNumber,
     levelNumber: params.levelNumber,
     globalLevelNumber: (params.world.worldNumber - 1) * 300 + params.levelNumber,
+    curriculumTier: tier,
     chapterId: chapter?.id || `w${params.world.worldNumber}-ch${chNum}`,
     chapterNumber: chNum,
     chapterTitle: chapter?.title || actMeta.actTitle,
@@ -362,10 +483,14 @@ function finalizeSpecializedLevel(params: {
     difficulty: 'builder',
     ageBands: params.ageBands || PRIMARY_UP,
     gradeBands: ['Grade 3', 'Grade 4', 'Grade 5', 'Grade 6', 'Grade 7', 'Grade 8'],
-    learningObjective: params.learningObjective,
-    concepts: params.concepts,
-    conceptsTaught: params.concepts,
-    conceptsAssessed: params.concepts,
+    learningObjective: tierLearningObjective,
+    practicalApplication: chapter?.practicalApplication,
+    independenceLevel: chapter?.independenceLevel,
+    problemSolvingFocus: chapter?.problemSolvingFocus,
+    concepts: combinedConcepts,
+    conceptsTaught,
+    conceptsReinforced,
+    conceptsAssessed: combinedConcepts,
     theme: params.world.theme,
     defaultHero: params.world.defaultHero,
     gridWidth: params.gridWidth,
@@ -377,11 +502,11 @@ function finalizeSpecializedLevel(params: {
     allowedBlocks: params.allowedBlocks,
     requiredBlocksPresent: params.requiredBlocksPresent || [],
     requiredBlocksExecuted: params.requiredBlocksExecuted || [],
-    maxBlocks: Math.max(params.maxBlocks, params.referenceSolutionAst.totalBlocks),
+    maxBlocks: tierMaxBlocks,
     maxSteps: params.maxSteps,
     starterWorkspace: params.starterWorkspace ?? null,
     debuggingFaultCount: params.debuggingFaultCount,
-    hints: params.hints,
+    hints: tierHints,
     xpReward: 100,
     prerequisites: params.previousLevelId ? [params.previousLevelId] : [],
     masteryRequired: actMeta.actPhase === 'act_finale' || Boolean(actMeta.milestoneKind),
@@ -402,7 +527,7 @@ function finalizeSpecializedLevel(params: {
 
   const complexity = evaluateChallengeComplexity(draft);
   const xpReward = calculateCalibratedXpReward(complexity, {
-    conceptCount: params.concepts.length,
+    conceptCount: combinedConcepts.length,
     masteryRequired: draft.masteryRequired,
     stageType: draft.stageType,
   });
@@ -433,67 +558,105 @@ function buildBirdRescueLevel(
   levelNumber: number,
   id: string,
   authoringMethod: 'handcrafted' | 'procedural_archetype',
-  previousLevelId?: string
+  previousLevelId?: string,
+  variantSalt = 0
 ): CodingLabLevelDefinition {
-  const rng = mulberry32(20000 + levelNumber * 197 + levelNumber * levelNumber * 13);
+  const rng = mulberry32(20000 + levelNumber * 197 + levelNumber * levelNumber * 13 + variantSalt * 31337);
   const act = resolveActIndex(levelNumber);
-  const variant = levelNumber % 4;
-  const w = 6 + ((levelNumber + act) % 4); // 6..9
-  const h = 5 + ((levelNumber >> 1) % 3); // 5..7
+  const tier = resolveCurriculumTierForSlot(levelNumber);
+
+  // Genuine tier-differentiated canopy flight geometry:
+  // Core (1..100): 2-leg L-shape flights; Expedition (101..200): 3-leg Z-shape canopy flights; Mastery (201..300): 3-leg multi-waypoint loop flights
+  const w =
+    tier === 'core_foundation'
+      ? 6 + Math.floor(rng() * 4) // 6..9
+      : tier === 'expedition'
+        ? 8 + Math.floor(rng() * 4) // 8..11
+        : 9 + Math.floor(rng() * 4); // 9..12
+  const h =
+    tier === 'core_foundation'
+      ? 5 + Math.floor(rng() * 3) // 5..7
+      : tier === 'expedition'
+        ? 6 + Math.floor(rng() * 3) // 6..8
+        : 7 + Math.floor(rng() * 3); // 7..9
   const tiles = makeFlatTiles(w, h, 'water');
 
-  // Build an L-shape sky corridor with canopy perches and water gaps
-  const startX = w >= 8 && levelNumber % 3 === 0 ? 2 : levelNumber % 2;
-  const startY = variant < 2 ? 1 : h - 2;
-  const leg1 = Math.min(w - startX - 2, 2 + ((levelNumber + act) % 4));
-  const cornerX = startX + leg1;
-  const vertDir = variant < 2 ? 1 : -1;
-  const leg2 = Math.min(h - 3, 2 + ((levelNumber + 1) % 2));
-  const goalX = cornerX;
-  const goalY = startY + vertDir * leg2;
+  const isThreeLeg = tier !== 'core_foundation';
+  const startTop = rng() > 0.5;
+  const startX = Math.floor(rng() * Math.min(3, Math.max(1, w - 5)));
+  const startY = startTop ? 1 + Math.floor(rng() * Math.max(1, Math.min(2, h - 4))) : h - 2 - Math.floor(rng() * Math.max(1, Math.min(2, h - 4)));
+  const vertDir = startTop ? 1 : -1;
 
-  // Place perches at start, twig spots, corner, and goal (gaps between are water — bird flies over!)
+  const availX = w - 1 - startX;
+  const leg1 = isThreeLeg
+    ? Math.max(2, Math.min(Math.floor(availX / 2), 2 + Math.floor(rng() * 3)))
+    : Math.max(2, Math.min(availX - 1, 2 + Math.floor(rng() * Math.max(2, availX - 2))));
+  const cornerX = startX + leg1;
+
+  const maxVert = vertDir > 0 ? h - 2 - startY : startY - 1;
+  const leg2 = Math.max(2, Math.min(maxVert, 2 + Math.floor(rng() * Math.max(1, maxVert - 1))));
+  const midY = startY + vertDir * leg2;
+
+  const availLeg3 = w - 1 - cornerX;
+  const leg3 = isThreeLeg && availLeg3 >= 2 ? Math.max(2, Math.min(availLeg3, 2 + Math.floor(rng() * Math.max(1, availLeg3 - 1)))) : 0;
+  const goalX = cornerX + leg3;
+  const goalY = midY;
+
+  // Track flight corridor so landmarks never overlap perches or route
+  const corridor = new Set<string>();
+  for (let x = startX; x <= cornerX; x++) corridor.add(`${x},${startY}`);
+  for (let s = 0; s <= leg2; s++) corridor.add(`${cornerX},${startY + vertDir * s}`);
+  for (let x = cornerX; x <= goalX; x++) corridor.add(`${x},${midY}`);
+
   tiles[startY][startX] = 'path';
   tiles[startY][cornerX] = 'path';
+  if (leg3 > 0) tiles[midY][cornerX] = 'path';
   tiles[goalY][goalX] = 'goal';
 
-  // Deterministic unique canopy landmarks off the flight corridor so all 100 maps have distinct topology
+  // Deterministic unique canopy landmarks off the flight corridor
   const safeWallSlots: Array<[number, number]> = [];
   for (let wy = 0; wy < h; wy++) {
     for (let wx = 0; wx < w; wx++) {
-      if (wy !== startY && wx !== cornerX && (wx !== goalX || wy !== goalY)) {
+      if (!corridor.has(`${wx},${wy}`)) {
         safeWallSlots.push([wx, wy]);
       }
     }
   }
-  const wallCount = Math.min(safeWallSlots.length, 2 + (levelNumber % 5));
+  const wallCount = Math.min(safeWallSlots.length, 3 + Math.floor(rng() * 5));
   for (let i = 0; i < wallCount; i++) {
     const pick = Math.floor(rng() * safeWallSlots.length);
     const [wx, wy] = safeWallSlots.splice(pick, 1)[0];
     tiles[wy][wx] = 'wall';
   }
-  if (safeWallSlots.length > 0) {
-    const uniqueIdx = (levelNumber * 7 + act * 3) % safeWallSlots.length;
-    const [ux, uy] = safeWallSlots[uniqueIdx];
-    tiles[uy][ux] = 'wall';
-  }
 
   const objects: MazeLevelObject[] = [];
-  const twig1X = startX + Math.max(1, Math.floor(leg1 / 2));
+  const twig1X = startX + Math.max(1, Math.min(leg1 - 1, 1 + Math.floor(rng() * Math.max(1, leg1 - 1))));
   tiles[startY][twig1X] = 'path';
   objects.push({ id: `twig_${levelNumber}_1`, type: 'twig', x: twig1X, y: startY, required: true });
+  let twigsRequired = 1;
 
-  const hasChick = act >= 2 || levelNumber % 2 === 0;
-  const chickY = startY + vertDir * Math.max(1, Math.floor(leg2 / 2));
-  if (hasChick && chickY !== goalY) {
+  const hasChick = tier !== 'core_foundation' || act >= 2 || levelNumber % 2 === 0;
+  const chickStep = Math.max(1, Math.min(leg2 - 1, 1 + Math.floor(rng() * Math.max(1, leg2 - 1))));
+  const chickY = startY + vertDir * chickStep;
+  let chicksRequired = 0;
+  if (hasChick && (cornerX !== goalX || chickY !== goalY)) {
     tiles[chickY][cornerX] = 'path';
     objects.push({ id: `chick_${levelNumber}_1`, type: 'chick', x: cornerX, y: chickY, required: true });
+    chicksRequired = 1;
+  }
+
+  let twig2X = -1;
+  if (leg3 >= 2 && (tier === 'mastery' || rng() > 0.35)) {
+    twig2X = cornerX + Math.max(1, Math.min(leg3 - 1, 1 + Math.floor(rng() * Math.max(1, leg3 - 1))));
+    tiles[midY][twig2X] = 'path';
+    objects.push({ id: `twig_${levelNumber}_2`, type: 'twig', x: twig2X, y: midY, required: true });
+    twigsRequired += 1;
   }
   objects.push({ id: `nest_${levelNumber}`, type: 'nest', x: goalX, y: goalY, required: false });
 
   // Build exact deterministic reference solution
   const nodes: CommandNode[] = [];
-  const startDirIdx = (levelNumber + Math.floor(levelNumber / 4)) % 4;
+  const startDirIdx = Math.floor(rng() * 4);
   const startDir: CardinalDirection = startDirIdx === 1 ? 'N' : startDirIdx === 3 ? 'S' : startDirIdx === 2 ? 'W' : 'E';
   if (startDir === 'N') nodes.push(makeNode('turn_right'));
   if (startDir === 'S') nodes.push(makeNode('turn_left'));
@@ -502,32 +665,52 @@ function buildBirdRescueLevel(
     nodes.push(makeNode('turn_right'));
   }
 
-  for (let x = startX + 1; x <= cornerX; x++) {
-    nodes.push(makeNode('fly_forward'));
-    if (x === twig1X) nodes.push(makeNode('swoop_collect'));
-  }
+  const pushFlyRun = (steps: number, allowLoop: boolean) => {
+    if (steps <= 0) return;
+    if (allowLoop && steps >= 2) {
+      nodes.push(makeNode('repeat_times', { count: steps, body: [makeNode('fly_forward')] }));
+    } else {
+      for (let i = 0; i < steps; i++) nodes.push(makeNode('fly_forward'));
+    }
+  };
 
-  // Turn toward goalY
-  if (vertDir > 0) {
-    nodes.push(makeNode('turn_right'));
+  const useLoopInAst = tier === 'mastery' || (tier === 'expedition' && (levelNumber + variantSalt) % 2 === 0);
+  // Leg 1: startX -> twig1X -> cornerX
+  pushFlyRun(twig1X - startX, useLoopInAst && twig1X - startX >= 2);
+  nodes.push(makeNode('swoop_collect'));
+  pushFlyRun(cornerX - twig1X, useLoopInAst && cornerX - twig1X >= 2);
+
+  // Turn toward midY
+  nodes.push(makeNode(vertDir > 0 ? 'turn_right' : 'turn_left'));
+
+  // Leg 2: startY -> (chickY) -> midY
+  if (chicksRequired > 0) {
+    pushFlyRun(chickStep, useLoopInAst && chickStep >= 2);
+    nodes.push(makeNode('swoop_collect'));
+    pushFlyRun(leg2 - chickStep, useLoopInAst && leg2 - chickStep >= 2);
   } else {
-    nodes.push(makeNode('turn_left'));
+    pushFlyRun(leg2, useLoopInAst && leg2 >= 2);
   }
 
-  for (let step = 1; step <= leg2; step++) {
-    nodes.push(makeNode('fly_forward'));
-    const cy = startY + vertDir * step;
-    if (hasChick && cy === chickY && cy !== goalY) {
+  // Leg 3 (Expedition / Mastery Z-flight): turn back East toward sanctuary nest
+  if (leg3 > 0) {
+    nodes.push(makeNode(vertDir > 0 ? 'turn_left' : 'turn_right'));
+    if (twig2X > 0) {
+      pushFlyRun(twig2X - cornerX, useLoopInAst && twig2X - cornerX >= 2);
       nodes.push(makeNode('swoop_collect'));
+      pushFlyRun(goalX - twig2X, useLoopInAst && goalX - twig2X >= 2);
+    } else {
+      pushFlyRun(leg3, useLoopInAst && leg3 >= 2);
     }
   }
   nodes.push(makeNode('deliver_nest'));
 
   const refAst = countAstMetrics(nodes);
-  const useLoop = act >= 3 && leg1 >= 3;
-  const allowedBlocks: CodingLabBlockType[] = useLoop
-    ? ['fly_forward', 'swoop_collect', 'deliver_nest', 'turn_left', 'turn_right', 'repeat_times']
-    : ['fly_forward', 'swoop_collect', 'deliver_nest', 'turn_left', 'turn_right'];
+  const usedRepeat = Boolean(refAst.blocksPresent.repeat_times);
+  const allowedBlocks: CodingLabBlockType[] =
+    usedRepeat || act >= 3 || tier !== 'core_foundation'
+      ? ['fly_forward', 'swoop_collect', 'deliver_nest', 'turn_left', 'turn_right', 'repeat_times']
+      : ['fly_forward', 'swoop_collect', 'deliver_nest', 'turn_left', 'turn_right'];
 
   const birdArchetypes: Array<CodingLabLevelDefinition['archetype']> = [
     'ravine_leap_collector',
@@ -541,20 +724,32 @@ function buildBirdRescueLevel(
     'Plan multi-leg aerial rescues collecting both nest twigs and stranded chicks safely.',
     'Combine precise bird flight vectors with loop-ready canopy paths for nest delivery.',
   ];
-  const birdVarIdx = (levelNumber + act * 3) % 4;
+  const birdVarIdx = (levelNumber + act * 3 + variantSalt) % 4;
+  const requiredBlocksExecuted: CodingLabBlockType[] = ['fly_forward', 'swoop_collect', 'deliver_nest'];
+  if (usedRepeat && tier === 'mastery') requiredBlocksExecuted.push('repeat_times');
 
-  const prefix = BIRD_MISSION_PREFIXES[(levelNumber - 1) % BIRD_MISSION_PREFIXES.length];
+  const prefix = BIRD_MISSION_PREFIXES[(levelNumber - 1 + variantSalt) % BIRD_MISSION_PREFIXES.length];
   return finalizeSpecializedLevel({
     world,
     levelNumber,
     id,
     authoringMethod,
     title: `${prefix} ${levelNumber}`,
-    objective: hasChick
-      ? `Fly from (${startX}, ${startY}) over the canopy river, swoop to gather the twig and lost chick, then deliver them to the sanctuary nest at (${goalX}, ${goalY}).`
-      : `Fly from (${startX}, ${startY}) over the sunlit water gap, swoop down for the twig, and deliver it to the sanctuary nest at (${goalX}, ${goalY}).`,
+    objective:
+      leg3 > 0
+        ? `Plot a 3-leg canopy rescue from (${startX}, ${startY}), swoop for ${twigsRequired} twig(s)${chicksRequired ? ' and the stranded chick' : ''}, and deliver safely to the nest at (${goalX}, ${goalY}).`
+        : hasChick
+          ? `Fly from (${startX}, ${startY}) over the canopy river, swoop to gather the twig and lost chick, then deliver them to the sanctuary nest at (${goalX}, ${goalY}).`
+          : `Fly from (${startX}, ${startY}) over the sunlit water gap, swoop down for the twig, and deliver it to the sanctuary nest at (${goalX}, ${goalY}).`,
     learningObjective: birdLearningObjectives[birdVarIdx],
-    concepts: hasChick ? ['Flight sequencing', 'Swoop & rescue', 'Nest delivery'] : ['Flight sequencing', 'Orientation', 'Nest delivery'],
+    concepts:
+      tier === 'mastery'
+        ? ['Multi-waypoint flight', 'Loop compression', 'Sanctuary nest delivery']
+        : tier === 'expedition'
+          ? ['3-leg aerial routing', 'Swoop & rescue', 'Heading transfer']
+          : hasChick
+            ? ['Flight sequencing', 'Swoop & rescue', 'Nest delivery']
+            : ['Flight sequencing', 'Orientation', 'Nest delivery'],
     engineType: 'navigation',
     archetype: birdArchetypes[birdVarIdx],
     gridWidth: w,
@@ -564,9 +759,9 @@ function buildBirdRescueLevel(
     goal: { x: goalX, y: goalY },
     objects,
     allowedBlocks,
-    requiredBlocksExecuted: ['fly_forward', 'swoop_collect', 'deliver_nest'],
+    requiredBlocksExecuted,
     maxBlocks: refAst.totalBlocks + 4,
-    maxSteps: Math.max(20, refAst.totalBlocks * 2 + 8),
+    maxSteps: Math.max(24, refAst.totalBlocks * 2 + 12),
     hints: [
       'Use Fly Forward to soar safely over water gaps between tree perches.',
       'Run Swoop & Collect when directly above a twig or lost chick, then Deliver to Nest at the sanctuary.',
@@ -574,8 +769,8 @@ function buildBirdRescueLevel(
     referenceSolutionAst: refAst,
     previousLevelId,
     birdRescueConfig: {
-      twigsRequired: 1,
-      chicksRequired: hasChick && chickY !== goalY ? 1 : 0,
+      twigsRequired,
+      chicksRequired,
       nestCoord: { x: goalX, y: goalY },
       requireNestDelivery: true,
     },
@@ -598,24 +793,44 @@ function buildFlightLevel(
   levelNumber: number,
   id: string,
   authoringMethod: 'handcrafted' | 'procedural_archetype',
-  previousLevelId?: string
+  previousLevelId?: string,
+  variantSalt = 0
 ): CodingLabLevelDefinition {
-  const rng = mulberry32(30000 + levelNumber * 239 + levelNumber * levelNumber * 7);
+  const rng = mulberry32(30000 + levelNumber * 239 + levelNumber * levelNumber * 7 + variantSalt * 3571);
   const act = resolveActIndex(levelNumber);
-  const w = 6 + ((levelNumber + act) % 4); // 6..9
-  const h = 5 + ((levelNumber + (levelNumber >> 2)) % 3); // 5..7
+  const tier = resolveCurriculumTierForSlot(levelNumber);
+  const w =
+    tier === 'core_foundation'
+      ? 6 + Math.floor(rng() * 4) // 6..9
+      : tier === 'expedition'
+        ? 7 + Math.floor(rng() * 4) // 7..10
+        : 8 + Math.floor(rng() * 4); // 8..11
+  const h =
+    tier === 'core_foundation'
+      ? 5 + Math.floor(rng() * 3) // 5..7
+      : 6 + Math.floor(rng() * 3); // 6..8
   const tiles = makeFlatTiles(w, h, 'path');
 
-  const startX = w >= 8 && levelNumber % 3 === 2 ? 1 : 0;
-  const startY = (levelNumber * 2 + act) % h;
-  const dyStep = act === 1 ? 0 : levelNumber % 3 === 0 ? 0 : levelNumber % 2 === 0 ? 1 : -1;
-  const clampedTargetY = Math.max(0, Math.min(h - 1, startY + dyStep * (1 + (levelNumber % 2))));
-  const legX = Math.min(w - 1 - startX, 3 + ((levelNumber + act) % Math.max(2, w - 3)));
+  const startX = Math.floor(rng() * Math.min(2, Math.max(1, w - 5)));
+  const startY = Math.floor(rng() * h);
+  const dyStep =
+    tier === 'core_foundation' && act === 1
+      ? 0
+      : rng() < 0.25 && tier === 'core_foundation'
+        ? 0
+        : rng() > 0.5
+          ? 1
+          : -1;
+  const maxDyMag = Math.max(1, Math.min(3, dyStep > 0 ? h - 1 - startY : startY));
+  const dyMag = dyStep === 0 ? 0 : 1 + Math.floor(rng() * maxDyMag);
+  const clampedTargetY = Math.max(0, Math.min(h - 1, startY + dyStep * dyMag));
+  const maxLegX = w - 1 - startX;
+  const legX = Math.max(3, Math.min(maxLegX, 3 + Math.floor(rng() * Math.max(1, maxLegX - 2))));
   const targetX = startX + legX;
 
   const startAltitude = 1;
-  const needsAltitudeShift = act >= 2 || levelNumber % 3 === 0;
-  const targetAltitude = needsAltitudeShift ? 1 + ((levelNumber + act) % 3) : 1;
+  const needsAltitudeShift = tier !== 'core_foundation' || act >= 2 || levelNumber % 3 === 0;
+  const targetAltitude = needsAltitudeShift ? 1 + Math.floor(rng() * 3) : 1;
 
   const fuelCells: FlightEngineConfig['fuelCells'] = [];
   const boostRings: FlightEngineConfig['boostRings'] = [];
@@ -637,18 +852,35 @@ function buildFlightLevel(
 
   // Place a fuel cell or boost ring along the east corridor
   const fuelX = Math.max(startX + 1, midX - (useAltitudeDodge ? 1 : 0));
-  const needsRefuel = act >= 2 || levelNumber % 2 === 1;
+  const needsRefuel = tier !== 'core_foundation' || act >= 2 || levelNumber % 2 === 1;
   if (needsRefuel && fuelX > startX && fuelX < targetX) {
-    fuelCells.push({ id: `fc_${levelNumber}_1`, x: fuelX, y: startY, amount: 4 + (levelNumber % 3) });
+    fuelCells.push({ id: `fc_${levelNumber}_1`, x: fuelX, y: startY, amount: 4 + Math.floor(rng() * 4) });
   }
-  if (act >= 3 && legX >= 4 && fuelX + 1 < targetX) {
+  if ((tier !== 'core_foundation' || act >= 3) && legX >= 4 && fuelX + 1 < targetX) {
     boostRings.push({ id: `br_${levelNumber}_1`, x: fuelX + 1, y: startY });
   }
 
-  // Move east along startY
-  const useLoop = act >= 3 && !needsRefuel && legX >= 3;
-  if (useLoop) {
+  // Move east along startY (Mastery & Expedition compress straight runs cleanly with repeat_times!)
+  const useLoop =
+    (tier === 'mastery' && legX >= 3) ||
+    (act >= 3 && !needsRefuel && legX >= 3);
+  if (useLoop && (!needsRefuel || fuelX <= startX || fuelX >= targetX)) {
     nodes.push(makeNode('repeat_times', { count: legX, body: [makeNode('thrust_forward')] }));
+    for (let x = startX + 1; x <= targetX; x++) visited.add(`${x},${startY}`);
+  } else if (useLoop && needsRefuel && fuelX > startX && fuelX < targetX) {
+    const preFuel = fuelX - startX;
+    const postFuel = targetX - fuelX;
+    if (preFuel >= 2) {
+      nodes.push(makeNode('repeat_times', { count: preFuel, body: [makeNode('thrust_forward')] }));
+    } else {
+      for (let i = 0; i < preFuel; i++) nodes.push(makeNode('thrust_forward'));
+    }
+    nodes.push(makeNode('refuel_cell'));
+    if (postFuel >= 2) {
+      nodes.push(makeNode('repeat_times', { count: postFuel, body: [makeNode('thrust_forward')] }));
+    } else {
+      for (let i = 0; i < postFuel; i++) nodes.push(makeNode('thrust_forward'));
+    }
     for (let x = startX + 1; x <= targetX; x++) visited.add(`${x},${startY}`);
   } else {
     for (let x = startX + 1; x <= targetX; x++) {
@@ -665,8 +897,14 @@ function buildFlightLevel(
   if (dy !== 0) {
     nodes.push(makeNode(dy > 0 ? 'steer_right' : 'steer_left'));
     const stepY = dy > 0 ? 1 : -1;
+    if (tier === 'mastery' && Math.abs(dy) >= 2) {
+      nodes.push(makeNode('repeat_times', { count: Math.abs(dy), body: [makeNode('thrust_forward')] }));
+    } else {
+      for (let i = 1; i <= Math.abs(dy); i++) {
+        nodes.push(makeNode('thrust_forward'));
+      }
+    }
     for (let i = 1; i <= Math.abs(dy); i++) {
-      nodes.push(makeNode('thrust_forward'));
       visited.add(`${targetX},${startY + i * stepY}`);
     }
   }
@@ -684,11 +922,11 @@ function buildFlightLevel(
   nodes.push(makeNode('land_pad'));
 
   // Add flanking asteroids off the safe trajectory so every orbital sector is visually & structurally distinct
-  for (let i = 0; i < 2 + (levelNumber % 5); i++) {
+  for (let i = 0; i < 3 + Math.floor(rng() * 5); i++) {
     const ax = Math.floor(rng() * w);
     const ay = Math.floor(rng() * h);
     if (!visited.has(`${ax},${ay}`) && !asteroids.some((a) => a.x === ax && a.y === ay)) {
-      asteroids.push({ id: `ast_${levelNumber}_${i}`, x: ax, y: ay, altitude: 1 + ((i + levelNumber) % 3) });
+      asteroids.push({ id: `ast_${levelNumber}_${i}`, x: ax, y: ay, altitude: 1 + ((i + levelNumber + variantSalt) % 3) });
     }
   }
 
@@ -700,7 +938,7 @@ function buildFlightLevel(
   const requiredBlocksExecuted: CodingLabBlockType[] = ['thrust_forward', 'land_pad'];
   if (needsRefuel && fuelCells.length > 0) requiredBlocksExecuted.push('refuel_cell');
   if (useAltitudeDodge || targetAltitude !== startAltitude) requiredBlocksExecuted.push('change_altitude');
-  if (useLoop) requiredBlocksExecuted.push('repeat_times');
+  if (refAst.blocksPresent.repeat_times) requiredBlocksExecuted.push('repeat_times');
 
   const allowedBlocks: CodingLabBlockType[] = [
     'thrust_forward',
@@ -725,9 +963,9 @@ function buildFlightLevel(
     'Balance onboard fuel cells and boost rings along curved orbital paths.',
     'Compress straight flight legs into counted loops while matching docking bands.',
   ];
-  const variantIdx = (levelNumber + act) % 4;
+  const variantIdx = (levelNumber + act + variantSalt) % 4;
 
-  const prefix = FLIGHT_PREFIXES[(levelNumber - 1) % FLIGHT_PREFIXES.length];
+  const prefix = FLIGHT_PREFIXES[(levelNumber - 1 + variantSalt) % FLIGHT_PREFIXES.length];
   return finalizeSpecializedLevel({
     world,
     levelNumber,
@@ -742,7 +980,7 @@ function buildFlightLevel(
       ? ['Flight loops', 'Altitude bands', 'Fuel management']
       : ['Spaceflight navigation', 'Fuel efficiency', 'Docking'],
     engineType: 'flight',
-    archetype: useLoop ? 'counted_corridor_loop' : flightArchetypes[variantIdx],
+    archetype: refAst.blocksPresent.repeat_times ? 'counted_corridor_loop' : flightArchetypes[variantIdx],
     gridWidth: w,
     gridHeight: h,
     tiles,
@@ -751,7 +989,7 @@ function buildFlightLevel(
     allowedBlocks,
     requiredBlocksExecuted,
     maxBlocks: refAst.totalBlocks + 4,
-    maxSteps: Math.max(24, refAst.totalBlocks * 2 + 10),
+    maxSteps: Math.max(24, refAst.totalBlocks * 2 + 12),
     hints: [
       'Thrust Forward moves 1 sector and uses 1 fuel. Collect glowing fuel cells with Refuel Cell.',
       `Finish directly over the docking pad at Altitude Band ${targetAltitude} and run Land on Pad!`,
@@ -789,9 +1027,10 @@ function buildPatternLevel(
   levelNumber: number,
   id: string,
   authoringMethod: 'handcrafted' | 'procedural_archetype',
-  previousLevelId?: string
+  previousLevelId?: string,
+  variantSalt = 0
 ): CodingLabLevelDefinition {
-  const rng = mulberry32(40000 + levelNumber * 263 + levelNumber * levelNumber * 17);
+  const rng = mulberry32(40000 + levelNumber * 263 + levelNumber * levelNumber * 17 + variantSalt * 4099);
   const act = resolveActIndex(levelNumber);
   const boardW = 5 + Math.floor(rng() * 4); // 5..8
   const boardH = 5 + Math.floor(rng() * 3); // 5..7
@@ -1013,55 +1252,98 @@ function buildConstructionLevel(
   levelNumber: number,
   id: string,
   authoringMethod: 'handcrafted' | 'procedural_archetype',
-  previousLevelId?: string
+  previousLevelId?: string,
+  variantSalt = 0
 ): CodingLabLevelDefinition {
+  const rng = mulberry32(50000 + levelNumber * 317 + levelNumber * levelNumber * 19 + variantSalt * 5237);
   const act = resolveActIndex(levelNumber);
-  const siteWidth = 5 + ((levelNumber * 2 + act) % 5); // 5..9
-  const siteHeight = 3 + ((levelNumber + Math.floor(levelNumber / 5)) % 3); // 3..5
+  const tier = resolveCurriculumTierForSlot(levelNumber);
+
+  // Genuine tier-differentiated engineering:
+  // Core (1..100): single-chasm coastal bridges; Expedition (101..200): wide reinforced spans + loop decks + trusses;
+  // Mastery (201..300): double-chasm 3-pier viaducts & multi-story watchtowers
+  const isDoubleChasm = tier === 'mastery';
+  const siteWidth =
+    tier === 'core_foundation'
+      ? 5 + Math.floor(rng() * 4) // 5..8
+      : tier === 'expedition'
+        ? 7 + Math.floor(rng() * 4) // 7..10
+        : 8 + Math.floor(rng() * 4); // 8..11
+  const siteHeight =
+    tier === 'core_foundation'
+      ? 3 + Math.floor(rng() * 2) // 3..4
+      : tier === 'expedition'
+        ? 4 + Math.floor(rng() * 2) // 4..5
+        : 4 + Math.floor(rng() * 3); // 4..6
   const tiles = makeFlatTiles(siteWidth, siteHeight, 'path');
 
-  // Varied coastal canyon profiles: water or rocky chasm of width 1..2 with distinct abutment positions
-  const maxGapStart = Math.max(1, siteWidth - 3);
-  const gapStart = 1 + ((levelNumber * 3 + act) % maxGapStart);
-  const gapLen = Math.min(2, Math.max(1, siteWidth - gapStart - 1));
-  const clampedGapLen = gapStart + gapLen < siteWidth ? gapLen : 1;
-  const hazardKind: 'water' | 'gap' = (levelNumber + act) % 2 === 0 ? 'water' : 'gap';
-  const terrainProfile: Array<'ground' | 'gap' | 'water'> = Array.from({ length: siteWidth }, (_, x) =>
-    x >= gapStart && x < gapStart + clampedGapLen ? hazardKind : 'ground'
-  );
+  const hazardKind: 'water' | 'gap' = rng() > 0.5 ? 'water' : 'gap';
+  const terrainProfile: Array<'ground' | 'gap' | 'water'> = Array.from({ length: siteWidth }, () => 'ground');
 
   const targets: ConstructionPartSpec[] = [];
   const nodes: CommandNode[] = [];
-  const leftPillarX = gapStart - 1;
-  const rightPillarX = gapStart + clampedGapLen;
+  const placedKeys = new Set<string>();
+
+  let leftPillarX = 0;
+  let midPillarX = -1;
+  let rightPillarX = siteWidth - 1;
+  let clampedGapLen = 1;
+
+  if (isDoubleChasm && siteWidth >= 8) {
+    // Two distinct chasms separated by a grounded center island pier!
+    const gap1Start = 1 + Math.floor(rng() * Math.max(1, siteWidth - 7));
+    const gap1Len = 1 + (rng() > 0.45 && gap1Start + 5 < siteWidth ? 1 : 0);
+    midPillarX = gap1Start + gap1Len;
+    const gap2Start = midPillarX + 1;
+    const gap2Len = Math.min(2, Math.max(1, siteWidth - gap2Start - 1));
+    for (let x = gap1Start; x < gap1Start + gap1Len; x++) terrainProfile[x] = hazardKind;
+    for (let x = gap2Start; x < gap2Start + gap2Len; x++) terrainProfile[x] = hazardKind === 'water' ? 'gap' : 'water';
+    leftPillarX = gap1Start - 1;
+    rightPillarX = gap2Start + gap2Len;
+    clampedGapLen = gap1Len + gap2Len;
+  } else {
+    const maxGapLen = tier === 'expedition' ? Math.min(3, siteWidth - 3) : Math.min(2, siteWidth - 3);
+    clampedGapLen = tier === 'expedition' ? Math.max(2, Math.min(maxGapLen, 2 + Math.floor(rng() * 2))) : 1 + Math.floor(rng() * maxGapLen);
+    const maxGapStart = Math.max(1, siteWidth - clampedGapLen - 1);
+    const gapStart = 1 + Math.floor(rng() * maxGapStart);
+    for (let x = gapStart; x < gapStart + clampedGapLen; x++) terrainProfile[x] = hazardKind;
+    leftPillarX = gapStart - 1;
+    rightPillarX = gapStart + clampedGapLen;
+  }
+
   const deckY = 1;
   const spanDist = rightPillarX - leftPillarX;
-  const styleVariant = (levelNumber + act * 2) % 6; // 6 genuinely distinct architectural styles!
-  const startOnRight = levelNumber % 2 === 1;
+  const styleVariant = Math.floor(rng() * 6);
+  const startOnRight = rng() > 0.5;
   const startX = startOnRight ? rightPillarX : leftPillarX;
   const otherX = startOnRight ? leftPillarX : rightPillarX;
   const towardOther: CardinalDirection = startOnRight ? 'W' : 'E';
   const backToStart: CardinalDirection = startOnRight ? 'E' : 'W';
-  const spanPart: ConstructionPartSpec['part'] = (levelNumber + styleVariant) % 2 === 0 ? 'beam' : 'deck';
+  const spanPart: ConstructionPartSpec['part'] = (levelNumber + styleVariant + variantSalt) % 2 === 0 ? 'beam' : 'deck';
   const spanBlock: CodingLabBlockType = spanPart === 'beam' ? 'place_beam' : 'place_deck';
 
-  // Helper to track crane cursor accurately while appending target + AST node
   let cx = startX;
   let cy = 0;
   const moveCraneTo = (tx: number, ty: number) => {
-    if (tx !== cx) {
+    while (tx !== cx) {
       const dir: CardinalDirection = tx > cx ? 'E' : 'W';
-      nodes.push(makeNode('move_crane', { direction: dir, count: Math.abs(tx - cx) }));
-      cx = tx;
+      const step = Math.min(8, Math.abs(tx - cx));
+      nodes.push(makeNode('move_crane', { direction: dir, count: step }));
+      cx += tx > cx ? step : -step;
     }
-    if (ty !== cy) {
+    while (ty !== cy) {
       const dir: CardinalDirection = ty > cy ? 'N' : 'S';
-      nodes.push(makeNode('move_crane', { direction: dir, count: Math.abs(ty - cy) }));
-      cy = ty;
+      const step = Math.min(8, Math.abs(ty - cy));
+      nodes.push(makeNode('move_crane', { direction: dir, count: step }));
+      cy += ty > cy ? step : -step;
     }
   };
   const placeHere = (part: ConstructionPartSpec['part']) => {
-    targets.push({ x: cx, y: cy, part });
+    const key = `${cx},${cy}`;
+    if (!placedKeys.has(key)) {
+      placedKeys.add(key);
+      targets.push({ x: cx, y: cy, part });
+    }
     const blk: CodingLabBlockType =
       part === 'pillar'
         ? 'place_pillar'
@@ -1073,15 +1355,19 @@ function buildConstructionLevel(
     nodes.push(makeNode(blk));
   };
 
-  // 1. Anchor primary pillars on both banks (plus optional third wing pier on wide harbors!)
+  // 1. Anchor grounded pillars on all banks (and center island pier for Mastery double-chasm viaducts)
   placeHere('pillar');
+  if (midPillarX >= 0) {
+    moveCraneTo(midPillarX, 0);
+    placeHere('pillar');
+  }
   moveCraneTo(otherX, 0);
   placeHere('pillar');
 
   const extraPierX =
-    leftPillarX > 0 && styleVariant >= 4
+    midPillarX < 0 && leftPillarX > 0 && styleVariant >= 4
       ? 0
-      : rightPillarX < siteWidth - 1 && styleVariant === 3
+      : midPillarX < 0 && rightPillarX < siteWidth - 1 && styleVariant === 3
         ? siteWidth - 1
         : -1;
   if (extraPierX >= 0 && terrainProfile[extraPierX] === 'ground') {
@@ -1090,11 +1376,11 @@ function buildConstructionLevel(
     moveCraneTo(otherX, 0);
   }
 
-  // 2. Lift crane to deck layer y=1 and span across the chasm
+  // 2. Lift crane to deck layer y=1 and span across all chasms
   moveCraneTo(otherX, deckY);
   placeHere('deck');
 
-  const useLoopSpan = act >= 3 && spanDist >= 2 && (levelNumber % 3 !== 0);
+  const useLoopSpan = tier !== 'core_foundation' || (act >= 3 && spanDist >= 2 && (levelNumber % 3 !== 0));
   if (useLoopSpan) {
     nodes.push(
       makeNode('repeat_times', {
@@ -1108,7 +1394,11 @@ function buildConstructionLevel(
     const stepX = backToStart === 'E' ? 1 : -1;
     for (let s = 1; s <= spanDist; s++) {
       cx += stepX;
-      targets.push({ x: cx, y: deckY, part: spanPart });
+      const key = `${cx},${deckY}`;
+      if (!placedKeys.has(key)) {
+        placedKeys.add(key);
+        targets.push({ x: cx, y: deckY, part: spanPart });
+      }
     }
   } else {
     const stepX = backToStart === 'E' ? 1 : -1;
@@ -1116,12 +1406,16 @@ function buildConstructionLevel(
       nodes.push(makeNode('move_crane', { direction: backToStart, count: 1 }));
       cx += stepX;
       const p = s === spanDist ? 'deck' : spanPart;
-      targets.push({ x: cx, y: deckY, part: p });
+      const key = `${cx},${deckY}`;
+      if (!placedKeys.has(key)) {
+        placedKeys.add(key);
+        targets.push({ x: cx, y: deckY, part: p });
+      }
       nodes.push(makeNode(p === 'deck' ? 'place_deck' : spanBlock));
     }
   }
 
-  // 3. Superstructure architecture variant on layers y=2 (and y=3 for tall sites)
+  // 3. Superstructure architecture variant on layers y=2 (and y=3 for tall Expedition/Mastery sites)
   if (styleVariant === 1 && siteHeight >= 3) {
     moveCraneTo(leftPillarX, 2);
     placeHere('wall');
@@ -1150,13 +1444,23 @@ function buildConstructionLevel(
     }
   }
 
+  // Additional central mast/truss on Mastery double-chasm viaducts
+  if (midPillarX >= 0 && siteHeight >= 3) {
+    moveCraneTo(midPillarX, 2);
+    placeHere('wall');
+    if (siteHeight >= 4 && rng() > 0.35) {
+      moveCraneTo(midPillarX, 3);
+      placeHere('beam');
+    }
+  }
+
   // 4. Run structural load test!
   nodes.push(makeNode('run_load_test'));
 
   const refAst = countAstMetrics(nodes);
-  const loadWeight = 10 + act * 6 + ((levelNumber * 3) % 19);
-  const budgetParts = targets.length + 2 + (levelNumber % 4);
-  const prefix = BUILDER_PREFIXES[(levelNumber - 1) % BUILDER_PREFIXES.length];
+  const loadWeight = (tier === 'mastery' ? 35 : tier === 'expedition' ? 22 : 10) + act * 5 + Math.floor(rng() * 17);
+  const budgetParts = targets.length + (tier === 'mastery' ? 1 : 2 + Math.floor(rng() * 3));
+  const prefix = BUILDER_PREFIXES[(levelNumber - 1 + variantSalt) % BUILDER_PREFIXES.length];
 
   const buildArchetypes: Array<CodingLabLevelDefinition['archetype']> = [
     'switch_bridge_crossing',
@@ -1175,9 +1479,11 @@ function buildConstructionLevel(
     'Stack multi-story harbor watchtower segments and certify stability under load.',
   ];
   const reqExec: CodingLabBlockType[] = ['place_pillar', 'run_load_test'];
-  if (styleVariant >= 1) reqExec.push('place_wall');
+  if (styleVariant >= 1 || midPillarX >= 0) reqExec.push('place_wall');
   if (useLoopSpan) reqExec.push('repeat_times');
-  if (spanPart === 'beam' || styleVariant === 4) reqExec.push('place_beam');
+  if (spanPart === 'beam' || styleVariant === 4 || (midPillarX >= 0 && siteHeight >= 4 && refAst.blocksPresent.place_beam)) {
+    reqExec.push('place_beam');
+  }
 
   return finalizeSpecializedLevel({
     world,
@@ -1185,12 +1491,17 @@ function buildConstructionLevel(
     id,
     authoringMethod,
     title: `${prefix} ${levelNumber}`,
-    objective: `Anchor ${extraPierX >= 0 ? 'three' : 'twin'} grounded pillars around the ${clampedGapLen}-tile ${hazardKind}, complete the ${styleVariant >= 1 ? 'reinforced ' : ''}span (${targets.length} parts), and pass the ${loadWeight}t Load Test.`,
+    objective:
+      midPillarX >= 0
+        ? `Engineer a double-chasm viaduct with 3 grounded piers (including central island pier at x=${midPillarX}), assemble all ${targets.length} structural parts, and pass the ${loadWeight}t Load Test.`
+        : `Anchor ${extraPierX >= 0 ? 'three' : 'twin'} grounded pillars around the ${clampedGapLen}-tile ${hazardKind}, complete the ${styleVariant >= 1 ? 'reinforced ' : ''}span (${targets.length} parts), and pass the ${loadWeight}t Load Test.`,
     learningObjective: buildLearningObjectives[styleVariant],
     concepts:
-      styleVariant >= 3
-        ? ['Structural dependencies', 'Multi-layer reinforcement', 'Load verification']
-        : ['Structural sequencing', 'Grounded supports', 'Load testing'],
+      midPillarX >= 0
+        ? ['Double-chasm viaducts', 'Multi-pier load transfer', 'Looped structural assembly']
+        : styleVariant >= 3
+          ? ['Structural dependencies', 'Multi-layer reinforcement', 'Load verification']
+          : ['Structural sequencing', 'Grounded supports', 'Load testing'],
     engineType: 'construction',
     archetype: buildArchetypes[styleVariant],
     gridWidth: siteWidth,
@@ -1209,7 +1520,7 @@ function buildConstructionLevel(
     ],
     requiredBlocksExecuted: Array.from(new Set(reqExec)),
     maxBlocks: refAst.totalBlocks + 4,
-    maxSteps: Math.max(30, refAst.totalBlocks * 2 + 14),
+    maxSteps: Math.max(36, refAst.totalBlocks * 2 + 18),
     hints: [
       'Always anchor pillars on solid ground tiles (y = 0) before placing upper beams, bridge decks, or walls.',
       'Finish every Builder’s Bay mission with the Run Load Test block to certify your bridge!',
@@ -1243,9 +1554,10 @@ function buildAutomationLevel(
   id: string,
   authoringMethod: 'handcrafted' | 'procedural_archetype',
   useFunctionsWorld: boolean,
-  previousLevelId?: string
+  previousLevelId?: string,
+  variantSalt = 0
 ): CodingLabLevelDefinition {
-  const rng = mulberry32((useFunctionsWorld ? 80000 : 70000) + levelNumber * 277 + levelNumber * levelNumber * 11);
+  const rng = mulberry32((useFunctionsWorld ? 80000 : 70000) + levelNumber * 277 + levelNumber * levelNumber * 11 + variantSalt * 6133);
   const act = resolveActIndex(levelNumber);
 
   // Pick 2 or 3 active colors for this factory batch
@@ -1435,33 +1747,118 @@ function buildDebuggingDistrictLevel(
   levelNumber: number,
   id: string,
   authoringMethod: 'handcrafted' | 'procedural_archetype',
-  previousLevelId?: string
+  previousLevelId?: string,
+  variantSalt = 0
 ): CodingLabLevelDefinition {
   // Rotate cleanly across 4 real engines so students debug Flight, Pattern, Construction, and Automation!
   const engineSlot = (levelNumber - 1) % 4;
-  const bugVariant = Math.floor((levelNumber - 1) / 4) % 4;
-  const seedNum = levelNumber * 7 + 101;
+  const bugVariant = (Math.floor((levelNumber - 1) / 4) + variantSalt) % 4;
   const chNum = Math.ceil(levelNumber / LEVELS_PER_CHAPTER);
   const chapter = getChapterForSlot(world.worldNumber, levelNumber);
   const actMeta = resolveActAndMilestone(world.worldNumber, levelNumber);
-  const trueMeta = {
-    levelNumber,
-    globalLevelNumber: (world.worldNumber - 1) * 300 + levelNumber,
-    chapterId: chapter?.id || `w${world.worldNumber}-ch${chNum}`,
-    chapterNumber: chNum,
-    chapterTitle: chapter?.title || actMeta.actTitle,
-    actNumber: actMeta.actNumber,
-    actTitle: actMeta.actTitle,
-    actPhase: actMeta.actPhase,
-    milestoneKind: actMeta.milestoneKind,
-    stageGroup: `Act ${actMeta.actNumber} · Ch ${chNum}: ${chapter?.title || actMeta.actTitle}`,
-    stageType: actMeta.stageType,
-    masteryGroup: `w${world.worldNumber}_act_${actMeta.actNumber}`,
-    masteryRequired: actMeta.actPhase === 'act_finale' || Boolean(actMeta.milestoneKind),
+  const tier = chapter?.curriculumTier || resolveCurriculumTierForSlot(levelNumber);
+  // Disjoint high-entropy salt so World 9 donor layouts NEVER collide with Worlds 3/4/5/7/8 or other World 9 levels
+  const donorSalt = 701 + levelNumber * 17 + variantSalt * 97 + bugVariant * 29;
+  const faultCount = tier === 'core_foundation' ? 1 : tier === 'expedition' ? 2 : 2 + (bugVariant % 2);
+
+  const finalizeDebugRebuild = (
+    base: CodingLabLevelDefinition,
+    override: {
+      title: string;
+      objective: string;
+      baseLearningObjective: string;
+      concepts: string[];
+      archetype: CodingLabLevelDefinition['archetype'];
+      starterWorkspace: Record<string, unknown>;
+      baseHints: string[];
+    }
+  ): CodingLabLevelDefinition => {
+    const refBlocks = base.referenceSolutionAst?.totalBlocks || 4;
+    const tierMaxBlocks =
+      tier === 'core_foundation'
+        ? Math.max(base.maxBlocks, refBlocks + 3)
+        : tier === 'expedition'
+          ? Math.max(refBlocks + 2, Math.min(base.maxBlocks, refBlocks + 3))
+          : Math.max(refBlocks + 1, Math.min(base.maxBlocks, refBlocks + 2));
+
+    const tierHints =
+      tier === 'core_foundation'
+        ? override.baseHints
+        : tier === 'expedition'
+          ? [
+              `Expedition Diagnosis (${chapter?.practicalApplication || 'Multi-Engine Fault'}): ${override.baseHints[0]}`,
+            ]
+          : actMeta.milestoneKind || levelNumber % 10 === 0
+            ? []
+            : [
+                `Mastery Systems Audit (${chapter?.problemSolvingFocus || 'debugging'}): Isolate all ${faultCount} fault(s) within ${tierMaxBlocks} blocks.`,
+              ];
+
+    const cleanBaseLO = override.baseLearningObjective.trim().replace(/\.$/, '');
+    const tierLearningObjective =
+      tier === 'core_foundation'
+        ? override.baseLearningObjective
+        : tier === 'expedition'
+          ? `${cleanBaseLO} — transferred to ${chapter?.practicalApplication || `Expedition Ch ${chNum}`} under multi-fault diagnostics.`
+          : `${cleanBaseLO} — resolved independently for ${chapter?.practicalApplication || `Mastery Ch ${chNum}`} with ${chapter?.problemSolvingFocus || 'debugging'} rigor.`;
+
+    const conceptsTaught = Array.from(
+      new Set([...(chapter?.conceptsIntroduced || []), ...override.concepts.slice(0, 2)])
+    );
+    const conceptsReinforced = Array.from(new Set(chapter?.conceptsReinforced || []));
+    const combinedConcepts = Array.from(new Set([...conceptsTaught, ...override.concepts]));
+
+    const rebuilt: CodingLabLevelDefinition = {
+      ...base,
+      levelNumber,
+      globalLevelNumber: (world.worldNumber - 1) * 300 + levelNumber,
+      curriculumTier: tier,
+      chapterId: chapter?.id || `w${world.worldNumber}-ch${chNum}`,
+      chapterNumber: chNum,
+      chapterTitle: chapter?.title || actMeta.actTitle,
+      actNumber: actMeta.actNumber,
+      actTitle: actMeta.actTitle,
+      actPhase: actMeta.actPhase,
+      milestoneKind: actMeta.milestoneKind,
+      stageGroup: `Act ${actMeta.actNumber} · Ch ${chNum}: ${chapter?.title || actMeta.actTitle}`,
+      stageType: actMeta.stageType,
+      masteryGroup: `w${world.worldNumber}_act_${actMeta.actNumber}`,
+      masteryRequired: actMeta.actPhase === 'act_finale' || Boolean(actMeta.milestoneKind),
+      title: override.title,
+      objective: override.objective,
+      learningObjective: tierLearningObjective,
+      practicalApplication: chapter?.practicalApplication,
+      independenceLevel: chapter?.independenceLevel,
+      problemSolvingFocus: chapter?.problemSolvingFocus,
+      concepts: combinedConcepts,
+      conceptsTaught,
+      conceptsReinforced,
+      conceptsAssessed: combinedConcepts,
+      archetype: override.archetype,
+      maxBlocks: tierMaxBlocks,
+      starterWorkspace: override.starterWorkspace,
+      debuggingFaultCount: faultCount,
+      hints: tierHints,
+    };
+
+    const complexity = evaluateChallengeComplexity(rebuilt);
+    const xpReward = calculateCalibratedXpReward(complexity, {
+      conceptCount: combinedConcepts.length,
+      masteryRequired: rebuilt.masteryRequired,
+      stageType: rebuilt.stageType,
+    });
+    return {
+      ...rebuilt,
+      complexity,
+      complexityScore: complexity.score,
+      difficulty: complexity.tier,
+      xpReward,
+      canonicalFingerprint: computeCanonicalGameplayFingerprint(rebuilt),
+    };
   };
 
   if (engineSlot === 0) {
-    const base = buildFlightLevel(world, seedNum, id, authoringMethod, previousLevelId);
+    const base = buildFlightLevel(world, levelNumber, id, authoringMethod, previousLevelId, donorSalt);
     const mainNodes = base.referenceSolutionAst!.main;
     const brokenNodes =
       bugVariant === 0
@@ -1486,33 +1883,22 @@ function buildDebuggingDistrictLevel(
       'multi_fault_logic_repair',
       'sensor_detour_decision',
     ];
-    const rebuilt: CodingLabLevelDefinition = {
-      ...base,
-      ...trueMeta,
+    return finalizeDebugRebuild(base, {
       title: `Flight Bug Fix ${levelNumber}`,
       objective: `Debug fault #${bugVariant + 1} in the broken rocket launch script so Star Rocket reaches (${base.goal.x}, ${base.goal.y}) at Band ${base.flightConfig?.targetAltitude} and docks cleanly.`,
-      learningObjective: flightDebugObjectives[bugVariant],
+      baseLearningObjective: flightDebugObjectives[bugVariant],
       concepts: ['Flight debugging', 'Error tracing', 'Altitude repair'],
       archetype: flightDebugArchs[bugVariant],
       starterWorkspace,
-      debuggingFaultCount: 1 + (bugVariant % 2),
-      hints: [
+      baseHints: [
         'Run the starter program once and watch where Star Rocket fails or stops short.',
         'Check whether an altitude change, steering turn, or final Land on Pad block is missing.',
       ],
-    };
-    const complexity = evaluateChallengeComplexity(rebuilt);
-    return {
-      ...rebuilt,
-      complexity,
-      complexityScore: complexity.score,
-      difficulty: complexity.tier,
-      canonicalFingerprint: computeCanonicalGameplayFingerprint(rebuilt),
-    };
+    });
   }
 
   if (engineSlot === 1) {
-    const base = buildPatternLevel(world, seedNum, id, authoringMethod, previousLevelId);
+    const base = buildPatternLevel(world, levelNumber, id, authoringMethod, previousLevelId, donorSalt);
     const mainNodes = base.referenceSolutionAst!.main;
     const mutated =
       bugVariant === 0
@@ -1543,33 +1929,22 @@ function buildDebuggingDistrictLevel(
       'faulty_turn_trace',
       'multi_fault_logic_repair',
     ];
-    const rebuilt: CodingLabLevelDefinition = {
-      ...base,
-      ...trueMeta,
+    return finalizeDebugRebuild(base, {
       title: `Pattern Glitch Fix ${levelNumber}`,
       objective: `Inspect glitch #${bugVariant + 1} in the faulty mosaic script and match all ${base.patternConfig?.targetCells.length || 4} target tiles at 100%.`,
-      learningObjective: patDebugObjectives[bugVariant],
+      baseLearningObjective: patDebugObjectives[bugVariant],
       concepts: ['Pattern debugging', 'Off-by-one repair', 'Visual tracing'],
       archetype: patDebugArchs[bugVariant],
       starterWorkspace,
-      debuggingFaultCount: 1 + (bugVariant % 2),
-      hints: [
+      baseHints: [
         'Compare the stamped tiles against the glowing mosaic ghost blueprint.',
         'Look closely at the brush color, cursor direction, and repeat count in the starter blocks.',
       ],
-    };
-    const complexity = evaluateChallengeComplexity(rebuilt);
-    return {
-      ...rebuilt,
-      complexity,
-      complexityScore: complexity.score,
-      difficulty: complexity.tier,
-      canonicalFingerprint: computeCanonicalGameplayFingerprint(rebuilt),
-    };
+    });
   }
 
   if (engineSlot === 2) {
-    const base = buildConstructionLevel(world, seedNum, id, authoringMethod, previousLevelId);
+    const base = buildConstructionLevel(world, levelNumber, id, authoringMethod, previousLevelId, donorSalt);
     const mainNodes = base.referenceSolutionAst!.main;
     const brokenNodes =
       bugVariant === 0
@@ -1594,33 +1969,22 @@ function buildDebuggingDistrictLevel(
       'off_by_one_loop_debug',
       'faulty_turn_trace',
     ];
-    const rebuilt: CodingLabLevelDefinition = {
-      ...base,
-      ...trueMeta,
+    return finalizeDebugRebuild(base, {
       title: `Bridge Safety Repair ${levelNumber}`,
       objective: `Repair engineering fault #${bugVariant + 1} so all ${base.constructionConfig?.targets.length || 5} bridge parts are grounded and the ${base.constructionConfig?.loadWeight || 20}t Load Test passes.`,
-      learningObjective: buildDebugObjectives[bugVariant],
+      baseLearningObjective: buildDebugObjectives[bugVariant],
       concepts: ['Engineering debugging', 'Structural safety', 'Load test repair'],
       archetype: buildDebugArchs[bugVariant],
       starterWorkspace,
-      debuggingFaultCount: 1 + (bugVariant % 2),
-      hints: [
+      baseHints: [
         'Run the broken build to see which blueprint slots or safety checks fail.',
         'Make sure all required parts are grounded and finish with Run Load Test.',
       ],
-    };
-    const complexity = evaluateChallengeComplexity(rebuilt);
-    return {
-      ...rebuilt,
-      complexity,
-      complexityScore: complexity.score,
-      difficulty: complexity.tier,
-      canonicalFingerprint: computeCanonicalGameplayFingerprint(rebuilt),
-    };
+    });
   }
 
   // Factory automation debugging
-  const base = buildAutomationLevel(world, seedNum, id, authoringMethod, false, previousLevelId);
+  const base = buildAutomationLevel(world, levelNumber, id, authoringMethod, false, previousLevelId, donorSalt);
   const firstColor = base.automationConfig!.spawnQueue[0]?.color || 'red';
   const wrongColor = firstColor === 'red' ? 'blue' : 'red';
   const starterNodes =
@@ -1644,29 +2008,18 @@ function buildDebuggingDistrictLevel(
     'off_by_one_loop_debug',
     'modular_factory_pipeline',
   ];
-  const rebuilt: CodingLabLevelDefinition = {
-    ...base,
-    ...trueMeta,
+  return finalizeDebugRebuild(base, {
     title: `Factory Line Repair ${levelNumber}`,
     objective: `Fix factory fault #${bugVariant + 1} so the conveyor controller sorts all ${base.automationConfig?.requiredSortedCount || 4} items with 0 misroutes.`,
-    learningObjective: autoDebugObjectives[bugVariant],
+    baseLearningObjective: autoDebugObjectives[bugVariant],
     concepts: ['Factory debugging', 'Sensor repair', 'Loop completion'],
     archetype: autoDebugArchs[bugVariant],
     starterWorkspace,
-    debuggingFaultCount: 1 + (bugVariant % 2),
-    hints: [
+    baseHints: [
       'Notice that the broken script either handles too few items, skips processing, or misroutes colors.',
       'Wrap Advance Belt, Process Item, and Color Sensor branching inside a Repeat loop for the full batch!',
     ],
-  };
-  const complexity = evaluateChallengeComplexity(rebuilt);
-  return {
-    ...rebuilt,
-    complexity,
-    complexityScore: complexity.score,
-    difficulty: complexity.tier,
-    canonicalFingerprint: computeCanonicalGameplayFingerprint(rebuilt),
-  };
+  });
 }
 
 // ============================================================================
@@ -1733,30 +2086,54 @@ function buildArcadeOrCreatorLevel(
   levelNumber: number,
   id: string,
   authoringMethod: 'handcrafted' | 'procedural_archetype',
-  previousLevelId?: string
+  previousLevelId?: string,
+  variantSalt = 0
 ): CodingLabLevelDefinition {
+  const rng = mulberry32(100000 + levelNumber * 409 + levelNumber * levelNumber * 29 + variantSalt * 7919);
   const isCreatorStudio = levelNumber >= 181; // Acts 4–5 (Levels 181–300) are Game Creator Studio!
   const act = resolveActIndex(levelNumber);
-  const arenaW = 6 + ((levelNumber + act) % 4); // 6..9
-  const arenaH = 5 + ((levelNumber + (levelNumber >> 1)) % 3); // 5..7
+  const tier = resolveCurriculumTierForSlot(levelNumber);
+  const arenaW =
+    tier === 'core_foundation'
+      ? 6 + Math.floor(rng() * 4) // 6..9
+      : 7 + Math.floor(rng() * 4); // 7..10
+  const arenaH =
+    tier === 'core_foundation'
+      ? 5 + Math.floor(rng() * 3) // 5..7
+      : 6 + Math.floor(rng() * 3); // 6..8
   const tiles = makeFlatTiles(arenaW, arenaH, 'path');
 
-  const routeMode = levelNumber % 4; // 4 genuinely distinct arcade trajectories
-  const startX = routeMode === 1 ? arenaW - 1 : routeMode === 3 ? 1 : 0;
-  const startY = (levelNumber * 2 + act) % Math.max(2, arenaH - 1);
-  const coinCount = 2 + ((levelNumber + act) % 4); // 2..5 coins
-  const coinValue = [5, 10, 15, 20, 25][(levelNumber + act) % 5];
-  const initialLives = 2 + (levelNumber % 3); // 2..4 lives
+  const routeMode = (levelNumber + variantSalt) % 6; // 6 genuinely distinct arcade trajectories
+  const startX =
+    routeMode === 1 || routeMode === 5
+      ? arenaW - 1 - Math.floor(rng() * 2)
+      : routeMode === 3
+        ? 1 + Math.floor(rng() * Math.max(1, arenaW - 4))
+        : Math.floor(rng() * 2);
+  const startY =
+    routeMode === 4
+      ? arenaH - 1 - Math.floor(rng() * 2)
+      : Math.floor(rng() * Math.max(2, arenaH - 1));
+  const coinCount =
+    tier === 'core_foundation'
+      ? 2 + Math.floor(rng() * 3) // 2..4 coins
+      : tier === 'expedition'
+        ? 3 + Math.floor(rng() * 3) // 3..5 coins
+        : 4 + Math.floor(rng() * 3); // 4..6 coins
+  const coinValue = [5, 10, 15, 20, 25][Math.floor(rng() * 5)];
+  const initialLives = 2 + Math.floor(rng() * 3); // 2..4 lives
 
   // Place coins along an exact deterministic path from (startX, startY) so scriptedInputs always collects them cleanly!
   const coins: ArcadeEngineConfig['coins'] = [];
   const scriptedInputs: ArcadeInputEvent[] = [];
+  const usedKeys = new Set<ArcadeKeyDirection>();
   let px = startX;
   let py = startY;
   let tick = 1;
 
   const moveDirTo = (key: ArcadeKeyDirection) => {
     scriptedInputs.push({ tick, key });
+    usedKeys.add(key);
     tick += 1;
     if (key === 'right') px = Math.min(arenaW - 1, px + 1);
     if (key === 'left') px = Math.max(0, px - 1);
@@ -1766,18 +2143,27 @@ function buildArcadeOrCreatorLevel(
 
   const occupied = new Set<string>([`${px},${py}`]);
   const coinCoordSet = new Set<string>();
-  const horizDir: ArcadeKeyDirection = routeMode === 1 ? 'left' : 'right';
+  const horizDir: ArcadeKeyDirection = routeMode === 1 || routeMode === 5 ? 'left' : 'right';
+  const vertPref: ArcadeKeyDirection = routeMode === 4 || py >= arenaH - 2 ? 'up' : 'down';
+
   for (let c = 0; c < coinCount; c++) {
+    const stepVertFirst = routeMode >= 4;
+    if (stepVertFirst) {
+      const vKey: ArcadeKeyDirection =
+        vertPref === 'up' ? (py > 0 ? 'up' : 'down') : py < arenaH - 1 ? 'down' : 'up';
+      moveDirTo(vKey);
+      occupied.add(`${px},${py}`);
+    }
     const canHoriz = horizDir === 'right' ? px < arenaW - 1 : px > 0;
     if (canHoriz) {
       moveDirTo(horizDir);
       occupied.add(`${px},${py}`);
-      if (c === 0 && ((horizDir === 'right' && px < arenaW - 2) || (horizDir === 'left' && px > 1))) {
+      if (c === 0 && rng() > 0.4 && ((horizDir === 'right' && px < arenaW - 2) || (horizDir === 'left' && px > 1))) {
         moveDirTo(horizDir);
         occupied.add(`${px},${py}`);
       }
     }
-    if (routeMode === 2 || c % 2 === 1) {
+    if (!stepVertFirst && (routeMode === 2 || c % 2 === 1)) {
       const vKey: ArcadeKeyDirection = py < arenaH - 2 ? 'down' : 'up';
       moveDirTo(vKey);
       occupied.add(`${px},${py}`);
@@ -1793,7 +2179,7 @@ function buildArcadeOrCreatorLevel(
     coins.push({ id: `coin_${levelNumber}_fallback`, x: px, y: py, value: coinValue });
   }
 
-  // Place 1–2 hazards safely off the scripted coin path
+  // Place 1–3 hazards safely off the scripted coin path
   const hazards: ArcadeEngineConfig['hazards'] = [];
   const candidateHazards: Array<{ x: number; y: number }> = [];
   for (let hy = 0; hy < arenaH; hy++) {
@@ -1803,27 +2189,17 @@ function buildArcadeOrCreatorLevel(
       }
     }
   }
-  if (candidateHazards.length > 0) {
-    const h1 = candidateHazards[(levelNumber * 5) % candidateHazards.length];
+  const desiredHazards = tier === 'core_foundation' ? 1 : tier === 'expedition' ? 2 : 3;
+  for (let hIdx = 0; hIdx < desiredHazards && candidateHazards.length > 0; hIdx++) {
+    const pickIdx = Math.floor(rng() * candidateHazards.length);
+    const chosen = candidateHazards.splice(pickIdx, 1)[0];
     hazards.push({
-      id: `haz_${levelNumber}_1`,
-      x: h1.x,
-      y: h1.y,
-      patrolAxis: levelNumber % 2 === 0 ? 'x' : 'y',
+      id: `haz_${levelNumber}_${hIdx + 1}`,
+      x: chosen.x,
+      y: chosen.y,
+      patrolAxis: (levelNumber + hIdx) % 2 === 0 ? 'x' : 'y',
       range: 0,
     });
-    if ((act >= 2 || levelNumber % 3 === 0) && candidateHazards.length > 3) {
-      const h2 = candidateHazards[(levelNumber * 5 + Math.floor(candidateHazards.length / 2)) % candidateHazards.length];
-      if (h2.x !== h1.x || h2.y !== h1.y) {
-        hazards.push({
-          id: `haz_${levelNumber}_2`,
-          x: h2.x,
-          y: h2.y,
-          patrolAxis: levelNumber % 2 === 0 ? 'y' : 'x',
-          range: 0,
-        });
-      }
-    }
   }
 
   const goalScore = coins.length * coinValue;
@@ -1839,19 +2215,38 @@ function buildArcadeOrCreatorLevel(
     scriptedInputs,
   };
 
-  // Reference solution using real interactive event handlers!
-  const refNodes: CommandNode[] = [
-    makeNode('set_win_score', { value: goalScore }),
-    makeNode('on_key_move', { keyName: 'right' }),
-    makeNode('on_key_move', { keyName: 'left' }),
-    makeNode('on_key_move', { keyName: 'up' }),
-    makeNode('on_key_move', { keyName: 'down' }),
-    makeNode('on_collect_coin', { body: [makeNode('add_score', { delta: coinValue })] }),
-    makeNode('on_hit_hazard', { body: [makeNode('lose_life', { count: 1 })] }),
-  ];
+  // Tier-differentiated reference event ASTs so World 10 genuinely progresses in systems architecture!
+  const refNodes: CommandNode[] = [makeNode('set_win_score', { value: goalScore })];
+  const useBonusSpawn = isCreatorStudio && (levelNumber + variantSalt) % 2 === 0;
+  const useComboCounter = tier !== 'core_foundation' && !useBonusSpawn;
+  if (useBonusSpawn && candidateHazards.length > 0) {
+    const bonusSpot = candidateHazards[0];
+    refNodes.push(makeNode('spawn_coin', { x: bonusSpot.x, y: bonusSpot.y }));
+  }
+  if (useComboCounter) {
+    refNodes.push(makeNode('set_counter', { value: 0 }));
+  }
+
+  // Core Foundation wires minimal needed directional handlers; Expedition & Mastery wire full 4-way controllers
+  const keyOrder: ArcadeKeyDirection[] =
+    tier === 'core_foundation'
+      ? Array.from(usedKeys)
+      : ['right', 'left', 'up', 'down'];
+  for (const k of keyOrder) {
+    refNodes.push(makeNode('on_key_move', { keyName: k }));
+  }
+  refNodes.push(
+    makeNode('on_collect_coin', {
+      body: useComboCounter
+        ? [makeNode('add_score', { delta: coinValue }), makeNode('change_counter', { delta: 1 })]
+        : [makeNode('add_score', { delta: coinValue })],
+    })
+  );
+  refNodes.push(makeNode('on_hit_hazard', { body: [makeNode('lose_life', { count: 1 })] }));
+
   const refAst = countAstMetrics(refNodes);
 
-  const tpl = CREATOR_TEMPLATES[(levelNumber + act) % CREATOR_TEMPLATES.length];
+  const tpl = CREATOR_TEMPLATES[(levelNumber + act + variantSalt) % CREATOR_TEMPLATES.length];
   const requiredSystems: CreatorSystemRequirement[] = [
     'movement',
     'collectible',
@@ -1894,6 +2289,10 @@ function buildArcadeOrCreatorLevel(
         'Test and tune arcade win conditions using interactive keyboard and D-pad controls.',
       ];
 
+  const reqExec: CodingLabBlockType[] = ['on_key_move', 'on_collect_coin', 'add_score'];
+  if (useBonusSpawn) reqExec.push('spawn_coin');
+  if (useComboCounter) reqExec.push('set_counter', 'change_counter');
+
   return finalizeSpecializedLevel({
     world,
     levelNumber,
@@ -1906,18 +2305,20 @@ function buildArcadeOrCreatorLevel(
           ? `Game Studio: ${tpl.title} ${levelNumber - 180}`
           : `Arcade Arena ${levelNumber}`,
     objective: isCreatorStudio
-      ? `Build a complete playable ${tpl.title} game meeting all 5 design brief systems (controls, ${coins.length} coins, +${coinValue} score, hazard, win at ${goalScore} pts), test live, and save to your Portfolio!`
-      : `Wire player key controls, coin scoring (+${coinValue}), hazard life loss (${initialLives} lives), and reach ${goalScore} points to win!`,
-    learningObjective: arcadeLearningObjectives[routeMode],
+      ? `Build a complete playable ${tpl.title} game meeting all 5 design brief systems (controls, ${coins.length} coins, +${coinValue} score, ${hazards.length} hazard(s), win at ${goalScore} pts), test live, and save to your Portfolio!`
+      : `Wire player key controls, coin scoring (+${coinValue}), hazard life loss (${initialLives} lives, ${hazards.length} hazard(s)), and reach ${goalScore} points to win!`,
+    learningObjective: arcadeLearningObjectives[routeMode % arcadeLearningObjectives.length],
     concepts: isCreatorStudio
       ? ['Game design', 'Event-driven systems', 'Interactive playtesting']
-      : ['Event handlers', 'Score & lives', 'Win conditions'],
+      : useComboCounter
+        ? ['Event handlers', 'Combo counters', 'Multi-hazard arenas']
+        : ['Event handlers', 'Score & lives', 'Win conditions'],
     engineType: isCreatorStudio ? 'creator' : 'arcade',
-    archetype: arcadeArchetypes[routeMode],
+    archetype: arcadeArchetypes[(routeMode + (isCreatorStudio ? 1 : 0)) % arcadeArchetypes.length],
     gridWidth: arenaW,
     gridHeight: arenaH,
     tiles,
-    start: { x: startX, y: startY, dir: routeMode === 1 ? 'W' : 'E' },
+    start: { x: startX, y: startY, dir: horizDir === 'left' ? 'W' : 'E' },
     goal: { x: coins[coins.length - 1]?.x ?? arenaW - 1, y: coins[coins.length - 1]?.y ?? startY },
     allowedBlocks: [
       'on_key_move',
@@ -1927,10 +2328,12 @@ function buildArcadeOrCreatorLevel(
       'lose_life',
       'set_win_score',
       'spawn_coin',
+      'set_counter',
+      'change_counter',
       'move_forward',
     ],
     requiredBlocksPresent: ['on_key_move', 'on_collect_coin'],
-    requiredBlocksExecuted: ['on_key_move', 'on_collect_coin', 'add_score'],
+    requiredBlocksExecuted: reqExec,
     maxBlocks: refAst.totalBlocks + 6,
     maxSteps: 80,
     hints: [
@@ -1961,26 +2364,96 @@ export function generateSpecializedWorldLevel(params: {
   id: string;
   authoringMethod: 'handcrafted' | 'procedural_archetype';
   previousLevelId?: string;
+  existingFingerprints?: Set<string>;
+  worldLevelsSoFar?: CodingLabLevelDefinition[];
 }): CodingLabLevelDefinition {
-  const { world, levelNumber, id, authoringMethod, previousLevelId } = params;
-  switch (world.worldNumber) {
-    case 2:
-      return buildBirdRescueLevel(world, levelNumber, id, authoringMethod, previousLevelId);
-    case 3:
-      return buildFlightLevel(world, levelNumber, id, authoringMethod, previousLevelId);
-    case 4:
-      return buildPatternLevel(world, levelNumber, id, authoringMethod, previousLevelId);
-    case 5:
-      return buildConstructionLevel(world, levelNumber, id, authoringMethod, previousLevelId);
-    case 7:
-      return buildAutomationLevel(world, levelNumber, id, authoringMethod, false, previousLevelId);
-    case 8:
-      return buildAutomationLevel(world, levelNumber, id, authoringMethod, true, previousLevelId);
-    case 9:
-      return buildDebuggingDistrictLevel(world, levelNumber, id, authoringMethod, previousLevelId);
-    case 10:
-      return buildArcadeOrCreatorLevel(world, levelNumber, id, authoringMethod, previousLevelId);
-    default:
-      return buildBirdRescueLevel(world, levelNumber, id, authoringMethod, previousLevelId);
+  const {
+    world,
+    levelNumber,
+    id,
+    authoringMethod,
+    previousLevelId,
+    existingFingerprints,
+    worldLevelsSoFar,
+  } = params;
+
+  const buildCandidate = (variantSalt: number): CodingLabLevelDefinition => {
+    switch (world.worldNumber) {
+      case 2:
+        return buildBirdRescueLevel(world, levelNumber, id, authoringMethod, previousLevelId, variantSalt);
+      case 3:
+        return buildFlightLevel(world, levelNumber, id, authoringMethod, previousLevelId, variantSalt);
+      case 4:
+        return buildPatternLevel(world, levelNumber, id, authoringMethod, previousLevelId, variantSalt);
+      case 5:
+        return buildConstructionLevel(world, levelNumber, id, authoringMethod, previousLevelId, variantSalt);
+      case 7:
+        return buildAutomationLevel(world, levelNumber, id, authoringMethod, false, previousLevelId, variantSalt);
+      case 8:
+        return buildAutomationLevel(world, levelNumber, id, authoringMethod, true, previousLevelId, variantSalt);
+      case 9:
+        return buildDebuggingDistrictLevel(world, levelNumber, id, authoringMethod, previousLevelId, variantSalt);
+      case 10:
+        return buildArcadeOrCreatorLevel(world, levelNumber, id, authoringMethod, previousLevelId, variantSalt);
+      default:
+        return buildBirdRescueLevel(world, levelNumber, id, authoringMethod, previousLevelId, variantSalt);
+    }
+  };
+
+  let bestFallback: CodingLabLevelDefinition | null = null;
+  let bestFallbackPeakSim = Infinity;
+
+  for (let variantSalt = 0; variantSalt < 36; variantSalt += 1) {
+    const candidate = buildCandidate(variantSalt);
+    const fp = candidate.canonicalFingerprint || computeCanonicalGameplayFingerprint(candidate);
+    if (existingFingerprints && existingFingerprints.has(fp)) {
+      continue;
+    }
+
+    if (!worldLevelsSoFar || worldLevelsSoFar.length === 0) {
+      return candidate;
+    }
+
+    // Fast structural pre-filter: only compare against prior levels in the same world sharing engine/archetype or adjacent slots
+    let peakSim = 0;
+    let violated = false;
+    const candTier = candidate.curriculumTier || resolveCurriculumTierForSlot(candidate.levelNumber);
+
+    for (let i = worldLevelsSoFar.length - 1; i >= 0; i -= 1) {
+      const prev = worldLevelsSoFar[i];
+      const isAdjacent = Math.abs(prev.levelNumber - candidate.levelNumber) === 1;
+      const sameChapter = prev.chapterNumber === candidate.chapterNumber;
+      const sameArchetype = prev.archetype === candidate.archetype;
+      const sameEngine = (prev.engineType || 'navigation') === (candidate.engineType || 'navigation');
+      const sameDims = prev.gridWidth === candidate.gridWidth && prev.gridHeight === candidate.gridHeight;
+      if (!isAdjacent && !sameChapter && !(sameEngine && (sameArchetype || sameDims))) {
+        continue;
+      }
+      const prevTier = prev.curriculumTier || resolveCurriculumTierForSlot(prev.levelNumber);
+      const isCrossTier = prevTier !== candTier;
+      const limit = isAdjacent ? 0.80 : isCrossTier ? 0.78 : 0.82;
+      const sim = computeChallengeSimilarity(candidate, prev);
+      if (sim.score > peakSim) peakSim = sim.score;
+      if (sim.score >= limit && sim.classification === 'unnecessary_repetition') {
+        violated = true;
+        break;
+      }
+      // Also guard against exact same start+goal+dims+archetype across chapters
+      if (sim.score >= limit) {
+        violated = true;
+        break;
+      }
+    }
+
+    if (!violated) {
+      return candidate;
+    }
+
+    if (peakSim < bestFallbackPeakSim) {
+      bestFallbackPeakSim = peakSim;
+      bestFallback = candidate;
+    }
   }
+
+  return bestFallback || buildCandidate(0);
 }

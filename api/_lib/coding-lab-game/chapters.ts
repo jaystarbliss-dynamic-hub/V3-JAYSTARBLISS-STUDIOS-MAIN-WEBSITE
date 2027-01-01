@@ -1,23 +1,84 @@
 /**
- * 10-World × Coherent Chapter Blueprint for Jaystarbliss Studios Coding Lab (v2.0-progressive).
+ * 10-World × 30-Chapter × 5-Act Progressive Curriculum Blueprint for Jaystarbliss Studios Coding Lab (v2.0-progressive).
  *
  * Curriculum Structure:
- * - Total curriculum target capacity: 3,000 levels (10 worlds × 300 slots per world).
- * - Active Release v2.0 Published Curriculum:
- *     10 worlds × 10 pedagogically structured chapters × 10 distinct validated levels = 1,000 playable levels
- *     (incorporating all 48 audited handcrafted foundation levels + 952 archetype-generated validated levels).
- * - Expansion Capacity (Slots 101–300 per world = 2,000 planned slots):
- *     Explicitly tracked in the manifest as unpublished planned capacity (`publishedInRelease: false`)
- *     so students only see verified playable challenges while admins can author, import, validate, and publish more.
+ * - Total published playable curriculum: 3,000 validated levels (10 progressive worlds × 300 levels per world),
+ *   incorporating all 48 retained handcrafted foundation levels + 2,952 deterministic v2 levels (`v2-w{w}-c{c}-l{l}`).
+ * - Three distinct educational tiers per world (30 chapters × 10 levels = 300 levels):
+ *     • Core Foundation (Chapters 1–10, Slots 1–100): Introduce core concepts with guided scaffolding and verify baseline fluency.
+ *     • Expedition (Chapters 11–20, Slots 101–200): Apply concepts in unfamiliar domains, combine earlier-world skills, introduce applied techniques, and tighten constraints with reduced guidance.
+ *     • Mastery (Chapters 21–30, Slots 201–300): Independent multi-stage problem-solving, optimisation, edge-case debugging, cross-concept synthesis, and project-grade builds.
+ * - Five connected 60-level Acts per world (50 Acts total) with mini-builds (every 20), major builds (every 60), and a World Showcase (level 300).
  */
 
-import type { ChallengeArchetypeId, CurriculumChapterDefinition } from './types';
+import type {
+  ChallengeArchetypeId,
+  CurriculumChapterDefinition,
+  CurriculumTierId,
+  ProblemSolvingFocus,
+  StudentIndependenceLevel,
+} from './types.ts';
 
 export const ACTIVE_CURRICULUM_VERSION = 'v2.0-progressive';
 export const LEGACY_CURRICULUM_VERSION = 'game-v2-legacy-v1';
 export const PUBLISHED_LEVELS_PER_WORLD = 300;
 export const LEVELS_PER_CHAPTER = 10;
 export const PUBLISHED_CHAPTERS_PER_WORLD = 30;
+
+export const CURRICULUM_TIER_META: Record<
+  CurriculumTierId,
+  {
+    id: CurriculumTierId;
+    label: string;
+    slotStart: number;
+    slotEnd: number;
+    purpose: string;
+  }
+> = {
+  core_foundation: {
+    id: 'core_foundation',
+    label: 'Core Foundation',
+    slotStart: 1,
+    slotEnd: 100,
+    purpose:
+      'Introduce core computational concepts through guided practice, build foundational confidence, and verify reliable baseline understanding.',
+  },
+  expedition: {
+    id: 'expedition',
+    label: 'Expedition',
+    slotStart: 101,
+    slotEnd: 200,
+    purpose:
+      'Transfer foundational concepts to unfamiliar problem contexts, combine skills from earlier worlds, introduce applied techniques, and tighten constraints with reduced guidance.',
+  },
+  mastery: {
+    id: 'mastery',
+    label: 'Mastery',
+    slotStart: 201,
+    slotEnd: 300,
+    purpose:
+      'Solve complex multi-stage challenges independently through algorithmic optimisation, unexpected-condition resilience, debugging, multi-concept synthesis, and project-based builds.',
+  },
+};
+
+export function resolveCurriculumTierForSlot(levelNumber: number): CurriculumTierId {
+  if (levelNumber <= 100) return 'core_foundation';
+  if (levelNumber <= 200) return 'expedition';
+  return 'mastery';
+}
+
+export const WORLD_PREREQUISITE_WORLDS: Record<number, number[]> = {
+  1: [],
+  2: [1],
+  3: [1, 2],
+  4: [1, 2, 3],
+  5: [1, 2, 3, 4],
+  6: [1, 2, 3, 4, 5],
+  7: [1, 2, 3, 4, 5, 6],
+  8: [1, 2, 3, 4, 5, 6, 7],
+  9: [1, 2, 3, 4, 5, 6, 7, 8],
+  10: [1, 2, 3, 4, 5, 6, 7, 8, 9],
+};
 
 interface ChapterSeedSpec {
   title: string;
@@ -971,29 +1032,1304 @@ const WORLD_CHAPTER_SPECS: Record<number, ChapterSeedSpec[]> = {
   ],
 };
 
-export const CURRICULUM_CHAPTERS: CurriculumChapterDefinition[] = [];
+interface WorldPedagogyProfile {
+  domainLabel: string;
+  coreApplications: string[];
+  expeditionApplications: string[];
+  expeditionNewConcepts: string[][];
+  expeditionTransferVerbs: string[];
+  masteryApplications: string[];
+  masteryNewConcepts: string[][];
+  masteryEngineeringVerbs: string[];
+  actBlueprints: Array<{
+    title: string;
+    educationalFocus: string;
+    learningObjective: string;
+    practicalApplication: string;
+    summary: string;
+  }>;
+}
 
-const EXPANSION_TIER_PREFIXES: Array<{ tierIndex: 1 | 2; label: string; diffBoost: number }> = [
-  { tierIndex: 1, label: 'Expedition', diffBoost: 4 },
-  { tierIndex: 2, label: 'Mastery', diffBoost: 8 },
-];
+const WORLD_PEDAGOGY_PROFILES: Record<number, WorldPedagogyProfile> = {
+  1: {
+    domainLabel: 'Sequential Terrace Routing',
+    coreApplications: [
+      'Direct garden walkway navigation',
+      'Four-heading courtyard corner turns',
+      'Ordered crystal trail harvesting',
+      'Measured step-parameter walkway sprints',
+      'Branching garden dead-end elimination',
+      'Multi-bend walled terrace traversal',
+      'Dual-crystal circuit economy',
+      'Block-budgeted garden corridors',
+      'Independent multi-junction courtyard runs',
+      'Launchpad sequential capstone trials',
+    ],
+    expeditionApplications: [
+      'Unfamiliar rotated sky-terrace surveys',
+      'Cross-heading reverse-entry garden routes',
+      'Split-terrace multi-crystal courier dispatch',
+      'Compressed step-ratio relay corridors',
+      'Asymmetric decoy-branch pruning trials',
+      'Elevated multi-turn bridge inspections',
+      'Minimum-turn dual-objective supply runs',
+      'Tight-budget terrace path refactoring',
+      'Unmarked multi-intersection compass routes',
+      'Integrated expedition launchpad relay',
+    ],
+    expeditionNewConcepts: [
+      ['Rotated frame sequencing', 'Spatial mental rotation'],
+      ['Reverse-heading reorientation'],
+      ['Multi-stop route sequencing'],
+      ['Step-to-turn trade-offs'],
+      ['Branch lookahead pruning'],
+      ['Compound terrace decomposition'],
+      ['Waypoint order optimisation'],
+      ['Strict budget refactoring'],
+      ['Unassisted junction navigation'],
+      ['Expedition sequential transfer'],
+    ],
+    expeditionTransferVerbs: [
+      'Transfer step-by-step command sequencing onto unfamiliar rotated terrace maps with reduced scaffolding',
+      'Apply relative turn tracking from unexpected reverse starting headings across tighter corridors',
+      'Combine ordered crystal harvesting with multi-stop waypoint planning under stricter block budgets',
+      'Compress extended straightaways and multi-turn segments into balanced parameterized step chains',
+      'Prune asymmetric decoy branches through forward lookahead before committing to a route',
+      'Decompose compound elevated terraces into verified sub-routes without step-by-step hints',
+      'Balance waypoint collection ordering against turn overhead across split-terrace layouts',
+      'Refactor verbose sequential paths into tight instruction-budgeted terrace programs',
+      'Navigate dense unmarked intersections independently by combining heading memory and pruning',
+      'Execute an end-to-end Expedition terrace dispatch combining orientation, compression, and collection',
+    ],
+    masteryApplications: [
+      'Minimal-instruction launchpad blueprint audit',
+      'Zero-waste 360-degree orientation recovery',
+      'Multi-crystal shortest-tour garden logistics',
+      'Optimal move-steps compression engineering',
+      'Adversarial dead-end maze pruning',
+      'Deep multi-stage terrace architecture',
+      'Constraint-bound dual-harvest scheduling',
+      'Hard-cap instruction budget engineering',
+      'Autonomous blind-heading courtyard planning',
+      'Launchpad Grand Showcase autonomous routing project',
+    ],
+    masteryNewConcepts: [
+      ['Optimal sequence verification'],
+      ['Heading-invariant planning'],
+      ['Shortest-tour route design'],
+      ['Minimal-block compression bounds'],
+      ['Adversarial decoy resistance'],
+      ['Multi-stage route synthesis'],
+      ['Pareto step-block trade-offs'],
+      ['Zero-redundancy sequencing'],
+      ['Autonomous spatial modelling'],
+      ['Launchpad engineering mastery'],
+    ],
+    masteryEngineeringVerbs: [
+      'Audit and minimise sequential command chains to achieve zero wasted moves on complex launchpads',
+      'Engineer heading-invariant turn plans that recover cleanly from any non-standard compass orientation',
+      'Synthesize shortest-tour collection routes ordering multiple crystals under strict step ceilings',
+      'Prove minimal block counts by pairing parameterized steps with exact turn alignment',
+      'Solve adversarial multi-junction mazes containing deceptive dead-end branches independently',
+      'Architect multi-stage terrace plans decomposing six or more turns into error-free sequences',
+      'Optimise step-versus-block trade-offs across asymmetric multi-objective courtyard grids',
+      'Deliver zero-redundancy sequential solutions hitting exact hard-cap instruction limits',
+      'Model complex multi-junction courtyards mentally before executing a single-pass solution',
+      'Complete the Launchpad World Showcase by independently synthesising all sequential routing skills',
+    ],
+    actBlueprints: [
+      {
+        title: 'Act 1: First Steps & Commands',
+        educationalFocus: 'Foundational execution order, local turns, and crystal collection',
+        learningObjective: 'Build reliable mental models of top-to-bottom execution, relative turns, and ordered collection.',
+        practicalApplication: 'Guided launchpad walkways and early crystal trails.',
+        summary: 'Introduce sequential execution, four-heading turns, crystal collection, and parameterized step counting.',
+      },
+      {
+        title: 'Act 2: Turns & Crystal Trails',
+        educationalFocus: 'Route selection, multi-bend decomposition, and early Expedition transfer',
+        learningObjective: 'Decompose multi-turn terraces, eliminate dead ends, and transition into rotated Expedition maps.',
+        practicalApplication: 'Branching garden terraces and tight-budget launchpad circuits.',
+        summary: 'Advance from guided garden circuits into independent route selection and early Expedition transfer.',
+      },
+      {
+        title: 'Act 3: Step Compression & Detours',
+        educationalFocus: 'Expedition-tier compression, waypoint trade-offs, and reduced guidance',
+        learningObjective: 'Apply sequential planning under unfamiliar orientations, split objectives, and tighter block limits.',
+        practicalApplication: 'Split-terrace courier relays and compressed walkway sprints.',
+        summary: 'Transfer sequential fluency to rotated Expedition maps with minimal hints and stricter step economy.',
+      },
+      {
+        title: 'Act 4: Terrace Route Planning',
+        educationalFocus: 'Late Expedition pruning into Mastery-tier optimal sequencing',
+        learningObjective: 'Eliminate adversarial dead ends and verify minimal-instruction multi-stage routes.',
+        practicalApplication: 'Unmarked multi-intersection courtyards and optimal-tour audits.',
+        summary: 'Bridge complex Expedition pruning with Mastery-level shortest-tour and zero-waste planning.',
+      },
+      {
+        title: 'Act 5: Launchpad Mastery Showcase',
+        educationalFocus: 'Autonomous multi-stage synthesis and zero-redundancy execution',
+        learningObjective: 'Independently architect and verify optimal sequential algorithms across complex terraces.',
+        practicalApplication: 'End-to-end Launchpad World Showcase autonomous routing.',
+        summary: 'Synthesize every sequential, orientation, and compression skill in the Launchpad Showcase.',
+      },
+    ],
+  },
+  2: {
+    domainLabel: 'Skybound Canopy Rescue & Directional Logic',
+    coreApplications: [
+      'Canopy takeoff and heading alignment',
+      'Twig pickup before nest delivery prerequisites',
+      'River-gap swoop and flight navigation',
+      'Mid-flight twig and chick harvesting',
+      'Multi-item canopy sanctuary supply',
+      'Combined river crossing and rescue routing',
+      'Optimal canopy return corridors',
+      'Multi-stop chick and twig rescue loops',
+      'Constrained-budget wind-ridge flights',
+      'Skybound sanctuary foundation mastery',
+    ],
+    expeditionApplications: [
+      'Crosswind multi-heading canopy launches',
+      'Chained branch-and-nest dependency deliveries',
+      'High-canopy river swoop corridors',
+      'Staggered island chick extraction runs',
+      'Dual-resource twig-and-chick priority sorting',
+      'Storm-ridge obstacle and sanctuary routing',
+      'Detour-free canopy glide optimisation',
+      'Three-stop archipelago rescue scheduling',
+      'Tight-budget high-altitude rescue drops',
+      'Expedition canopy sanctuary relay',
+    ],
+    expeditionNewConcepts: [
+      ['Cross-heading flight vectors'],
+      ['Chained delivery dependencies'],
+      ['Aerial obstacle clearance'],
+      ['Mid-route payload staging'],
+      ['Dual-resource rescue prioritisation'],
+      ['Terrain-aware canopy routing'],
+      ['Return-path flight economy'],
+      ['Multi-island rescue scheduling'],
+      ['Tight-budget aerial planning'],
+      ['Expedition rescue transfer'],
+    ],
+    expeditionTransferVerbs: [
+      'Transfer heading alignment to unfamiliar multi-axis canopy launch points with reduced guidance',
+      'Apply pickup-before-delivery dependencies across multi-island sanctuaries combining World 1 sequencing',
+      'Combine directional turns with aerial clearance across wide river corridors under tighter limits',
+      'Stage mid-flight twig and chick payloads along staggered canopy perches without backtracking',
+      'Prioritise dual rescue objectives (twigs and chicks) across branching river basins',
+      'Integrate hazard avoidance and sanctuary delivery rules across storm-ridge layouts',
+      'Eliminate wasteful aerial detours when planning outbound and return sanctuary flights',
+      'Schedule multi-island supply pickups in optimal order under strict step budgets',
+      'Construct compact aerial navigation routines across constrained canopy corridors',
+      'Complete an integrated Expedition rescue dispatch spanning heading, swooping, and nest delivery',
+    ],
+    masteryApplications: [
+      'Zero-backtrack 360-degree canopy navigation',
+      'Complex multi-dependency sanctuary logistics',
+      'Precision multi-hazard aerial slalom',
+      'Autonomous multi-chick rescue optimisation',
+      'Resource-constrained twin-sanctuary routing',
+      'End-to-end storm-ridge emergency extraction',
+      'Shortest-flight return-loop engineering',
+      'High-density canopy supply orchestration',
+      'Hard-cap minimal-block flight planning',
+      'Skybound Sanctuary World Showcase rescue project',
+    ],
+    masteryNewConcepts: [
+      ['Zero-backtrack aerial routing'],
+      ['Dependency-graph delivery planning'],
+      ['High-precision aerial clearance'],
+      ['Autonomous rescue sequencing'],
+      ['Multi-payload priority optimisation'],
+      ['Storm-ridge resilience planning'],
+      ['Optimal round-trip flight geometry'],
+      ['Complex rescue orchestration'],
+      ['Minimal-block flight engineering'],
+      ['Skybound navigation mastery'],
+    ],
+    masteryEngineeringVerbs: [
+      'Engineer zero-backtrack directional flight paths from arbitrary canopy compass headings',
+      'Resolve multi-step pickup and nest delivery dependency chains independently',
+      'Navigate dense multi-hazard river corridors with exact landing and clearance geometry',
+      'Optimise multi-chick extraction sequences to minimise total flight steps and turns',
+      'Balance competing twig and chick payloads across asymmetric river archipelagos',
+      'Design storm-resilient rescue plans combining terrain clearance and strict preconditions',
+      'Verify round-trip flight economy from takeoff through collection to final nest touchdown',
+      'Orchestrate high-density multi-island rescues under tight instruction and step caps',
+      'Refactor complex directional rescue plans into minimal-block flight algorithms',
+      'Lead the Skybound Sanctuary Showcase by independently planning an end-to-end multi-stage rescue',
+    ],
+    actBlueprints: [
+      {
+        title: 'Act 1: Canopy Takeoff & Swoops',
+        educationalFocus: 'Compass orientation, swoop collection, and nest delivery prerequisites',
+        learningObjective: 'Master directional headings and ordered pickup-to-nest delivery across sunlit canopies.',
+        practicalApplication: 'Early canopy flights collecting twigs and guiding Sky Bird home.',
+        summary: 'Introduce directional flight alignment, swoop pickups, and core nest delivery dependencies.',
+      },
+      {
+        title: 'Act 2: Winding River Rescues',
+        educationalFocus: 'Multi-objective river routing and transition into Expedition flights',
+        learningObjective: 'Combine obstacle avoidance with multi-item sanctuary deliveries across winding rivers.',
+        practicalApplication: 'Multi-island river rescues with competing twig and chick waypoints.',
+        summary: 'Build fluency coordinating multi-stop rescues before stepping into Expedition crosswind routes.',
+      },
+      {
+        title: 'Act 3: Multi-Twig Nest Building',
+        educationalFocus: 'Expedition-tier payload staging, return economy, and reduced guidance',
+        learningObjective: 'Transfer directional navigation into unfamiliar river basins with tighter budgets.',
+        practicalApplication: 'Staggered archipelago supply runs and dual-resource prioritisation.',
+        summary: 'Apply directional logic to multi-island Expedition rescues with minimal scaffolding.',
+      },
+      {
+        title: 'Act 4: Storm-Ridge Chick Rescue',
+        educationalFocus: 'Late Expedition scheduling into Mastery-tier zero-backtrack engineering',
+        learningObjective: 'Solve complex storm-ridge dependencies and optimise round-trip rescue geometry.',
+        practicalApplication: 'High-stakes storm-ridge emergency extractions under tight step caps.',
+        summary: 'Transition from Expedition scheduling into independent Mastery-tier flight optimisation.',
+      },
+      {
+        title: 'Act 5: Skybound Sanctuary Finale',
+        educationalFocus: 'Autonomous multi-stage rescue orchestration and minimal-block execution',
+        learningObjective: 'Independently orchestrate complete multi-payload sanctuary rescues with optimal flight plans.',
+        practicalApplication: 'Skybound Sanctuary World Showcase rescue project.',
+        summary: 'Synthesize directional navigation, payload dependency ordering, and flight economy.',
+      },
+    ],
+  },
+  3: {
+    domainLabel: 'Orbital Flight Loops, Altitude & Fuel Management',
+    coreApplications: [
+      'Repeated thrust orbital launch tracks',
+      'Staircase asteroid-belt steering loops',
+      'Periodic fuel-cell and boost-ring cycles',
+      'Goal-bound orbital cruising loops',
+      'Multi-leg sector patrol circuits',
+      'Exact pre- and post-loop docking alignment',
+      'Multi-segment booster relay corridors',
+      'Compact orbital fuel-loop compression',
+      'Integrated asteroid, fuel, and altitude loops',
+      'Rocket Frontier foundation docking trials',
+    ],
+    expeditionApplications: [
+      'Long-haul deep-space thrust economy runs',
+      'Diagonal asteroid-slalom loop bodies',
+      'Fuel-constrained boost-ring chain trajectories',
+      'Variable-distance orbital docking approaches',
+      'Multi-band altitude shift patrol circuits',
+      'Zero-overshoot docking pad calibration',
+      'Chained twin-loop interplanetary transfers',
+      'Low-fuel loop refactoring under strict budgets',
+      'Dense asteroid-and-fuel integrated sorties',
+      'Expedition deep-space orbital relay',
+    ],
+    expeditionNewConcepts: [
+      ['Fuel-aware loop sizing'],
+      ['Multi-axis flight loop bodies'],
+      ['Boost-chain cadence planning'],
+      ['Adaptive docking termination'],
+      ['Altitude-synchronised patrols'],
+      ['Zero-overshoot loop framing'],
+      ['Chained orbital transfer loops'],
+      ['Fuel-and-block dual compression'],
+      ['Hazard-coupled flight iteration'],
+      ['Expedition orbital transfer'],
+    ],
+    expeditionTransferVerbs: [
+      'Transfer counted loops to fuel-limited deep-space corridors combining directional turns from World 2',
+      'Apply multi-block steering loop bodies across unfamiliar diagonal asteroid belts',
+      'Combine fuel-cell harvesting and boost-ring cadence inside compact repeating flight cycles',
+      'Adapt loop termination and altitude shifts to variable-length orbital docking approaches',
+      'Synchronise altitude band changes with multi-leg patrol loops under reduced guidance',
+      'Calibrate exact setup, loop, and landing steps to prevent fuel exhaustion or docking overshoot',
+      'Chain two distinct orbital loops separated by mid-course steering and altitude maneuvers',
+      'Refactor verbose flight scripts to satisfy simultaneous fuel and block-budget constraints',
+      'Integrate asteroid avoidance, refueling, and counted repetition across dense star sectors',
+      'Complete an Expedition orbital relay uniting thrust loops, altitude control, and docking precision',
+    ],
+    masteryApplications: [
+      'Minimum-fuel orbital trajectory optimisation',
+      'Autonomous multi-belt asteroid slalom design',
+      'High-speed boost-ring chain engineering',
+      'Fail-safe docking loop verification',
+      'Three-band altitude patrol optimisation',
+      'Boundary-exact orbital framing audits',
+      'Multi-stage interplanetary relay synthesis',
+      'Extreme fuel-and-block compression challenge',
+      'Adversarial asteroid-field emergency docking',
+      'Deep-Space Docking World Showcase flight project',
+    ],
+    masteryNewConcepts: [
+      ['Minimum-fuel loop optimisation'],
+      ['Multi-belt trajectory abstraction'],
+      ['High-cadence boost engineering'],
+      ['Boundary-safe loop verification'],
+      ['Multi-altitude orbital synthesis'],
+      ['Exact-bound framing proofs'],
+      ['Multi-stage flight orchestration'],
+      ['Pareto fuel-instruction optimisation'],
+      ['Adversarial flight recovery'],
+      ['Orbital iteration mastery'],
+    ],
+    masteryEngineeringVerbs: [
+      'Optimise flight loop counts to guarantee minimum fuel consumption across long star sectors',
+      'Abstract irregular multi-belt asteroid corridors into clean, reusable steering loop bodies',
+      'Engineer high-cadence boost and refuel loops that preserve safety margins at every tick',
+      'Verify loop termination and landing altitude invariants independently without hints',
+      'Synthesize multi-altitude orbital circuits balancing thrust, steering, and fuel recovery',
+      'Audit pre-loop, loop-body, and landing-pad boundaries to eliminate off-by-one flight faults',
+      'Orchestrate multi-stage interplanetary loop chains across complex starfield topologies',
+      'Compress flight programs to minimal block counts while maintaining strict fuel budgets',
+      'Navigate dense adversarial asteroid corridors combining loops, refueling, and altitude shifts',
+      'Deliver the Rocket Frontier World Showcase with an independently optimised orbital mission',
+    ],
+    actBlueprints: [
+      {
+        title: 'Act 1: Orbital Ignition & Thrust',
+        educationalFocus: 'Counted flight loops, basic steering, and fuel conservation',
+        learningObjective: 'Replace repetitive thrust commands with counted loops across clear orbital lanes.',
+        practicalApplication: 'Orbital launch corridors and early asteroid slalom tracks.',
+        summary: 'Introduce counted repetition, multi-block flight loop bodies, and orbital fuel basics.',
+      },
+      {
+        title: 'Act 2: Asteroid Slalom & Steering',
+        educationalFocus: 'Periodic boost/fuel loops, framing precision, and early Expedition transfer',
+        learningObjective: 'Combine steering, fuel cells, and loop boundaries across winding asteroid belts.',
+        practicalApplication: 'Fuel-cell collection lanes and perimeter orbital patrols.',
+        summary: 'Develop loop-boundary precision and bridge into fuel-constrained Expedition sorties.',
+      },
+      {
+        title: 'Act 3: Altitude Bands & Refueling',
+        educationalFocus: 'Expedition-tier altitude synchronisation and chained orbital loops',
+        learningObjective: 'Transfer loop abstraction to multi-altitude refueling runs with reduced scaffolding.',
+        practicalApplication: 'Multi-band altitude shifts and twin-loop interplanetary transfers.',
+        summary: 'Combine altitude control, directional steering, and chained loops in unfamiliar sectors.',
+      },
+      {
+        title: 'Act 4: Boost-Ring Relay Loops',
+        educationalFocus: 'Late Expedition compression into Mastery-tier fuel & block optimisation',
+        learningObjective: 'Optimise boost-ring relays under simultaneous fuel and strict block limits.',
+        practicalApplication: 'High-speed boost-ring chains and zero-overshoot docking audits.',
+        summary: 'Transition from Expedition compression into independent Mastery-level flight optimisation.',
+      },
+      {
+        title: 'Act 5: Deep-Space Docking Mastery',
+        educationalFocus: 'Autonomous multi-stage flight synthesis and precision orbital docking',
+        learningObjective: 'Independently architect minimum-fuel, minimal-block orbital missions across dense fields.',
+        practicalApplication: 'Rocket Frontier World Showcase deep-space docking project.',
+        summary: 'Synthesize loops, fuel management, altitude control, and docking precision.',
+      },
+    ],
+  },
+  4: {
+    domainLabel: 'Mosaic Patterns, Symmetry & Nested Loops',
+    coreApplications: [
+      'Nested 2D square mosaic borders',
+      'Hierarchical stair-cluster tile patterns',
+      'Alternating zig-zag colour bands',
+      'Periodic jump-and-stamp island mosaics',
+      'Repeating side-alcove brush patterns',
+      'Hybrid framed mosaic canvases',
+      'Multi-colour stateful mosaic grids',
+      'High-compression nested mosaic loops',
+      'Dual-pattern prism studio tapestries',
+      'Pattern Planet foundation masterworks',
+    ],
+    expeditionApplications: [
+      'Unfamiliar non-square rectangular mosaic frames',
+      'Cross-axis mirrored stair tapestries',
+      'Dual-palette alternating diamond weaves',
+      'Gapped-grid skip-and-stamp symmetry boards',
+      'Symmetric radial alcove crystal murals',
+      'Irregular border plus nested-core mosaics',
+      'Palette-switching multi-layer studio tiles',
+      'Strict block-cap mosaic loop refactoring',
+      'Compound dual-symmetry prism layouts',
+      'Expedition prism gallery commission',
+    ],
+    expeditionNewConcepts: [
+      ['Rectangular 2D loop parametrisation'],
+      ['Mirrored hierarchical patterns'],
+      ['Multi-palette alternating cycles'],
+      ['Strided skip-stamp repetition'],
+      ['Radial symmetry decomposition'],
+      ['Border-core pattern separation'],
+      ['Stateful brush-palette transitions'],
+      ['Nested mosaic block refactoring'],
+      ['Dual-symmetry tapestry composition'],
+      ['Expedition pattern transfer'],
+    ],
+    expeditionTransferVerbs: [
+      'Transfer nested loops from uniform squares to asymmetric rectangular mosaic grids',
+      'Apply hierarchical pattern decomposition across mirrored vertical and horizontal axes',
+      'Combine multi-colour brush switching with alternating directional symmetry in one loop',
+      'Coordinate strided cursor moves and stamping across gapped mosaic boards under tighter limits',
+      'Decompose radial alcove murals into compact inner and outer repetition cycles',
+      'Separate non-repeating border setup from repeating inner mosaic cores without step hints',
+      'Manage palette state transitions cleanly across multi-layer nested pattern loops',
+      'Refactor verbose tile-by-tile stamping scripts into high-compression nested loops',
+      'Compose two distinct symmetry rules on a single canvas within strict step limits',
+      'Deliver an Expedition prism gallery mosaic combining mirror rules, palette shifts, and nesting',
+    ],
+    masteryApplications: [
+      'Minimal-block geometric mosaic proofs',
+      'Multi-tier fractal-like stair tapestries',
+      'Complex multi-colour weave synthesis',
+      'Precision strided symmetry engineering',
+      'Autonomous multi-bay gallery restoration',
+      'Asymmetric canvas pattern extraction',
+      'Zero-overstamp multi-layer brush control',
+      'Maximum compression-ratio mosaic challenge',
+      'Multi-zone studio masterwork orchestration',
+      'Prism Planet World Showcase tapestry project',
+    ],
+    masteryNewConcepts: [
+      ['Minimal-nesting pattern proofs'],
+      ['Multi-tier recursive geometry'],
+      ['Complex multi-palette weaving'],
+      ['Zero-overstamp cursor planning'],
+      ['Autonomous symmetry inference'],
+      ['Mixed irregular-regular extraction'],
+      ['Brush-state invariant tracking'],
+      ['Maximum algorithmic compression'],
+      ['Multi-zone tapestry architecture'],
+      ['Pattern abstraction mastery'],
+    ],
+    masteryEngineeringVerbs: [
+      'Derive minimal nested-loop structures that generate dense 2D mosaics with zero redundant stamps',
+      'Architect multi-tier hierarchical tapestries by nesting geometric sub-patterns cleanly',
+      'Synthesize complex multi-palette weaves coordinating brush state, direction, and symmetry',
+      'Engineer exact cursor stride geometry that lands cleanly on every target tile with zero waste',
+      'Infer hidden symmetry axes independently on unfamiliar high-density mosaic canvases',
+      'Extract maximal repeating sub-structures from irregular multi-zone studio blueprints',
+      'Maintain strict brush-color and shape invariants across nested iteration boundaries',
+      'Achieve peak step-to-block compression ratios under Mastery instruction ceilings',
+      'Orchestrate multi-zone prism tapestries uniting mirror rules and compound nested loops',
+      'Create the Prism Planet World Showcase masterwork through autonomous pattern synthesis',
+    ],
+    actBlueprints: [
+      {
+        title: 'Act 1: Brush Strokes & Color Rows',
+        educationalFocus: 'Brush/shape state, row repetition, and early nested loops',
+        learningObjective: 'Model repeating colour-and-shape tile rows and simple 2D mosaic borders with loops.',
+        practicalApplication: 'Guided prism studio boards and framed colour borders.',
+        summary: 'Introduce brush control, cursor navigation, and foundational 2D nested repetition.',
+      },
+      {
+        title: 'Act 2: Repeating Mosaic Borders',
+        educationalFocus: 'Hierarchical clusters, alternating weaves, and early Expedition transfer',
+        learningObjective: 'Decompose stair clusters and alternating weaves into clean nested loop bodies.',
+        practicalApplication: 'Terraced tile murals and alternating diamond studio patterns.',
+        summary: 'Strengthen nested-loop decomposition and transition into multi-palette Expedition boards.',
+      },
+      {
+        title: 'Act 3: Mirror Symmetry Gardens',
+        educationalFocus: 'Expedition-tier mirror axes, strided stamping, and palette state',
+        learningObjective: 'Apply mirror symmetry and palette state transitions across unfamiliar mosaic grids.',
+        practicalApplication: 'Mirrored symmetry gardens and radial crystal alcove murals.',
+        summary: 'Transfer nested loops to mirror-axis boards and multi-layer Expedition designs.',
+      },
+      {
+        title: 'Act 4: Nested Loop Tapestries',
+        educationalFocus: 'Late Expedition refactoring into Mastery-tier zero-overstamp compression',
+        learningObjective: 'Extract repeating cores from irregular canvases and maximise algorithmic compression.',
+        practicalApplication: 'Asymmetric prism tapestries under strict block and step ceilings.',
+        summary: 'Bridge irregular pattern extraction with Mastery-level compression and invariant control.',
+      },
+      {
+        title: 'Act 5: Prism Planet Masterworks',
+        educationalFocus: 'Autonomous multi-zone tapestry architecture and showcase synthesis',
+        learningObjective: 'Independently design and compress complex multi-symmetry 3D mosaic masterworks.',
+        practicalApplication: 'Pattern Planet World Showcase mosaic tapestry.',
+        summary: 'Synthesize nested loops, mirror symmetry, and brush-state discipline in the World Showcase.',
+      },
+    ],
+  },
+  5: {
+    domainLabel: 'Structural Engineering, Conditionals & Load Verification',
+    coreApplications: [
+      'Grounded harbor pillar foundations',
+      'Terrain-aware bridge span sequencing',
+      'Multi-pier canyon crossing blueprints',
+      'Chained support-and-deck assemblies',
+      'Water-gap hazard clearance spans',
+      'Combined structural pillars and load checks',
+      'Multi-span reinforced harbor viaducts',
+      'Budget-constrained steel bridge loops',
+      'Heavy-load coastal canyon crossings',
+      'Builder’s Bay foundation certification trials',
+    ],
+    expeditionApplications: [
+      'Uneven coastal cliff pier grounding',
+      'Variable-gap canyon bridge adaptation',
+      'Multi-segment girder and deck trusses',
+      'Chained multi-chasm harbor crossings',
+      'Load-critical water-channel reinforcements',
+      'Combined crane-loop and structural verification',
+      'Dual-level retaining wall and bridge builds',
+      'Material-budget bridge refactoring',
+      'High-weight multi-span harbor engineering',
+      'Expedition coastal viaduct contract',
+    ],
+    expeditionNewConcepts: [
+      ['Terrain-profile load analysis'],
+      ['Variable-span structural adaptation'],
+      ['Truss-deck dependency ordering'],
+      ['Multi-chasm pier spacing'],
+      ['Water-channel reinforcement rules'],
+      ['Looped crane assembly routines'],
+      ['Dual-tier structural sequencing'],
+      ['Material-budget optimisation'],
+      ['Heavy-load safety verification'],
+      ['Expedition engineering transfer'],
+    ],
+    expeditionTransferVerbs: [
+      'Transfer grounded-pillar prerequisites to irregular cliff terrains combining World 3–4 loops',
+      'Adapt beam and deck placement sequences across unfamiliar variable-width water chasms',
+      'Coordinate multi-part pillar, beam, and deck dependencies before running load certification',
+      'Space support piers evenly across chained coastal gaps under reduced guidance',
+      'Reinforce critical water-channel spans so structures pass elevated load-weight thresholds',
+      'Combine counted crane-movement loops with structural support ordering in one blueprint',
+      'Build dual-level walls and bridge decks while respecting strict material budgets',
+      'Refactor verbose part-by-part builds into compact looped construction routines',
+      'Certify heavy-load harbor crossings under tight part budgets and step limits',
+      'Deliver an Expedition coastal viaduct contract combining loops, terrain analysis, and load testing',
+    ],
+    masteryApplications: [
+      'Minimal-material pier-spacing optimisation',
+      'Autonomous irregular-terrain bridge design',
+      'Zero-failure heavy-load truss engineering',
+      'Multi-chasm long-span viaduct synthesis',
+      'Adversarial terrain structural debugging',
+      'High-efficiency looped crane architecture',
+      'Multi-structure harbor complex construction',
+      'Exact-budget material engineering challenge',
+      'Extreme load-weight certification trials',
+      'Bay Harbor Mega-Bridge World Showcase project',
+    ],
+    masteryNewConcepts: [
+      ['Minimal-material structural design'],
+      ['Autonomous terrain-to-blueprint synthesis'],
+      ['High-load structural resilience'],
+      ['Long-span viaduct architecture'],
+      ['Pre-test structural fault prevention'],
+      ['Optimal crane-path loops'],
+      ['Multi-structure site orchestration'],
+      ['Zero-waste material budgeting'],
+      ['Extreme load certification'],
+      ['Structural engineering mastery'],
+    ],
+    masteryEngineeringVerbs: [
+      'Optimise pillar and beam placement to pass heavy load tests with minimum structural parts',
+      'Synthesize complete bridge blueprints independently from complex uneven terrain profiles',
+      'Engineer zero-failure multi-span trusses satisfying strict support and gravity preconditions',
+      'Architect long-span coastal viaducts combining looped placement with custom anchor segments',
+      'Audit structural dependencies before running load tests to prevent collapse conditions',
+      'Minimise crane travel and instruction counts across large multi-span construction sites',
+      'Orchestrate multi-structure harbor builds combining pillars, beams, decks, and walls cleanly',
+      'Hit exact material and block budgets simultaneously with zero redundant part placements',
+      'Certify extreme-weight coastal megastructures independently without scaffolding hints',
+      'Complete the Bay Harbor Mega-Bridge Showcase by synthesising all structural engineering skills',
+    ],
+    actBlueprints: [
+      {
+        title: 'Act 1: Grounded Piers & Supports',
+        educationalFocus: 'Structural preconditions, grounded pillars, and baseline load tests',
+        learningObjective: 'Sequence grounded pillars, beams, and decks in valid support order to pass load tests.',
+        practicalApplication: 'Harbor cliff foundations and short single-span crossings.',
+        summary: 'Introduce crane control, terrain grounding rules, and basic structural load verification.',
+      },
+      {
+        title: 'Act 2: Canyon Bridge Spans',
+        educationalFocus: 'Multi-pier spans, material budgets, and early Expedition adaptation',
+        learningObjective: 'Coordinate multi-pier spans across wider chasms and begin adapting to uneven terrains.',
+        practicalApplication: 'Multi-pier canyon bridges and reinforced coastal decks.',
+        summary: 'Expand structural sequencing to multi-pier spans and bridge into Expedition load constraints.',
+      },
+      {
+        title: 'Act 3: Reinforced Shelter Walls',
+        educationalFocus: 'Expedition-tier dual-structure builds and looped crane routines',
+        learningObjective: 'Transfer structural preconditions to combined wall-and-bridge sites using compact loops.',
+        practicalApplication: 'Coastal shelter walls and heavy-load harbor crossings.',
+        summary: 'Apply loops and terrain-profile analysis to unfamiliar Expedition engineering sites.',
+      },
+      {
+        title: 'Act 4: Looped Multi-Span Viaducts',
+        educationalFocus: 'Late Expedition optimisation into Mastery-tier zero-waste engineering',
+        learningObjective: 'Refactor multi-span viaducts for minimal material usage and optimal crane efficiency.',
+        practicalApplication: 'Long-span harbor viaducts under strict material and block budgets.',
+        summary: 'Transition from Expedition refactoring into Mastery-level minimal-material bridge design.',
+      },
+      {
+        title: 'Act 5: Bay Harbor Mega-Bridge',
+        educationalFocus: 'Autonomous extreme-load viaduct synthesis and World Showcase certification',
+        learningObjective: 'Independently engineer and certify complex multi-span megastructures under strict limits.',
+        practicalApplication: 'Builder’s Bay World Showcase Mega-Bridge engineering project.',
+        summary: 'Synthesize structural sequencing, loops, terrain analysis, and load testing in the Showcase.',
+      },
+    ],
+  },
+  6: {
+    domainLabel: 'Sensors, If/Else Branching & Autonomous Decision-Making',
+    coreApplications: [
+      'Two-way If/Else corridor wall following',
+      'Reactive object-sensing crystal sweeps',
+      'Autonomous U-bend patrol loops',
+      'Nested directional junction decision trees',
+      'Dual-sensor collect-and-steer sweeps',
+      'Blocked-path evasive steering loops',
+      'Reactive key-and-switch safari controllers',
+      'Multi-junction decision-tree labyrinths',
+      'Minimal-block reactive trail controllers',
+      'Logic Wilds autonomous foundation trials',
+    ],
+    expeditionApplications: [
+      'Unfamiliar asymmetric canopy wall-followers',
+      'Sparse-item conditional harvest sweeps',
+      'Reversing spiral autonomous patrols',
+      'Three-way branching canopy decision trees',
+      'Synchronised obstacle-and-item sensor loops',
+      'Negated-predicate hazard detour controllers',
+      'Multi-trigger reactive vault expeditions',
+      'Dead-end-proof priority-ordered labyrinths',
+      'Compact reactive controller refactoring',
+      'Expedition autonomous safari survey',
+    ],
+    expeditionNewConcepts: [
+      ['Asymmetric reactive steering'],
+      ['Sparse-target sensor guards'],
+      ['Topology-independent patrol rules'],
+      ['Three-way branch prioritisation'],
+      ['Compound boolean sensor logic'],
+      ['Evasive fallback branching'],
+      ['Event-triggered state transitions'],
+      ['Dead-end-resistant decision ordering'],
+      ['Reactive controller compression'],
+      ['Expedition autonomy transfer'],
+    ],
+    expeditionTransferVerbs: [
+      'Transfer If/Else wall-following to unfamiliar asymmetric trails combining earlier loop structures',
+      'Apply object-sensing guards across sparse collectible layouts without false collection steps',
+      'Generalize reactive steering rules so one loop conquers reversing spirals without hardcoding turns',
+      'Prioritise three-way left/right/ahead checks inside nested decision trees with reduced guidance',
+      'Coordinate compound path and object sensors inside a single reactive traversal cycle',
+      'Design negated-predicate fallback branches that detour cleanly around sudden blocked corridors',
+      'Integrate reactive key pickup and switch triggers inside autonomous loop controllers',
+      'Order conditional branches to prevent dead-end oscillation in dense multi-junction mazes',
+      'Refactor verbose conditional chains into concise high-generality reactive controllers',
+      'Complete an Expedition autonomous survey combining multi-sensor logic and state triggers',
+    ],
+    masteryApplications: [
+      'Universal wall-follower verification',
+      'Zero-miss autonomous multi-item sweep',
+      'Invariant-preserving spiral autonomy',
+      'Minimal-depth decision-tree synthesis',
+      'Multi-sensor conflict resolution',
+      'Fail-safe adaptive obstacle recovery',
+      'Autonomous multi-vault state-machine design',
+      'Adversarial labyrinth branch optimisation',
+      'Minimal-block universal controller proof',
+      'Autonomous Wilds World Showcase rover project',
+    ],
+    masteryNewConcepts: [
+      ['Universal reactive invariants'],
+      ['Zero-miss sensor scheduling'],
+      ['Loop-free patrol convergence'],
+      ['Minimal-depth decision synthesis'],
+      ['Sensor priority conflict resolution'],
+      ['Fail-safe adaptive recovery'],
+      ['Autonomous multi-vault state machines'],
+      ['Adversarial maze branch pruning'],
+      ['Minimal-block controller elegance'],
+      ['Autonomous decision mastery'],
+    ],
+    masteryEngineeringVerbs: [
+      'Verify reactive wall-following invariants that terminate cleanly across unseen corridor shapes',
+      'Engineer zero-miss autonomous harvesters that sense, collect, and steer in minimal blocks',
+      'Guarantee convergence on complex spirals without hardcoded step counts or infinite cycles',
+      'Synthesize minimal-depth decision trees resolving ambiguous multi-way junctions cleanly',
+      'Resolve competing sensor conditions (obstacle, turn, collectible) through explicit branch priority',
+      'Build fail-safe adaptive controllers that recover automatically from blocked-path traps',
+      'Architect autonomous state machines uniting sensors, keys, switches, and locked gates',
+      'Solve adversarial multi-junction labyrinths independently with disciplined branch ordering',
+      'Compress autonomous multi-sensor logic to near-minimal block counts without losing generality',
+      'Ship the Logic Wilds World Showcase autonomous rover independently across uncharted trails',
+    ],
+    actBlueprints: [
+      {
+        title: 'Act 1: Sensor Trails & Corner Checks',
+        educationalFocus: 'If/Else branching, wall following, and object sensing fundamentals',
+        learningObjective: 'Implement mutually exclusive If/Else steering and conditional item collection inside loops.',
+        practicalApplication: 'Guided emerald safari trails and crystal-sensing sweeps.',
+        summary: 'Introduce two-way If/Else branching, object sensors, and baseline autonomous steering.',
+      },
+      {
+        title: 'Act 2: If/Else Canopy Steering',
+        educationalFocus: 'Nested decision trees, dual sensors, and early Expedition transfer',
+        learningObjective: 'Nest directional sensors cleanly and combine multiple checks inside one reactive loop.',
+        practicalApplication: 'Branching canopy corridors and multi-sensor safari sweeps.',
+        summary: 'Build nested decision-tree fluency and transition into asymmetric Expedition trails.',
+      },
+      {
+        title: 'Act 3: Object-Sensing Harvesters',
+        educationalFocus: 'Expedition-tier sparse sensing, fallback detours, and state triggers',
+        learningObjective: 'Transfer reactive sensors to sparse targets, blocked-path fallbacks, and key/switch triggers.',
+        practicalApplication: 'Autonomous vault expeditions and sparse canopy harvesting.',
+        summary: 'Combine sensing with state preconditions under reduced guidance and tighter block budgets.',
+      },
+      {
+        title: 'Act 4: Multi-Sensor Decision Trees',
+        educationalFocus: 'Late Expedition priority ordering into Mastery-tier universal controllers',
+        learningObjective: 'Resolve multi-sensor conflicts and compress reactive trees without dead-end traps.',
+        practicalApplication: 'Adversarial safari labyrinths and minimal-block autonomous controllers.',
+        summary: 'Bridge priority-ordered branching with Mastery-level controller invariants and elegance.',
+      },
+      {
+        title: 'Act 5: Autonomous Wilds Expedition',
+        educationalFocus: 'Autonomous state-machine synthesis and uncharted trail World Showcase',
+        learningObjective: 'Independently architect universal multi-sensor controllers for uncharted safari labyrinths.',
+        practicalApplication: 'Logic Wilds World Showcase autonomous rover expedition.',
+        summary: 'Synthesize If/Else trees, object sensing, and state machines in the World Showcase.',
+      },
+    ],
+  },
+  7: {
+    domainLabel: 'Factory Automation, Variables & State Counters',
+    coreApplications: [
+      'Counter-driven conveyor batch advancement',
+      'Color-sensor sorting line branching',
+      'Counter-tracked assembly processing',
+      'Multi-item conveyor stride accumulation',
+      'Color-and-process mixed factory batches',
+      'Phase-reset dual-batch conveyor runs',
+      'Zero-misroute multi-station factory lines',
+      'Compact counter-loop conveyor control',
+      'High-volume multi-color sorting relays',
+      'Factory Frontier foundation line certification',
+    ],
+    expeditionApplications: [
+      'Variable-length mixed-cargo conveyor batches',
+      'Multi-color diverter switching pipelines',
+      'Selective assembly-arm processing queues',
+      'Stride-calibrated multi-station belt runs',
+      'Alternating processed-and-raw cargo streams',
+      'Mid-shift counter reset and batch changeover',
+      'Zero-defect multi-bin routing enforcement',
+      'Tight-budget conveyor loop refactoring',
+      'High-throughput dual-phase factory shifts',
+      'Expedition automated sorting line rollout',
+    ],
+    expeditionNewConcepts: [
+      ['Batch-size state parameterization'],
+      ['Multi-color diverter routing'],
+      ['Selective processing preconditions'],
+      ['Multi-station belt synchronisation'],
+      ['Mixed-cargo state discrimination'],
+      ['Mid-shift batch reinitialization'],
+      ['Zero-misroute invariant checking'],
+      ['Conveyor loop compression'],
+      ['Dual-phase shift orchestration'],
+      ['Expedition automation transfer'],
+    ],
+    expeditionTransferVerbs: [
+      'Transfer counter variables to unfamiliar variable-length conveyor batches combining World 6 sensors',
+      'Apply color-sensor branching across multi-bin diverter pipelines with reduced scaffolding',
+      'Combine assembly-arm processing preconditions with counter-controlled belt loops',
+      'Synchronise belt advances across multi-station conveyor layouts using calibrated counter updates',
+      'Discriminate processed versus raw cargo items inside mixed automated sorting streams',
+      'Reinitialize shift counters cleanly between two distinct factory production phases',
+      'Enforce zero-misroute invariants across multi-color sorting queues under tighter budgets',
+      'Refactor unrolled conveyor steps into concise counter-driven automation loops',
+      'Orchestrate high-throughput dual-phase conveyor shifts without misrouting a single item',
+      'Deliver an Expedition automated factory rollout uniting counters, color sensors, and processing',
+    ],
+    masteryApplications: [
+      'Minimal-block batch-counter engineering',
+      'High-density multi-color diverter synthesis',
+      'Zero-defect selective processing pipelines',
+      'Dynamic throughput stride optimisation',
+      'Autonomous mixed-queue anomaly handling',
+      'Multi-phase stateful factory changeover',
+      'Strict zero-misroute industrial audit',
+      'Extreme conveyor instruction compression',
+      'Full-floor high-speed batch orchestration',
+      'Zero-Misroute Factory World Showcase project',
+    ],
+    masteryNewConcepts: [
+      ['Counter-invariant verification'],
+      ['Multi-bin state routing'],
+      ['Zero-defect pipeline guarantees'],
+      ['Throughput-optimal belt scheduling'],
+      ['Mixed-queue edge-case handling'],
+      ['Multi-phase state reset architecture'],
+      ['Industrial zero-misroute auditing'],
+      ['Minimal-block automation proofs'],
+      ['High-volume line orchestration'],
+      ['Factory state-management mastery'],
+    ],
+    masteryEngineeringVerbs: [
+      'Verify counter loop invariants independently to process exact industrial cargo batches',
+      'Synthesize multi-bin color-sensor diverter logic that handles rapid alternating queues cleanly',
+      'Guarantee zero-defect assembly processing before every item reaches its destination bin',
+      'Optimise belt step counts and counter strides across extended multi-station conveyor lines',
+      'Handle irregular mixed-cargo sequences without hardcoding item-by-item manual moves',
+      'Architect multi-phase factory changeovers resetting state cleanly across production stages',
+      'Audit and certify strict zero-misroute pipelines under tight step and instruction caps',
+      'Compress complex conveyor automation programs to minimal counter-and-sensor block counts',
+      'Orchestrate high-volume multi-color sorting runs uniting processing, branching, and counters',
+      'Certify the Factory Frontier World Showcase line with an independently engineered automation suite',
+    ],
+    actBlueprints: [
+      {
+        title: 'Act 1: Conveyor Belt Fundamentals',
+        educationalFocus: 'Counter variables, belt advancement, and single-bin sorting',
+        learningObjective: 'Initialize counter variables and drive counted conveyor loops for reliable item routing.',
+        practicalApplication: 'Entry-level conveyor tracks and single-stage cargo batches.',
+        summary: 'Introduce conveyor belt mechanics, counter initialization, and basic sorting loops.',
+      },
+      {
+        title: 'Act 2: Color Sensor Branching',
+        educationalFocus: 'Color sensors, diverter gates, and early Expedition mixed batches',
+        learningObjective: 'Combine color-sensor conditionals with belt counters to route multi-color cargo accurately.',
+        practicalApplication: 'Dual-bin color sorting lines and diverter-controlled factory belts.',
+        summary: 'Build fluency with color sensors and step into multi-color Expedition cargo streams.',
+      },
+      {
+        title: 'Act 3: Assembly Processing Loops',
+        educationalFocus: 'Expedition-tier selective processing and batch state resets',
+        learningObjective: 'Coordinate assembly processing preconditions and counter resets across mixed factory shifts.',
+        practicalApplication: 'Selective processing stations and dual-phase cargo changeovers.',
+        summary: 'Apply counters and sensors to multi-stage Expedition processing pipelines.',
+      },
+      {
+        title: 'Act 4: High-Speed Batch Counters',
+        educationalFocus: 'Late Expedition compression into Mastery-tier zero-misroute invariants',
+        learningObjective: 'Verify zero-misroute invariants and optimise high-volume batch counter programs.',
+        practicalApplication: 'High-throughput sorting floors under strict zero-defect constraints.',
+        summary: 'Transition from Expedition compression into independent Mastery-level pipeline verification.',
+      },
+      {
+        title: 'Act 5: Zero-Misroute Factory Line',
+        educationalFocus: 'Autonomous industrial line orchestration and World Showcase certification',
+        learningObjective: 'Independently engineer zero-misroute, minimal-block conveyor automation for complex queues.',
+        practicalApplication: 'Factory Frontier World Showcase automated sorting plant.',
+        summary: 'Synthesize variables, counters, sensors, and assembly processing in the World Showcase.',
+      },
+    ],
+  },
+  8: {
+    domainLabel: 'Functions, Reusable Procedures & Modular Pipelines',
+    coreApplications: [
+      'Named reusable sorting procedures',
+      'Looped function invocations across batches',
+      'Invariant-preserving assembly subroutines',
+      'Modular process-and-route helper bundles',
+      'Sensor-encapsulated sorting functions',
+      'Stateful multi-station modular routines',
+      'Counter-driven modular pipeline calls',
+      'DRY factory code refactoring',
+      'Multi-zone modular assembly architecture',
+      'Function City foundation abstraction trials',
+    ],
+    expeditionApplications: [
+      'Cross-line reusable sorting helper libraries',
+      'Multi-call looped inspection subroutines',
+      'State-restoring diverter procedure modules',
+      'Compound process-inspect-route action bundles',
+      'Conditional multi-color dispatch functions',
+      'Interleaved multi-station subroutine calls',
+      'Variable-count dynamic subroutine batches',
+      'Zero-duplication legacy pipeline refactoring',
+      'Multi-stage modular factory orchestration',
+      'Expedition modular library deployment',
+    ],
+    expeditionNewConcepts: [
+      ['Cross-batch procedural reuse'],
+      ['Multi-call loop abstraction'],
+      ['Diverter state-restoration invariants'],
+      ['Compound action-bundle design'],
+      ['Color-adaptive helper modules'],
+      ['Interleaved subroutine sequencing'],
+      ['Counter-parameterised procedure calls'],
+      ['Legacy pipeline DRY extraction'],
+      ['Multi-stage modular interfaces'],
+      ['Expedition modularity transfer'],
+    ],
+    expeditionTransferVerbs: [
+      'Transfer function definitions to unfamiliar multi-batch factory lines combining World 7 counters',
+      'Invoke reusable inspection subroutines inside counted loops under stricter block budgets',
+      'Design diverter subroutines that leave belt and gate state clean after every call',
+      'Package multi-step processing and routing maneuvers into cohesive modular helpers',
+      'Encapsulate color-sensor branching inside reusable functions across mixed cargo streams',
+      'Coordinate interleaved calls to modular helpers across multi-station conveyor hubs',
+      'Drive reusable subroutines with dynamic counter loops across varying batch lengths',
+      'Refactor duplicated conveyor routines into zero-duplication modular procedures',
+      'Connect clean subroutine interfaces across multi-stage assembly pipelines with minimal hints',
+      'Deploy an Expedition modular factory library uniting counters, sensors, and reusable functions',
+    ],
+    masteryApplications: [
+      'Minimal-interface subroutine design',
+      'High-leverage loop-function compression',
+      'Formal subroutine invariant verification',
+      'Multi-helper modular factory toolkit',
+      'Autonomous sensor-module synthesis',
+      'Stateful multi-phase procedure orchestration',
+      'Dynamic counter-function architecture',
+      'Extreme DRY compression engineering',
+      'End-to-end Function City hub architecture',
+      'Function City Grand Factory World Showcase project',
+    ],
+    masteryNewConcepts: [
+      ['Minimal-interface abstraction'],
+      ['Maximal procedural leverage'],
+      ['Subroutine pre/post-condition proofs'],
+      ['Composable helper toolkits'],
+      ['Autonomous reactive module design'],
+      ['Multi-phase procedural state control'],
+      ['Dynamic modular pipeline scaling'],
+      ['Extreme DRY architecture'],
+      ['Enterprise-style modular assembly'],
+      ['Procedural abstraction mastery'],
+    ],
+    masteryEngineeringVerbs: [
+      'Design minimal, cohesive function boundaries that maximise reuse across complex factory tasks',
+      'Achieve high procedural leverage by pairing concise helper definitions with counted loops',
+      'Verify subroutine pre- and post-conditions so repeated calls never corrupt conveyor state',
+      'Compose multi-step modular toolkits separating sensing, processing, and bin routing cleanly',
+      'Synthesize autonomous sensor-driven function modules independently for irregular cargo queues',
+      'Orchestrate stateful multi-phase production shifts through clean sequential procedure calls',
+      'Scale modular pipelines dynamically by combining counters with reusable assembly functions',
+      'Eliminate every trace of structural duplication under Mastery block-count ceilings',
+      'Architect end-to-end modular assembly hubs spanning all factory operations with zero misroutes',
+      'Deliver the Function City World Showcase by independently designing a clean modular factory system',
+    ],
+    actBlueprints: [
+      {
+        title: 'Act 1: Naming Reusable Routines',
+        educationalFocus: 'Defining functions, calling procedures, and spotting repetition',
+        learningObjective: 'Identify recurring factory instruction groups and encapsulate them into named reusable functions.',
+        practicalApplication: 'Reusable sorting routines and looped inspection helpers.',
+        summary: 'Introduce procedural abstraction, function definition, and loop-function composition.',
+      },
+      {
+        title: 'Act 2: Modular Sort & Process Calls',
+        educationalFocus: 'Subroutine invariants, sensor modules, and early Expedition reuse',
+        learningObjective: 'Encapsulate processing and color-sensing steps inside state-preserving subroutines.',
+        practicalApplication: 'Modular assembly stations and color-adaptive sorting helpers.',
+        summary: 'Strengthen invariant-preserving function design and transition into Expedition pipelines.',
+      },
+      {
+        title: 'Act 3: Looped Assembly Subroutines',
+        educationalFocus: 'Expedition-tier DRY extraction and counter-driven procedure loops',
+        learningObjective: 'Transfer procedural abstraction to mixed cargo pipelines driven by dynamic loops.',
+        practicalApplication: 'Refactored legacy conveyor hubs and multi-station subroutine loops.',
+        summary: 'Apply functions alongside counters and sensors with reduced scaffolding.',
+      },
+      {
+        title: 'Act 4: Counter-Driven Pipelines',
+        educationalFocus: 'Late Expedition interfaces into Mastery-tier extreme DRY engineering',
+        learningObjective: 'Eliminate all code duplication and verify subroutine pre/post-conditions independently.',
+        practicalApplication: 'High-volume counter-driven assembly hubs under tight instruction caps.',
+        summary: 'Bridge modular interface design with Mastery-level DRY architecture and proofs.',
+      },
+      {
+        title: 'Act 5: Function City Grand Factory',
+        educationalFocus: 'Autonomous modular factory architecture and World Showcase synthesis',
+        learningObjective: 'Independently architect zero-duplication, zero-misroute modular pipelines for complex lines.',
+        practicalApplication: 'Function City World Showcase Grand Factory system.',
+        summary: 'Synthesize functions, loops, counters, and sensors in the Function City Showcase.',
+      },
+    ],
+  },
+  9: {
+    domainLabel: 'Multi-Engine Debugging, Tracing & Systems Recovery',
+    coreApplications: [
+      'Navigation turn and heading fault tracing',
+      'Flight thrust off-by-one loop repairs',
+      'Bridge and key precondition order fixes',
+      'Inverted sensor and diverter branch repairs',
+      'Factory counter drift and batch-count fixes',
+      'Dual-fault sequence-and-loop diagnostics',
+      'Subroutine-amplified bug isolation',
+      'Dead-code removal and block-budget fixes',
+      'Cross-engine multi-system fault recovery',
+      'Debugging District foundation recovery trials',
+    ],
+    expeditionApplications: [
+      'Cross-engine directional divergence audits',
+      'Fuel-critical orbital loop boundary repairs',
+      'Chained structural-and-state order recovery',
+      'Nested conditional branch inversion fixes',
+      'Multi-phase variable state-drift diagnostics',
+      'Cascading two-fault multi-engine triage',
+      'Broken modular factory subroutine repairs',
+      'Constraint-violating redundant code cleanup',
+      'Compound flight-pattern-factory fault traces',
+      'Expedition multi-engine diagnostic dispatch',
+    ],
+    expeditionNewConcepts: [
+      ['Cross-engine trace comparison'],
+      ['Resource-bound off-by-one triage'],
+      ['Chained precondition restoration'],
+      ['Nested branch fault isolation'],
+      ['Multi-phase state-drift tracing'],
+      ['Cascading fault dependency triage'],
+      ['Call-site versus definition fault analysis'],
+      ['Constraint-preserving refactoring'],
+      ['Cross-paradigm root-cause analysis'],
+      ['Expedition diagnostic transfer'],
+    ],
+    expeditionTransferVerbs: [
+      'Transfer execution tracing across unfamiliar navigation, flight, and mosaic starter bugs',
+      'Diagnose and repair fuel- or step-critical off-by-one loop faults without step-by-step hints',
+      'Restore violated structural, bridge, and processing preconditions in broken starter blueprints',
+      'Isolate inverted sensor and conditional branches hidden inside active loops',
+      'Trace variable and counter drift across multi-phase automated conveyor runs',
+      'Untangle cascading dual faults where repairing the first bug uncovers a deeper logic error',
+      'Distinguish subroutine-definition bugs from caller-loop bugs in broken modular programs',
+      'Strip dead code and redundant commands while simultaneously repairing functional failures',
+      'Perform root-cause analysis across compound multi-engine systems under tight constraints',
+      'Execute an Expedition diagnostic dispatch spanning rockets, mosaics, bridges, and factories',
+    ],
+    masteryApplications: [
+      'Single-pass root-cause defect isolation',
+      'Boundary-critical loop repair certification',
+      'Complex multi-engine precondition recovery',
+      'Adversarial logic-inversion debugging',
+      'Silent state-corruption forensic tracing',
+      'Multi-fault interacting system triage',
+      'Modular pipeline fault-tolerance engineering',
+      'Simultaneous bug-fix and minimal-block optimisation',
+      'Full-stack multi-engine outage recovery',
+      'Multi-Engine Systems Recovery World Showcase project',
+    ],
+    masteryNewConcepts: [
+      ['Minimal-edit surgical repair'],
+      ['Boundary-invariant fault proofs'],
+      ['Cross-engine precondition auditing'],
+      ['Boolean truth-table verification'],
+      ['Forensic state-transition tracing'],
+      ['Interacting multi-fault resolution'],
+      ['Subroutine regression verification'],
+      ['Joint correctness-efficiency optimisation'],
+      ['Full-system incident recovery'],
+      ['Diagnostic engineering mastery'],
+    ],
+    masteryEngineeringVerbs: [
+      'Pinpoint root causes on the first trace pass and ship minimal-edit surgical fixes',
+      'Verify loop boundary invariants across repaired flight, pattern, and factory programs',
+      'Audit and repair compound precondition violations across bridges, locks, and conveyors',
+      'Prove conditional branch correctness via systematic case analysis on broken reactive code',
+      'Conduct forensic state-transition traces to eliminate silent counter and brush-state drift',
+      'Resolve three or more interacting faults across multi-engine programs independently',
+      'Repair and regression-verify broken reusable subroutines called across multiple stages',
+      'Simultaneously restore broken logic and compress solutions to meet strict Mastery block caps',
+      'Lead full multi-engine incident recovery across navigation, flight, pattern, construction, and automation',
+      'Complete the Debugging District World Showcase by rescuing failing multi-engine systems autonomously',
+    ],
+    actBlueprints: [
+      {
+        title: 'Act 1: Tracing Navigation & Turn Bugs',
+        educationalFocus: 'Execution tracing, divergence spotting, and turn/order repairs',
+        learningObjective: 'Trace broken starter code step by step to isolate and repair directional and sequencing faults.',
+        practicalApplication: 'Broken navigation and early multi-engine starter programs.',
+        summary: 'Introduce systematic execution tracing, fault isolation, and clean surgical repairs.',
+      },
+      {
+        title: 'Act 2: Flight Fuel & Altitude Repairs',
+        educationalFocus: 'Off-by-one loop bounds, fuel exhaustion bugs, and early Expedition triage',
+        learningObjective: 'Diagnose loop boundary and resource-precondition bugs across flight and navigation engines.',
+        practicalApplication: 'Failing Star Rocket trajectories and off-by-one loop scripts.',
+        summary: 'Master off-by-one and precondition debugging before entering Expedition cross-engine triage.',
+      },
+      {
+        title: 'Act 3: Pattern & Bridge Blueprint Fixes',
+        educationalFocus: 'Expedition-tier visual-pattern, load-test, and nested-branch diagnostics',
+        learningObjective: 'Transfer fault isolation to broken mosaic symmetry rules and collapsing bridge blueprints.',
+        practicalApplication: 'Mismatched Prism mosaics and failing Builder’s Bay load-test code.',
+        summary: 'Debug structural, symmetry, and conditional defects with reduced guidance.',
+      },
+      {
+        title: 'Act 4: Factory Sensor & Loop Diagnostics',
+        educationalFocus: 'Late Expedition state drift into Mastery-tier multi-fault forensics',
+        learningObjective: 'Trace silent counter drift, broken subroutines, and cascading multi-fault conveyor failures.',
+        practicalApplication: 'Misrouting Factory Frontier and Function City starter pipelines.',
+        summary: 'Transition from single-engine fixes into Mastery-level multi-fault forensic tracing.',
+      },
+      {
+        title: 'Act 5: Multi-Engine Systems Recovery',
+        educationalFocus: 'Autonomous cross-engine incident recovery and optimisation World Showcase',
+        learningObjective: 'Independently rescue, verify, and optimise failing programs across every Coding Lab engine.',
+        practicalApplication: 'Debugging District World Showcase multi-engine recovery suite.',
+        summary: 'Synthesize root-cause analysis, multi-fault triage, and optimisation in the World Showcase.',
+      },
+    ],
+  },
+  10: {
+    domainLabel: 'Event-Driven Arcade Systems & Independent Game Creation',
+    coreApplications: [
+      'Event-driven player movement and coin scoring',
+      'Hazard collision and player-life rule wiring',
+      'Balanced multi-coin win-threshold tuning',
+      'Multi-hazard patrol arena scripting',
+      'Broken arcade rule fault recovery',
+      'Multi-goal arcade arena orchestration',
+      'Responsive event-handler loop design',
+      'Integrated five-system arcade blueprints',
+      'Compact event-script optimisation',
+      'Arcade Studio foundation playtest trials',
+    ],
+    expeditionApplications: [
+      'High-pace multi-direction arcade control tuning',
+      'Risk-reward coin-versus-hazard arena balancing',
+      'Dynamic win-score and life-budget calibration',
+      'Multi-patrol collision-safe arena scripting',
+      'Playtest-driven event-bug debugging',
+      'Asymmetric multi-zone arcade playfields',
+      'Composable event-handler game mechanics',
+      'Creator Studio first original game prototype',
+      'Iterative playtest and parameter refinement',
+      'Expedition Creator Studio portfolio release',
+    ],
+    expeditionNewConcepts: [
+      ['Event-handler responsiveness tuning'],
+      ['Risk-reward mechanic balancing'],
+      ['Win-threshold difficulty calibration'],
+      ['Multi-hazard patrol coordination'],
+      ['Playtest-driven rule debugging'],
+      ['Multi-zone arena pacing'],
+      ['Modular event-system composition'],
+      ['Game design brief translation'],
+      ['Iterative playtest refinement'],
+      ['Expedition game-design transfer'],
+    ],
+    expeditionTransferVerbs: [
+      'Transfer event-driven rules into faster multi-hazard arenas combining all prior programming paradigms',
+      'Balance collectible value, hazard placement, and life budgets to create fair playable challenges',
+      'Calibrate victory score thresholds against arena coin economies with reduced scaffolding',
+      'Coordinate multiple patrolling hazards alongside responsive directional movement handlers',
+      'Use live playtesting feedback to detect and repair subtle arcade win/loss rule bugs',
+      'Design asymmetric multi-zone arcade layouts that reward strategic route planning',
+      'Compose movement, collectibles, scoring, hazards, and win conditions as cohesive event systems',
+      'Translate structured Creator Studio design briefs into working playable 3D arcade prototypes',
+      'Iterate on custom game mechanics across saved versions based on real playtest results',
+      'Ship an Expedition Creator Studio portfolio build verifying all five required game systems',
+    ],
+    masteryApplications: [
+      'Original multi-system arcade game architecture',
+      'Precision difficulty-curve and pacing design',
+      'Custom high-stakes hazard and scoring loops',
+      'Autonomous five-system prototype engineering',
+      'Playtest QA and edge-case rule hardening',
+      'Versioned portfolio game iteration v1 → v2',
+      'Custom theme, arena, and mechanics integration',
+      'Full-curriculum paradigm synthesis project',
+      'Pre-publication game polish and optimisation',
+      'Creator Universe Grand Showcase original game publication',
+    ],
+    masteryNewConcepts: [
+      ['End-to-end game system architecture'],
+      ['Difficulty-curve pacing design'],
+      ['Custom scoring-hazard feedback loops'],
+      ['Autonomous design-brief execution'],
+      ['Playtest QA edge-case hardening'],
+      ['Iterative portfolio versioning'],
+      ['Cohesive theme-mechanic integration'],
+      ['Full-pathway computational synthesis'],
+      ['Release-grade game polish'],
+      ['Independent creator mastery'],
+    ],
+    masteryEngineeringVerbs: [
+      'Architect complete five-system 3D arcade games independently from open design briefs',
+      'Engineer balanced difficulty curves tuning arena geometry, patrol speed, and win thresholds',
+      'Design tight scoring-and-hazard feedback loops that feel fair, responsive, and rewarding',
+      'Build original playable prototypes independently without step-by-step scaffolding',
+      'Harden custom game scripts against edge cases (instant hazard loss, unreachable win scores)',
+      'Practice iterative software versioning by testing, refining, and saving improved portfolio builds',
+      'Integrate visual theme, spatial arena layout, and event code into a unified player experience',
+      'Synthesize sequencing, loops, conditionals, state, functions, and debugging in one original game',
+      'Polish and optimise event-driven scripts for clean, readable, release-ready portfolio quality',
+      'Publish an original playable 3D game in the Creator Universe World Showcase Portfolio',
+    ],
+    actBlueprints: [
+      {
+        title: 'Act 1: Arcade Controls & Coin Scoring',
+        educationalFocus: 'Event handlers, player movement, coin collection, and scoring',
+        learningObjective: 'Wire live directional input events and collectible scoring rules inside 3D arcade arenas.',
+        practicalApplication: 'Interactive coin-dash arcade arenas with live keyboard/D-pad testing.',
+        summary: 'Introduce event-driven game architecture, movement handlers, and score state.',
+      },
+      {
+        title: 'Act 2: Hazards, Lives & Win Rules',
+        educationalFocus: 'Hazard collisions, life loss, win thresholds, and early Expedition tuning',
+        learningObjective: 'Combine hazard-collision life loss with calibrated win-score rules in balanced arenas.',
+        practicalApplication: 'Risk-reward arcade levels balancing hazards, lives, and target scores.',
+        summary: 'Complete the five-system arcade loop and transition into Expedition arena balancing.',
+      },
+      {
+        title: 'Act 3: Multi-Hazard Arcade Arenas',
+        educationalFocus: 'Expedition-tier multi-patrol scripting, playtest debugging, and pacing',
+        learningObjective: 'Coordinate multi-hazard arenas and debug event interactions through live playtesting.',
+        practicalApplication: 'High-pace multi-hazard arcade challenges tested with live play runs.',
+        summary: 'Master complex event-driven arenas before unlocking Game Creator Studio.',
+      },
+      {
+        title: 'Act 4: Game Creator Studio Prototypes',
+        educationalFocus: 'Game design briefs, custom arenas, and Mastery-tier iterative versioning',
+        learningObjective: 'Translate design briefs into original playable 3D games and iterate through saved versions.',
+        practicalApplication: 'Original Game Creator Studio prototypes saved to the Student Portfolio.',
+        summary: 'Transition from scripted arenas into autonomous game design and portfolio versioning.',
+      },
+      {
+        title: 'Act 5: Creator Universe World Showcase',
+        educationalFocus: 'Autonomous original game publication and full-curriculum synthesis',
+        learningObjective: 'Independently design, playtest, refine, and ship a polished original 3D game.',
+        practicalApplication: 'Creator Universe Grand Showcase Student Portfolio publication.',
+        summary: 'Synthesize all ten worlds of computational thinking into a published original game.',
+      },
+    ],
+  },
+};
+
+export const CURRICULUM_CHAPTERS: CurriculumChapterDefinition[] = [];
 
 for (let worldNumber = 1; worldNumber <= 10; worldNumber += 1) {
   const specs = WORLD_CHAPTER_SPECS[worldNumber] || [];
+  const profile = WORLD_PEDAGOGY_PROFILES[worldNumber];
+  const prerequisiteWorlds = WORLD_PREREQUISITE_WORLDS[worldNumber] || [];
+  const priorWorldCarryConcepts =
+    worldNumber > 1
+      ? (WORLD_CHAPTER_SPECS[worldNumber - 1]?.[9]?.conceptsIntroduced || []).slice(0, 2)
+      : [];
+
   // Chapters 1–10: Core Foundation Tier (Slots 1–100)
   specs.forEach((spec, idx) => {
     const chapterNumber = idx + 1;
     const slotStart = idx * LEVELS_PER_CHAPTER + 1;
     const slotEnd = slotStart + LEVELS_PER_CHAPTER - 1;
+    const independenceLevel: StudentIndependenceLevel =
+      idx < 3 ? 'guided' : idx < 7 ? 'scaffolded' : 'independent';
+    const problemSolvingFocus: ProblemSolvingFocus =
+      idx < 3 ? 'comprehension' : idx < 7 ? 'application' : 'optimisation';
+
     CURRICULUM_CHAPTERS.push({
       id: `w${worldNumber}-ch${chapterNumber}`,
       worldNumber,
       chapterNumber,
+      curriculumTier: 'core_foundation',
+      tierPurpose: CURRICULUM_TIER_META.core_foundation.purpose,
       title: spec.title,
       summary: spec.summary,
       learningObjective: spec.learningObjective,
+      practicalApplication:
+        profile?.coreApplications[idx] || `${profile?.domainLabel || `World ${worldNumber}`} foundation practice`,
+      independenceLevel,
+      problemSolvingFocus,
       conceptsIntroduced: spec.conceptsIntroduced,
       conceptsReinforced: spec.conceptsReinforced,
+      prerequisiteWorlds,
       archetypes: spec.archetypes,
       slotStart,
       slotEnd,
@@ -1002,44 +2338,123 @@ for (let worldNumber = 1; worldNumber <= 10; worldNumber += 1) {
     });
   });
 
-  // Chapters 11–20 (Slots 101–200) & Chapters 21–30 (Slots 201–300):
-  // Full playable Expedition & Mastery chapters expanding every world to 300 playable levels (3,000 total).
-  for (const tier of EXPANSION_TIER_PREFIXES) {
-    specs.forEach((spec, idx) => {
-      const chapterNumber = tier.tierIndex * 10 + idx + 1;
-      const slotStart = (chapterNumber - 1) * LEVELS_PER_CHAPTER + 1;
-      const slotEnd = slotStart + LEVELS_PER_CHAPTER - 1;
-      const rotatedArchetypes: ChallengeArchetypeId[] = [
-        ...spec.archetypes.slice(tier.tierIndex % Math.max(1, spec.archetypes.length)),
-        ...spec.archetypes.slice(0, tier.tierIndex % Math.max(1, spec.archetypes.length)),
-      ];
-      const nextSpec = specs[(idx + tier.tierIndex) % Math.max(1, specs.length)];
-      const enrichedArchetypes = Array.from(
-        new Set<ChallengeArchetypeId>([
-          ...rotatedArchetypes,
-          ...(nextSpec?.archetypes || []),
-        ])
-      );
-      CURRICULUM_CHAPTERS.push({
-        id: `w${worldNumber}-ch${chapterNumber}`,
-        worldNumber,
-        chapterNumber,
-        title: `${tier.label}: ${spec.title}`,
-        summary: `${spec.summary} (${tier.label} progression across deeper mission layouts.)`,
-        learningObjective: spec.learningObjective,
-        conceptsIntroduced: spec.conceptsIntroduced,
-        conceptsReinforced: spec.conceptsReinforced,
-        archetypes: enrichedArchetypes,
-        slotStart,
-        slotEnd,
-        targetDifficultyRange: [
-          Math.min(96, spec.targetDifficultyRange[0] + tier.diffBoost),
-          Math.min(100, spec.targetDifficultyRange[1] + tier.diffBoost),
-        ],
-        publishedInRelease: true,
-      });
+  // Chapters 11–20: Expedition Tier (Slots 101–200)
+  // Distinct objectives, genuinely new applied/transfer concepts, explicit reinforcement of Foundation + prior-world skills.
+  specs.forEach((spec, idx) => {
+    const chapterNumber = 10 + idx + 1;
+    const slotStart = (chapterNumber - 1) * LEVELS_PER_CHAPTER + 1;
+    const slotEnd = slotStart + LEVELS_PER_CHAPTER - 1;
+    const rotatedArchetypes: ChallengeArchetypeId[] = [
+      ...spec.archetypes.slice(1 % Math.max(1, spec.archetypes.length)),
+      ...spec.archetypes.slice(0, 1 % Math.max(1, spec.archetypes.length)),
+    ];
+    const nextSpec = specs[(idx + 1) % Math.max(1, specs.length)];
+    const enrichedArchetypes = Array.from(
+      new Set<ChallengeArchetypeId>([
+        ...rotatedArchetypes,
+        ...(nextSpec?.archetypes || []),
+      ])
+    );
+
+    const expeditionApp =
+      profile?.expeditionApplications[idx] || `Applied ${spec.title} expedition scenario`;
+    const expeditionIntroduced =
+      profile?.expeditionNewConcepts[idx] || [`Applied ${spec.conceptsIntroduced[0] || spec.title}`];
+    const expeditionReinforced = Array.from(
+      new Set([
+        ...spec.conceptsIntroduced,
+        ...spec.conceptsReinforced.slice(0, 1),
+        ...priorWorldCarryConcepts,
+      ])
+    );
+    const expeditionObjective = `${profile?.expeditionTransferVerbs[idx] || `Apply ${spec.title} in unfamiliar scenarios`} (${expeditionApp}).`;
+
+    CURRICULUM_CHAPTERS.push({
+      id: `w${worldNumber}-ch${chapterNumber}`,
+      worldNumber,
+      chapterNumber,
+      curriculumTier: 'expedition',
+      tierPurpose: CURRICULUM_TIER_META.expedition.purpose,
+      title: `Expedition: ${spec.title}`,
+      summary: `Apply ${spec.conceptsIntroduced.join(' and ').toLowerCase()} in ${expeditionApp.toLowerCase()} with tighter budgets, combined prior-world skills, and reduced guidance.`,
+      learningObjective: expeditionObjective,
+      practicalApplication: expeditionApp,
+      independenceLevel: idx < 3 ? 'scaffolded' : 'independent',
+      problemSolvingFocus: idx % 2 === 0 ? 'transfer' : 'application',
+      conceptsIntroduced: expeditionIntroduced,
+      conceptsReinforced: expeditionReinforced,
+      prerequisiteWorlds,
+      documentedReinforcementReason: `Deliberate cross-tier transfer: reinforces Foundation Ch ${idx + 1} (${spec.conceptsIntroduced.join(', ')}) inside unfamiliar Expedition constraints (${expeditionApp}).`,
+      archetypes: enrichedArchetypes,
+      slotStart,
+      slotEnd,
+      targetDifficultyRange: [
+        Math.min(96, spec.targetDifficultyRange[0] + 5),
+        Math.min(100, spec.targetDifficultyRange[1] + 5),
+      ],
+      publishedInRelease: true,
     });
-  }
+  });
+
+  // Chapters 21–30: Mastery Tier (Slots 201–300)
+  // Distinct independent engineering, optimisation, debugging, and project-synthesis objectives and concepts.
+  specs.forEach((spec, idx) => {
+    const chapterNumber = 20 + idx + 1;
+    const slotStart = (chapterNumber - 1) * LEVELS_PER_CHAPTER + 1;
+    const slotEnd = slotStart + LEVELS_PER_CHAPTER - 1;
+    const rotatedArchetypes: ChallengeArchetypeId[] = [
+      ...spec.archetypes.slice(2 % Math.max(1, spec.archetypes.length)),
+      ...spec.archetypes.slice(0, 2 % Math.max(1, spec.archetypes.length)),
+    ];
+    const nextSpec = specs[(idx + 2) % Math.max(1, specs.length)];
+    const enrichedArchetypes = Array.from(
+      new Set<ChallengeArchetypeId>([
+        ...rotatedArchetypes,
+        ...(nextSpec?.archetypes || []),
+      ])
+    );
+
+    const masteryApp =
+      profile?.masteryApplications[idx] || `Autonomous ${spec.title} engineering project`;
+    const masteryIntroduced =
+      profile?.masteryNewConcepts[idx] || [`Mastery ${spec.conceptsIntroduced[0] || spec.title}`];
+    const expeditionConcepts = profile?.expeditionNewConcepts[idx] || [];
+    const masteryReinforced = Array.from(
+      new Set([
+        ...spec.conceptsIntroduced,
+        ...expeditionConcepts,
+        ...priorWorldCarryConcepts,
+      ])
+    );
+    const masteryObjective = `${profile?.masteryEngineeringVerbs[idx] || `Independently optimise and synthesize ${spec.title}`} (${masteryApp}).`;
+    const focusCycle: ProblemSolvingFocus[] = ['optimisation', 'debugging', 'synthesis'];
+
+    CURRICULUM_CHAPTERS.push({
+      id: `w${worldNumber}-ch${chapterNumber}`,
+      worldNumber,
+      chapterNumber,
+      curriculumTier: 'mastery',
+      tierPurpose: CURRICULUM_TIER_META.mastery.purpose,
+      title: `Mastery: ${spec.title}`,
+      summary: `Independently engineer ${masteryApp.toLowerCase()} through optimisation, unexpected-condition resilience, and multi-concept synthesis.`,
+      learningObjective: masteryObjective,
+      practicalApplication: masteryApp,
+      independenceLevel: idx >= 7 ? 'autonomous_project' : 'independent',
+      problemSolvingFocus: focusCycle[idx % focusCycle.length],
+      conceptsIntroduced: masteryIntroduced,
+      conceptsReinforced: masteryReinforced,
+      prerequisiteWorlds,
+      documentedReinforcementReason: `Deliberate Mastery synthesis: integrates Foundation Ch ${idx + 1} (${spec.conceptsIntroduced.join(', ')}) and Expedition Ch ${idx + 11} (${expeditionConcepts.join(', ')}) into autonomous engineering (${masteryApp}).`,
+      archetypes: enrichedArchetypes,
+      slotStart,
+      slotEnd,
+      targetDifficultyRange: [
+        Math.min(96, spec.targetDifficultyRange[0] + 10),
+        Math.min(100, spec.targetDifficultyRange[1] + 10),
+      ],
+      publishedInRelease: true,
+    });
+  });
 }
 
 export function getPublishedChaptersForWorld(worldNumber: number): CurriculumChapterDefinition[] {
@@ -1070,6 +2485,11 @@ export interface WorldActBlueprint {
   milestoneKind: 'mini_build' | 'major_build' | 'world_showcase';
   milestoneLevelNumber: number;
   summary: string;
+  learningObjective: string;
+  conceptsIntroduced: string[];
+  conceptsReinforced: string[];
+  practicalApplication: string;
+  educationalFocus: string;
 }
 
 const ACT_MILESTONE_KIND: Record<number, 'mini_build' | 'major_build' | 'world_showcase'> = {
@@ -1082,23 +2502,52 @@ const ACT_MILESTONE_KIND: Record<number, 'mini_build' | 'major_build' | 'world_s
 
 export function getActsForWorld(worldNumber: number): WorldActBlueprint[] {
   const chapters = getPublishedChaptersForWorld(worldNumber);
+  const profile = WORLD_PEDAGOGY_PROFILES[worldNumber];
   const levelsPerAct = Math.max(20, Math.floor(PUBLISHED_LEVELS_PER_WORLD / 5));
   const chaptersPerAct = Math.max(2, Math.floor(chapters.length / 5));
   return ([1, 2, 3, 4, 5] as const).map((actNumber) => {
-    const chA = chapters[(actNumber - 1) * chaptersPerAct];
-    const chB = chapters[actNumber * chaptersPerAct - 1];
+    const actChapters = chapters.slice((actNumber - 1) * chaptersPerAct, actNumber * chaptersPerAct);
+    const chA = actChapters[0];
+    const chB = actChapters[actChapters.length - 1];
     const slotStart = (actNumber - 1) * levelsPerAct + 1;
     const slotEnd = actNumber === 5 ? PUBLISHED_LEVELS_PER_WORLD : actNumber * levelsPerAct;
+    const blueprint = profile?.actBlueprints[actNumber - 1];
+
+    const conceptsIntroduced = Array.from(
+      new Set(actChapters.flatMap((c) => c.conceptsIntroduced || []))
+    ).slice(0, 8);
+    const conceptsReinforced = Array.from(
+      new Set(actChapters.flatMap((c) => c.conceptsReinforced || []))
+    ).slice(0, 8);
+
     return {
       actNumber,
       id: `w${worldNumber}-act${actNumber}`,
       worldNumber,
-      title: chA && chB && chA !== chB ? `${chA.title} → ${chB.title}` : chA?.title || `Act ${actNumber}`,
+      title:
+        blueprint?.title ||
+        (chA && chB && chA !== chB ? `${chA.title} → ${chB.title}` : chA?.title || `Act ${actNumber}`),
       slotStart,
       slotEnd,
       milestoneKind: ACT_MILESTONE_KIND[actNumber],
       milestoneLevelNumber: slotEnd,
-      summary: chA?.summary || 'Discover, experiment, combine, build, test, and complete the Act Finale.',
+      summary:
+        blueprint?.summary ||
+        chA?.summary ||
+        'Build conceptual mastery across connected challenges leading to the Act milestone.',
+      learningObjective:
+        blueprint?.learningObjective ||
+        chA?.learningObjective ||
+        `Master Act ${actNumber} objectives across ${profile?.domainLabel || `World ${worldNumber}`}.`,
+      conceptsIntroduced,
+      conceptsReinforced,
+      practicalApplication:
+        blueprint?.practicalApplication ||
+        chA?.practicalApplication ||
+        `${profile?.domainLabel || `World ${worldNumber}`} Act ${actNumber} builds`,
+      educationalFocus:
+        blueprint?.educationalFocus ||
+        `Act ${actNumber} progression in ${profile?.domainLabel || `World ${worldNumber}`}`,
     };
   });
 }

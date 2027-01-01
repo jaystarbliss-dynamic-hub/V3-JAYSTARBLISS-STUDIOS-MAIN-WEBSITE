@@ -1,15 +1,13 @@
 /**
- * Jaystarbliss Studios Coding Lab — Progressive 3,000-Capacity Curriculum Architecture (v2.0)
+ * Jaystarbliss Studios Coding Lab — Progressive 3,000-Level Curriculum Architecture (v2.0-progressive)
  *
- * - Total Curriculum Target Capacity: 3,000 levels (10 Progressive Worlds × 300 Level Slots).
- * - Active Release v2.0 Published Playable Curriculum:
- *     1,000 independently validated, structurally unique playable levels (100 per world across
- *     10 pedagogically structured chapters per world):
+ * - Total Published Playable Curriculum: 3,000 independently validated, structurally unique playable levels
+ *   (10 Progressive Worlds × 300 levels per world across 30 chapters, 5 connected 60-level Acts, and 3 tiers):
  *       • 48 audited handcrafted foundation levels (retaining their original IDs for continuity)
- *       • 952 archetype-generated, BFS + reference-AST verified v2.0 levels (`v2-w{w}-c{c}-l{l}`)
- * - Remaining Planned Expansion Capacity: 2,000 unpublished slots (Slots 101–300 per world)
- *   tracked transparently in the manifest without exposing placeholders or clones.
- * - Reusable Tutor Challenge Templates, Quality Validator & Bulk Import Gatekeeper.
+ *       • 2,952 deterministic, BFS + reference-AST verified v2 levels (`v2-w{w}-c{c}-l{l}`)
+ * - Three Distinct Educational Tiers per World:
+ *       • Core Foundation (Ch 1–10, Slots 1–100) · Expedition (Ch 11–20, Slots 101–200) · Mastery (Ch 21–30, Slots 201–300)
+ * - Reusable Tutor Challenge Templates, Global Curriculum Repetition Auditor & Bulk Import Gatekeeper.
  */
 
 import type {
@@ -37,6 +35,7 @@ import { generateValidatedArchetypeLevel } from './archetypes.ts';
 import {
   ACTIVE_CURRICULUM_VERSION,
   CURRICULUM_CHAPTERS,
+  CURRICULUM_TIER_META,
   getActsForWorld,
   getChapterForSlot,
   getPublishedChaptersForWorld,
@@ -44,6 +43,8 @@ import {
   LEVELS_PER_CHAPTER,
   PUBLISHED_CHAPTERS_PER_WORLD,
   PUBLISHED_LEVELS_PER_WORLD,
+  resolveCurriculumTierForSlot,
+  WORLD_PREREQUISITE_WORLDS,
 } from './chapters.ts';
 import {
   BLOCK_METADATA_REGISTRY,
@@ -95,6 +96,7 @@ import {
   DEFAULT_SIMILARITY_THRESHOLD,
   findMostSimilarChallenges,
   generateCurriculumQualityReport,
+  runGlobalCurriculumRepetitionAudit,
   validateBulkLevelsImportStrict,
 } from './validator.ts';
 
@@ -110,10 +112,13 @@ export {
   LEGACY_CURRICULUM_VERSION,
   LEGACY_LEVEL_EQUIVALENCE_MAP,
   CURRICULUM_CHAPTERS,
+  CURRICULUM_TIER_META,
+  WORLD_PREREQUISITE_WORLDS,
   WORLD_ACT_TITLES,
   getActsForWorld,
   getPublishedChaptersForWorld,
   getChapterForSlot,
+  resolveCurriculumTierForSlot,
   resolveActAndMilestone,
   LEVELS_PER_CHAPTER,
   PUBLISHED_CHAPTERS_PER_WORLD,
@@ -126,6 +131,7 @@ export {
   computeCanonicalGameplayFingerprint,
   computeChallengeSimilarity,
   findMostSimilarChallenges,
+  runGlobalCurriculumRepetitionAudit,
   DEFAULT_SIMILARITY_THRESHOLD,
   BLOCK_METADATA_REGISTRY,
   generatePythonLikeCodeFromAst,
@@ -2295,6 +2301,7 @@ function enrichHandcraftedLevel(raw: CodingLabLevelDefinition): CodingLabLevelDe
   return {
     ...raw,
     curriculumVersion: ACTIVE_CURRICULUM_VERSION,
+    curriculumTier: chapter?.curriculumTier || resolveCurriculumTierForSlot(raw.levelNumber),
     chapterId,
     chapterNumber,
     chapterTitle,
@@ -2303,7 +2310,11 @@ function enrichHandcraftedLevel(raw: CodingLabLevelDefinition): CodingLabLevelDe
     complexity,
     complexityScore: complexity.score,
     difficulty: complexity.tier,
+    practicalApplication: chapter?.practicalApplication,
+    independenceLevel: chapter?.independenceLevel || 'guided',
+    problemSolvingFocus: chapter?.problemSolvingFocus || 'comprehension',
     conceptsTaught: raw.concepts,
+    conceptsReinforced: chapter?.conceptsReinforced || [],
     conceptsAssessed: raw.concepts,
     debuggingFaultCount: raw.starterWorkspace ? 1 : undefined,
     xpReward,
@@ -2328,12 +2339,12 @@ export const RETAINED_HANDCRAFTED_LEVEL_ID_SET = new Set<string>(
 );
 
 /**
- * Builds the 1,000-level published progressive curriculum (10 worlds × 10 chapters × 10 levels):
+ * Builds the 3,000-level published progressive curriculum (10 worlds × 30 chapters × 10 levels):
  * - Retains all 48 audited handcrafted foundation levels in their original slots & IDs.
- * - Synthesizes 952 genuinely distinct, BFS + reference-AST verified archetype challenges
- *   with explicit v2 versioned IDs (`v2-w{world}-c{chapter}-l{level}`) so legacy cloned IDs
- *   (`w1-l11`..`w10-l300`) are NEVER reused for unrelated puzzles.
- * - Guarantees 0 duplicate canonical gameplay fingerprints across the entire published curriculum.
+ * - Synthesizes 2,952 genuinely distinct, BFS + reference-AST verified v2 challenges across
+ *   Core Foundation, Expedition, and Mastery tiers with explicit v2 versioned IDs (`v2-w{world}-c{chapter}-l{level}`)
+ *   so legacy cloned IDs (`w1-l11`..`w10-l300`) are NEVER reused for unrelated puzzles.
+ * - Guarantees 0 duplicate canonical gameplay fingerprints across the entire 3,000-level curriculum.
  */
 function buildValidatedProgressiveCurriculum(
   handcrafted: CodingLabLevelDefinition[]
@@ -2358,6 +2369,7 @@ function buildValidatedProgressiveCurriculum(
       wNum > 1 ? publishedLevels[publishedLevels.length - 1]?.id : undefined;
     let prevArchetype: ChallengeArchetypeId | undefined;
     const chapterBuckets = new Map<number, CodingLabLevelDefinition[]>();
+    const worldLevelsSoFar: CodingLabLevelDefinition[] = [];
 
     for (let lvlNum = 1; lvlNum <= PUBLISHED_LEVELS_PER_WORLD; lvlNum += 1) {
       const chNum = Math.ceil(lvlNum / LEVELS_PER_CHAPTER);
@@ -2372,11 +2384,14 @@ function buildValidatedProgressiveCurriculum(
           id: levelId,
           authoringMethod: existing ? 'handcrafted' : 'procedural_archetype',
           previousLevelId: prevId,
+          existingFingerprints: globalFingerprints,
+          worldLevelsSoFar,
         });
         globalFingerprints.add(
           specialized.canonicalFingerprint || computeCanonicalGameplayFingerprint(specialized)
         );
         publishedLevels.push(specialized);
+        worldLevelsSoFar.push(specialized);
         chList.push(specialized);
         chapterBuckets.set(chNum, chList);
         prevId = specialized.id;
@@ -2396,6 +2411,7 @@ function buildValidatedProgressiveCurriculum(
           updatedInRelease: ACTIVE_CURRICULUM_RELEASE_ID,
         };
         publishedLevels.push(enriched);
+        worldLevelsSoFar.push(enriched);
         chList.push(enriched);
         chapterBuckets.set(chNum, chList);
         prevId = enriched.id;
@@ -2410,6 +2426,7 @@ function buildValidatedProgressiveCurriculum(
         existingFingerprints: globalFingerprints,
         previousArchetype: prevArchetype,
         chapterLevelsSoFar: chList,
+        worldLevelsSoFar,
       });
       const actMeta = resolveActAndMilestone(wNum, lvlNum);
       const enrichedGenerated: CodingLabLevelDefinition = {
@@ -2423,6 +2440,7 @@ function buildValidatedProgressiveCurriculum(
       };
 
       publishedLevels.push(enrichedGenerated);
+      worldLevelsSoFar.push(enrichedGenerated);
       chList.push(enrichedGenerated);
       chapterBuckets.set(chNum, chList);
       prevId = enrichedGenerated.id;
@@ -2514,7 +2532,7 @@ function resolveProgressiveProgrammingMode(
     return 'visual_with_code_reveal';
   }
 
-  // Worlds 2–3 (Milestones 101–300): frequent code reveals + gentle guided text + alternating visual mastery
+  // Worlds 2–3 (Milestones 301–900, plus W1 Expedition/Mastery 101–300): frequent code reveals + gentle guided text + alternating visual mastery
   if (worldNumber <= 3) {
     const pattern: ProgrammingMode[] = [
       'visual_with_code_reveal', // 1
@@ -2531,7 +2549,7 @@ function resolveProgressiveProgrammingMode(
     return pattern[(levelInChapter - 1) % pattern.length];
   }
 
-  // Worlds 4–6 (Milestones 301–600): balanced visual mastery, code reveal, guided text, transfer, and early text challenges
+  // Worlds 4–6 (Milestones 901–1,800): balanced visual mastery, code reveal, guided text, transfer, and early text challenges
   if (worldNumber <= 6) {
     const pattern: ProgrammingMode[] = [
       'visual_with_code_reveal', // 1
@@ -2548,7 +2566,7 @@ function resolveProgressiveProgrammingMode(
     return pattern[(levelInChapter - 1) % pattern.length];
   }
 
-  // Worlds 7–10 (Milestones 601–1000): stronger independent text fluency while retaining visual mastery & code-reveal capstones
+  // Worlds 7–10 (Milestones 1,801–3,000): stronger independent text fluency while retaining visual mastery & code-reveal capstones
   const pattern: ProgrammingMode[] = [
     'visual_with_code_reveal', // 1
     'text_transfer',           // 2

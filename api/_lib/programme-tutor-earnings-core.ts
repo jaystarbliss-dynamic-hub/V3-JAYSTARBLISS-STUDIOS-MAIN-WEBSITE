@@ -81,11 +81,15 @@ export type TutorAllocationDecisionType =
   | "NO_PUBLIC_GROUP_SPLITS"
   | "SCHOOL_EXCLUDED";
 
+export type TutorPayoutBasis = "FIXED_AMOUNT" | "PERCENTAGE_OF_PROGRAMME_FEE";
+
 export interface EnrolmentTutorEntry {
   tutorId: string;
   tutorName: string;
   tutorEmail?: string;
   payoutRate: number;
+  payoutBasis?: TutorPayoutBasis;
+  payoutPercentage?: number | null;
   roleLabel?: string | null;
 }
 
@@ -94,6 +98,8 @@ export interface PrivateEnrolmentTutorAssignment {
   tutorName: string;
   tutorEmail: string;
   payoutRate: number;
+  payoutBasis?: TutorPayoutBasis;
+  payoutPercentage?: number | null;
   roleLabel?: string | null;
   billingCycle: string;
   assignmentStatus: "ACTIVE" | "INACTIVE" | "UNASSIGNED";
@@ -805,6 +811,54 @@ function extractBillingCycle(
 }
 
 /**
+ * Normalizes a tutor payout basis value into one of the two supported modes.
+ */
+export function normalizeTutorPayoutBasis(raw: unknown): TutorPayoutBasis {
+  const upper = asString(raw).toUpperCase();
+  if (
+    upper === "PERCENTAGE_OF_PROGRAMME_FEE" ||
+    upper === "PERCENTAGE" ||
+    upper === "PERCENT" ||
+    upper === "PCT"
+  ) {
+    return "PERCENTAGE_OF_PROGRAMME_FEE";
+  }
+  return "FIXED_AMOUNT";
+}
+
+/**
+ * Resolves the effective Naira payout per cycle for a tutor entry anchored to what
+ * the parent is paying for THIS specific programme.
+ *  - When payoutBasis === "PERCENTAGE_OF_PROGRAMME_FEE" and payoutPercentage > 0,
+ *    computes roundTwo((programmeAgreedFee * payoutPercentage) / 100).
+ *  - Otherwise returns the fixed Naira payoutRate.
+ */
+export function resolveEffectiveTutorPayoutRate(
+  entry: {
+    payoutRate?: number | null;
+    payoutBasis?: TutorPayoutBasis | string | null;
+    payoutPercentage?: number | null;
+  },
+  programmeAgreedFee?: number | null
+): number {
+  const basis = normalizeTutorPayoutBasis(entry?.payoutBasis);
+  const pct = Number(entry?.payoutPercentage ?? 0);
+  const fee = Number(programmeAgreedFee ?? 0);
+  if (
+    basis === "PERCENTAGE_OF_PROGRAMME_FEE" &&
+    Number.isFinite(pct) &&
+    pct > 0 &&
+    Number.isFinite(fee) &&
+    fee > 0
+  ) {
+    const clampedPct = Math.min(100, Math.max(0, pct));
+    return roundTwo((fee * clampedPct) / 100);
+  }
+  const fixed = Number(entry?.payoutRate ?? 0);
+  return Number.isFinite(fixed) && fixed > 0 ? roundTwo(fixed) : 0;
+}
+
+/**
  * Normalizes and deduplicates a list of enrolment-level tutor assignments (1 or more tutors
  * taking the same child on a single programme), with optional fallback to legacy single-tutor fields.
  */
@@ -815,8 +869,11 @@ export function normalizeEnrolmentTutorEntries(
     tutorName?: unknown;
     tutorEmail?: unknown;
     payoutRate?: unknown;
+    payoutBasis?: unknown;
+    payoutPercentage?: unknown;
     roleLabel?: unknown;
-  } | null
+  } | null,
+  programmeAgreedFee?: number | null
 ): EnrolmentTutorEntry[] {
   const seen = new Set<string>();
   const normalized: EnrolmentTutorEntry[] = [];
@@ -831,10 +888,23 @@ export function normalizeEnrolmentTutorEntries(
       if (isPlaceholderTutorId(tutorId) || seen.has(tutorId)) continue;
       seen.add(tutorId);
 
+      const basis = normalizeTutorPayoutBasis(rec.payoutBasis ?? rec.payoutType);
+      const rawPct = Number(rec.payoutPercentage ?? rec.percentage ?? 0);
+      const payoutPercentage =
+        basis === "PERCENTAGE_OF_PROGRAMME_FEE" && Number.isFinite(rawPct) && rawPct > 0
+          ? roundTwo(Math.min(100, Math.max(0, rawPct)))
+          : null;
       const rawRate = Number(
         rec.payoutRate ?? rec.tutorPayoutRate ?? rec.privateTutorPayoutRate ?? 0
       );
-      const payoutRate = Number.isFinite(rawRate) && rawRate > 0 ? roundTwo(rawRate) : 0;
+      const fallbackFixedRate = Number.isFinite(rawRate) && rawRate > 0 ? roundTwo(rawRate) : 0;
+      const payoutRate =
+        payoutPercentage !== null && programmeAgreedFee && programmeAgreedFee > 0
+          ? resolveEffectiveTutorPayoutRate(
+              { payoutBasis: basis, payoutPercentage, payoutRate: fallbackFixedRate },
+              programmeAgreedFee
+            )
+          : fallbackFixedRate;
       const roleLabel = asString(rec.roleLabel || rec.role || rec.focus) || null;
 
       normalized.push({
@@ -842,6 +912,8 @@ export function normalizeEnrolmentTutorEntries(
         tutorName: asString(rec.tutorName || rec.assignedTutorName || rec.name),
         tutorEmail: asString(rec.tutorEmail || rec.email),
         payoutRate,
+        payoutBasis: basis,
+        ...(payoutPercentage !== null ? { payoutPercentage } : {}),
         ...(roleLabel ? { roleLabel } : {}),
       });
     }
@@ -850,14 +922,29 @@ export function normalizeEnrolmentTutorEntries(
   if (normalized.length === 0 && legacyFallback) {
     const legacyId = asString(legacyFallback.tutorId);
     if (!isPlaceholderTutorId(legacyId)) {
+      const basis = normalizeTutorPayoutBasis(legacyFallback.payoutBasis);
+      const rawPct = Number(legacyFallback.payoutPercentage ?? 0);
+      const payoutPercentage =
+        basis === "PERCENTAGE_OF_PROGRAMME_FEE" && Number.isFinite(rawPct) && rawPct > 0
+          ? roundTwo(Math.min(100, Math.max(0, rawPct)))
+          : null;
       const rawRate = Number(legacyFallback.payoutRate ?? 0);
-      const payoutRate = Number.isFinite(rawRate) && rawRate > 0 ? roundTwo(rawRate) : 0;
+      const fallbackFixedRate = Number.isFinite(rawRate) && rawRate > 0 ? roundTwo(rawRate) : 0;
+      const payoutRate =
+        payoutPercentage !== null && programmeAgreedFee && programmeAgreedFee > 0
+          ? resolveEffectiveTutorPayoutRate(
+              { payoutBasis: basis, payoutPercentage, payoutRate: fallbackFixedRate },
+              programmeAgreedFee
+            )
+          : fallbackFixedRate;
       const roleLabel = asString(legacyFallback.roleLabel) || null;
       normalized.push({
         tutorId: legacyId,
         tutorName: asString(legacyFallback.tutorName),
         tutorEmail: asString(legacyFallback.tutorEmail),
         payoutRate,
+        payoutBasis: basis,
+        ...(payoutPercentage !== null ? { payoutPercentage } : {}),
         ...(roleLabel ? { roleLabel } : {}),
       });
     }
@@ -951,6 +1038,8 @@ export function resolvePrivateEnrolmentTutorAssignments(params: {
           tutorName: entry.tutorName || "Assigned Private Tutor",
           tutorEmail: entry.tutorEmail || "",
           payoutRate,
+          payoutBasis: entry.payoutBasis || "FIXED_AMOUNT",
+          payoutPercentage: entry.payoutPercentage ?? null,
           roleLabel: entry.roleLabel || null,
           billingCycle: cycle,
           assignmentStatus: "ACTIVE",
@@ -1036,6 +1125,8 @@ export function resolvePrivateEnrolmentTutorAssignments(params: {
           tutorName: entry.tutorName || "Assigned Private Tutor",
           tutorEmail: entry.tutorEmail || "",
           payoutRate,
+          payoutBasis: entry.payoutBasis || "FIXED_AMOUNT",
+          payoutPercentage: entry.payoutPercentage ?? null,
           roleLabel: entry.roleLabel || null,
           billingCycle: cycle,
           assignmentStatus: "ACTIVE",
@@ -1108,6 +1199,8 @@ export function resolvePrivateEnrolmentTutorAssignments(params: {
           tutorName: entry.tutorName || "Assigned Private Tutor",
           tutorEmail: entry.tutorEmail || "",
           payoutRate,
+          payoutBasis: entry.payoutBasis || "FIXED_AMOUNT",
+          payoutPercentage: entry.payoutPercentage ?? null,
           roleLabel: entry.roleLabel || null,
           billingCycle: cycle,
           assignmentStatus: "ACTIVE",
@@ -1429,7 +1522,30 @@ export function resolveAuthoritativeTutorAllocation(params: {
       };
     }
 
-    const configuredAssignments = privateAssignments.filter((a) => a.payoutRate > 0);
+    const contractRaw =
+      params.contractAmount ??
+      params.programmeEnrollment?.agreedFee ??
+      params.programmeEnrollment?.parentAgreedFee ??
+      params.programmeEnrollment?.approvedFee ??
+      params.programmeEnrollment?.tuitionFee ??
+      params.programmeEnrollment?.feeAmount ??
+      null;
+    const contractNum = contractRaw != null && Number.isFinite(Number(contractRaw)) ? Number(contractRaw) : null;
+    const effectiveFeeForPercentage =
+      contractNum !== null && contractNum > 0 ? contractNum : paidAmount;
+
+    const resolvedAssignmentsWithRates = privateAssignments.map((assignment) => {
+      const effectivePayoutRate = resolveEffectiveTutorPayoutRate(
+        assignment,
+        effectiveFeeForPercentage
+      );
+      return {
+        ...assignment,
+        payoutRate: effectivePayoutRate,
+      };
+    });
+
+    const configuredAssignments = resolvedAssignmentsWithRates.filter((a) => a.payoutRate > 0);
     if (configuredAssignments.length === 0) {
       return {
         decision: "UNCONFIGURED_PRIVATE_PAYOUT",
@@ -1442,9 +1558,9 @@ export function resolveAuthoritativeTutorAllocation(params: {
         allocations: [],
         requiresAdminReview: true,
         flagEnrollmentRequiresTutorAssignment: true,
-        reviewReason: `Private tutor (${formatAssignedTutorsDisplay(privateAssignments, primaryAssignment.tutorName)}) is assigned for this programme, but no positive fixed payout rate (₦/cycle) is configured. Unallocated funds retained pending administrator configuration.`,
+        reviewReason: `Private tutor (${formatAssignedTutorsDisplay(privateAssignments, primaryAssignment.tutorName)}) is assigned for this programme, but no positive payout rate (₦/cycle or % of programme fee) is configured. Unallocated funds retained pending administrator configuration.`,
         privateAssignment: primaryAssignment,
-        privateAssignments,
+        privateAssignments: resolvedAssignmentsWithRates,
         privatePayoutDetails: null,
         publicSplitDetails: null,
       };
@@ -1460,17 +1576,9 @@ export function resolveAuthoritativeTutorAllocation(params: {
       isRenewal: params.isRenewal,
     });
 
-    const contractRaw =
-      params.contractAmount ??
-      params.programmeEnrollment?.agreedFee ??
-      params.programmeEnrollment?.approvedFee ??
-      params.programmeEnrollment?.tuitionFee ??
-      params.programmeEnrollment?.feeAmount ??
-      null;
-    const contractNum = contractRaw != null ? Number(contractRaw) : null;
     const paidMinorUnits = Math.round(paidAmount * 100);
 
-    // Compute per-tutor cycle-capped fixed payout
+    // Compute per-tutor cycle-capped payout (supports fixed Naira OR % of parent's agreed fee for THIS programme)
     const perTutorCalcs = configuredAssignments.map((assignment) => {
       const priorForTutor =
         params.priorCycleCreditedByTutor &&
@@ -1532,15 +1640,19 @@ export function resolveAuthoritativeTutorAllocation(params: {
       const remainingCapAfter = roundTwo(
         Math.max(0, calc.remainingCycleCapBefore - earningAmount)
       );
+      const isPercentageBasis =
+        assignment.payoutBasis === "PERCENTAGE_OF_PROGRAMME_FEE" &&
+        typeof assignment.payoutPercentage === "number" &&
+        assignment.payoutPercentage > 0;
 
       allocations.push({
         tutorId: assignment.tutorId,
         tutorName: assignment.tutorName,
         tutorEmail: assignment.tutorEmail,
         allocationModel: "PRIVATE_FIXED_CYCLE",
-        payoutMethod: "FIXED_PER_CYCLE",
+        payoutMethod: isPercentageBasis ? "PERCENTAGE" : "FIXED_PER_CYCLE",
         deliveryMode: "PRIVATE_MENTORSHIP",
-        percentage: null,
+        percentage: isPercentageBasis ? assignment.payoutPercentage ?? null : null,
         configuredPayoutRate: calc.configuredPayoutRate,
         earningAmount,
         earningMinorUnits,
@@ -1552,7 +1664,7 @@ export function resolveAuthoritativeTutorAllocation(params: {
           tutorId: assignment.tutorId,
           tutorName: assignment.tutorName,
           payoutRate: calc.configuredPayoutRate,
-          percentage: null,
+          percentage: isPercentageBasis ? assignment.payoutPercentage ?? null : null,
           billingCycle: assignment.billingCycle,
           billingCycleKey: cycleKey,
           assignedAt: assignment.assignedAt,

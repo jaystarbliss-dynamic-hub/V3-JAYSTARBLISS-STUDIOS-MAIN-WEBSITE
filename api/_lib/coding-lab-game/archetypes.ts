@@ -22,6 +22,7 @@ import {
 import {
   ACTIVE_CURRICULUM_VERSION,
   getChapterForSlot,
+  resolveCurriculumTierForSlot,
 } from './chapters.ts';
 import {
   executeCodingLabProgram,
@@ -33,6 +34,7 @@ import type {
   ChallengeArchetypeId,
   CodingLabBlockType,
   CodingLabLevelDefinition,
+  CurriculumTierId,
   CodingLabWorldDefinition,
   CommandNode,
   CompiledProgramAst,
@@ -509,10 +511,11 @@ function moveSegmentNodes(dist: number, useMoveSteps: boolean): CommandNode[] {
 function genWorld1Blueprint(archetype: ChallengeArchetypeId, ctx: GenContext): RawGeneratedBlueprint {
   const rng = ctx.rng;
   const ch = ctx.chapterNumber;
+  const tier = resolveCurriculumTierForSlot(ctx.levelNumber);
   const useSteps = ch >= 4 || archetype === 'compact_step_optimizer';
   const fillTile: MazeTileType = pick(rng, ['wall', 'water']);
 
-  if (archetype === 'straight_corridor') {
+  if (archetype === 'straight_corridor' && tier === 'core_foundation') {
     const len = randInt(rng, 3, Math.min(7, 3 + Math.floor(ch / 2)));
     const w = len + 3;
     const h = randInt(rng, 3, 5);
@@ -547,10 +550,16 @@ function genWorld1Blueprint(archetype: ChallengeArchetypeId, ctx: GenContext): R
     };
   }
 
-  if (archetype === 'l_bend_corner' || archetype === 's_curve_detour') {
-    const seg1 = randInt(rng, 2, 5);
-    const seg2 = randInt(rng, 2, 4);
-    const seg3 = archetype === 's_curve_detour' ? randInt(rng, 2, 4) : 0;
+  if (
+    (archetype === 'l_bend_corner' || archetype === 's_curve_detour') &&
+    !(archetype === 'l_bend_corner' && tier === 'mastery')
+  ) {
+    const seg1 = tier === 'core_foundation' ? randInt(rng, 2, 5) : randInt(rng, 3, 6);
+    const seg2 = tier === 'core_foundation' ? randInt(rng, 2, 4) : randInt(rng, 3, 5);
+    const seg3 =
+      archetype === 's_curve_detour' || tier !== 'core_foundation'
+        ? randInt(rng, 2, tier === 'mastery' ? 5 : 4)
+        : 0;
     const w = seg1 + seg3 + 3;
     const h = seg2 + 3;
     const tiles = createFilledGrid(w, h, 'wall');
@@ -564,9 +573,12 @@ function genWorld1Blueprint(archetype: ChallengeArchetypeId, ctx: GenContext): R
       objects.push({ id: 'gem_b', type: 'gem', x: pos.x, y: pos.y, color: 'emerald', required: true });
       pos = carveWalk(tiles, pos.x, pos.y, 'E', seg3);
     }
+    if (tier !== 'core_foundation' && seg3 >= 2) {
+      objects.push({ id: 'gem_c', type: 'gem', x: pos.x - 1, y: pos.y, color: 'gold', required: true });
+    }
     tiles[pos.y][pos.x] = 'goal';
     const draft: GridDraft = { width: w, height: h, tiles, start: { x: 1, y: 1, dir: 'E' }, goal: pos, objects };
-    if (ch >= 4) addDecoyBranches(draft, rng, 1, 2);
+    if (ch >= 4) addDecoyBranches(draft, rng, tier === 'core_foundation' ? 1 : 2, tier === 'core_foundation' ? 2 : 3);
     addBackdropVariety(draft, rng, 'water');
 
     const main: CommandNode[] = [
@@ -594,7 +606,7 @@ function genWorld1Blueprint(archetype: ChallengeArchetypeId, ctx: GenContext): R
       allowedBlocks: useSteps
         ? ['move_forward', 'move_steps', 'turn_left', 'turn_right']
         : ['move_forward', 'turn_left', 'turn_right'],
-      requiredBlocksExecuted: [],
+      requiredBlocksExecuted: tier !== 'core_foundation' && useSteps ? ['move_steps'] : [],
       maxBlocks: ast.totalBlocks + (ch <= 4 ? 2 : 1),
       maxSteps: totalMove + 5,
       referenceSolutionAst: ast,
@@ -602,12 +614,13 @@ function genWorld1Blueprint(archetype: ChallengeArchetypeId, ctx: GenContext): R
     };
   }
 
-  // multi_turn_maze | ordered_gem_harvest | decoy_branch_route | compact_step_optimizer
-  const seg1 = randInt(rng, 2, 4);
-  const seg2 = randInt(rng, 2, 3);
-  const seg3 = randInt(rng, 2, 4);
-  const seg4 = randInt(rng, 2, 3);
-  const w = seg1 + seg3 + 4;
+  // multi_turn_maze | ordered_gem_harvest | decoy_branch_route | compact_step_optimizer (and Expedition/Mastery upgrades)
+  const seg1 = tier === 'mastery' ? randInt(rng, 3, 5) : randInt(rng, 2, 4);
+  const seg2 = tier === 'mastery' ? randInt(rng, 2, 4) : randInt(rng, 2, 3);
+  const seg3 = tier === 'mastery' ? randInt(rng, 3, 5) : randInt(rng, 2, 4);
+  const seg4 = tier === 'mastery' ? randInt(rng, 2, 4) : randInt(rng, 2, 3);
+  const seg5 = tier === 'mastery' ? randInt(rng, 2, 3) : 0;
+  const w = seg1 + seg3 + seg5 + 4;
   const h = seg2 + seg4 + 4;
   const tiles = createFilledGrid(w, h, 'wall');
   let pos = { x: 1, y: 1 };
@@ -618,6 +631,10 @@ function genWorld1Blueprint(archetype: ChallengeArchetypeId, ctx: GenContext): R
   pos = carveWalk(tiles, pos.x, pos.y, 'E', seg3);
   const corner3 = { ...pos };
   pos = carveWalk(tiles, pos.x, pos.y, 'S', seg4);
+  const corner4 = { ...pos };
+  if (seg5 > 0) {
+    pos = carveWalk(tiles, pos.x, pos.y, 'E', seg5);
+  }
   tiles[pos.y][pos.x] = 'goal';
 
   const objects: MazeLevelObject[] = [
@@ -626,13 +643,21 @@ function genWorld1Blueprint(archetype: ChallengeArchetypeId, ctx: GenContext): R
   if (archetype === 'ordered_gem_harvest' || ch >= 5) {
     objects.push({ id: 'gem_2', type: 'gem', x: corner2.x, y: corner2.y, color: 'gold', required: true });
   }
-  if (archetype === 'ordered_gem_harvest' && ch >= 6) {
+  if ((archetype === 'ordered_gem_harvest' && ch >= 6) || tier !== 'core_foundation') {
     objects.push({ id: 'gem_3', type: 'gem', x: corner3.x, y: corner3.y, color: 'emerald', required: true });
+  }
+  if (seg5 > 0) {
+    objects.push({ id: 'gem_4', type: 'gem', x: corner4.x, y: corner4.y, color: 'crimson', required: true });
   }
 
   const draft: GridDraft = { width: w, height: h, tiles, start: { x: 1, y: 1, dir: 'E' }, goal: pos, objects };
-  const decoys = archetype === 'decoy_branch_route' ? randInt(rng, 2, 4) : randInt(rng, 1, 2);
-  addDecoyBranches(draft, rng, decoys, 2);
+  const decoys =
+    tier === 'mastery'
+      ? randInt(rng, 3, 5)
+      : archetype === 'decoy_branch_route' || tier === 'expedition'
+        ? randInt(rng, 2, 4)
+        : randInt(rng, 1, 2);
+  addDecoyBranches(draft, rng, decoys, tier === 'mastery' ? 3 : 2);
   addBackdropVariety(draft, rng, 'water');
 
   const mustCompress = archetype === 'compact_step_optimizer' || ch >= 6;
@@ -644,6 +669,7 @@ function genWorld1Blueprint(archetype: ChallengeArchetypeId, ctx: GenContext): R
     ...moveSegmentNodes(seg3, mustCompress),
     mkNode('turn_right'),
     ...moveSegmentNodes(seg4, mustCompress),
+    ...(seg5 > 0 ? [mkNode('turn_left'), ...moveSegmentNodes(seg5, mustCompress)] : []),
   ];
   const ast = buildAstFromCommands(main);
   const totalSteps = seg1 + seg2 + seg3 + seg4 + 3;
@@ -1419,15 +1445,16 @@ function genWorld5Blueprint(archetype: ChallengeArchetypeId, ctx: GenContext): R
 
 function genWorld6Blueprint(archetype: ChallengeArchetypeId, ctx: GenContext): RawGeneratedBlueprint {
   const rng = ctx.rng;
+  const tier = resolveCurriculumTierForSlot(ctx.levelNumber);
   const isRightOnly =
     archetype === 'ifelse_wall_follower' || archetype === 'autonomous_u_bend_patrol';
   const hasExplicitCollect =
-    archetype === 'object_sensor_harvester' || archetype === 'dual_sensor_safari';
+    archetype === 'object_sensor_harvester' || archetype === 'dual_sensor_safari' || tier === 'mastery';
   const useBlockedBranch = archetype === 'adaptive_obstacle_loop';
 
-  // Carve a guaranteed crisp 1-tile-wide corridor with 4–6 bends on varied safari island dimensions
-  const w = randInt(rng, 10, 14);
-  const h = randInt(rng, 10, 14);
+  // Carve a guaranteed crisp 1-tile-wide corridor scaled cleanly across Core / Expedition / Mastery
+  const w = tier === 'core_foundation' ? randInt(rng, 10, 12) : tier === 'expedition' ? randInt(rng, 11, 14) : randInt(rng, 12, 15);
+  const h = tier === 'core_foundation' ? randInt(rng, 10, 12) : tier === 'expedition' ? randInt(rng, 11, 14) : randInt(rng, 12, 15);
   const borderTile: MazeTileType = rng() > 0.5 ? 'wall' : 'water';
   const tiles = createFilledGrid(w, h, borderTile);
   const startX = randInt(rng, 1, 3);
@@ -1438,8 +1465,9 @@ function genWorld6Blueprint(archetype: ChallengeArchetypeId, ctx: GenContext): R
   const visited = new Set<string>([`${cx},${cy}`]);
   tiles[cy][cx] = 'path';
   const objects: MazeLevelObject[] = [];
+  const maxCollectibles = tier === 'core_foundation' ? 3 : tier === 'expedition' ? 4 : 5;
 
-  const legs = isRightOnly ? 4 : randInt(rng, 5, 7);
+  const legs = isRightOnly ? (tier === 'mastery' ? 5 : 4) : tier === 'core_foundation' ? randInt(rng, 5, 6) : tier === 'expedition' ? randInt(rng, 6, 7) : randInt(rng, 7, 8);
   for (let leg = 0; leg < legs; leg += 1) {
     const len = isRightOnly ? Math.max(2, randInt(rng, 4, 6) - Math.floor(leg / 2)) : randInt(rng, 2, 4);
     for (let s = 0; s < len; s += 1) {
@@ -1458,7 +1486,7 @@ function genWorld6Blueprint(archetype: ChallengeArchetypeId, ctx: GenContext): R
       cy = ny;
       tiles[cy][cx] = 'path';
       visited.add(`${cx},${cy}`);
-      if (s === 1 && objects.length < 4) {
+      if (s === 1 && objects.length < maxCollectibles) {
         objects.push({
           id: `gem_saf_${leg}_${s}`,
           type: leg % 2 === 0 ? 'gem' : 'battery',
@@ -2647,8 +2675,38 @@ function genWorld10Blueprint(archetype: ChallengeArchetypeId, ctx: GenContext): 
 // Master Dispatcher & Validated Assembly Pipeline
 // ============================================================================
 
-function pickStageTypeForSlot(slotInChapter: number): StageType {
-  // Varied pedagogical rhythm inside each 10-level chapter (not a rigid 3-item loop)
+function pickStageTypeForSlot(slotInChapter: number, tier: CurriculumTierId): StageType {
+  if (tier === 'expedition') {
+    const map: Record<number, StageType> = {
+      1: 'applied',
+      2: 'combined',
+      3: 'independent',
+      4: 'applied',
+      5: 'combined',
+      6: 'optimisation',
+      7: 'independent',
+      8: 'advanced',
+      9: 'optimisation',
+      10: 'mastery',
+    };
+    return map[slotInChapter] || 'independent';
+  }
+  if (tier === 'mastery') {
+    const map: Record<number, StageType> = {
+      1: 'combined',
+      2: 'optimisation',
+      3: 'advanced',
+      4: 'optimisation',
+      5: 'combined',
+      6: 'advanced',
+      7: 'special_mission',
+      8: 'optimisation',
+      9: 'advanced',
+      10: 'mastery',
+    };
+    return map[slotInChapter] || 'advanced';
+  }
+  // Core Foundation: progressive guided -> independent -> mastery rhythm
   const map: Record<number, StageType> = {
     1: 'introduction',
     2: 'guided_practice',
@@ -2729,6 +2787,7 @@ export function generateValidatedArchetypeLevel(params: {
   existingFingerprints: Set<string>;
   previousArchetype?: ChallengeArchetypeId;
   chapterLevelsSoFar?: CodingLabLevelDefinition[];
+  worldLevelsSoFar?: CodingLabLevelDefinition[];
 }): CodingLabLevelDefinition {
   const {
     world,
@@ -2737,13 +2796,15 @@ export function generateValidatedArchetypeLevel(params: {
     existingFingerprints,
     previousArchetype,
     chapterLevelsSoFar = [],
+    worldLevelsSoFar = [],
   } = params;
   const chapter = getChapterForSlot(world.worldNumber, levelNumber);
   const chapterNumber = chapter?.chapterNumber ?? Math.ceil(levelNumber / 10);
   const chapterTitle = chapter?.title ?? `Chapter ${chapterNumber}`;
   const chapterId = chapter?.id ?? `w${world.worldNumber}-ch${chapterNumber}`;
+  const tier = chapter?.curriculumTier || resolveCurriculumTierForSlot(levelNumber);
   const slotInChapter = ((levelNumber - 1) % 10) + 1;
-  const stageType = pickStageTypeForSlot(slotInChapter);
+  const stageType = pickStageTypeForSlot(slotInChapter, tier);
   const archetypePool = chapter?.archetypes?.length ? chapter.archetypes : (['multi_turn_maze'] as ChallengeArchetypeId[]);
 
   // Ensure adjacent levels rotate archetypes cleanly
@@ -2807,9 +2868,44 @@ export function generateValidatedArchetypeLevel(params: {
 
     const globalLevelNumber = (world.worldNumber - 1) * world.totalLevelSlots + levelNumber;
     const id = `v2-w${world.worldNumber}-c${chapterNumber}-l${levelNumber}`;
-    const concepts = Array.from(
-      new Set([...raw.conceptsTaught, ...raw.conceptsAssessed, ...(chapter?.conceptsIntroduced.slice(0, 1) || [])])
+    const conceptsTaught = Array.from(
+      new Set([...(chapter?.conceptsIntroduced || []), ...raw.conceptsTaught])
     );
+    const conceptsReinforced = Array.from(new Set(chapter?.conceptsReinforced || []));
+    const concepts = Array.from(
+      new Set([...conceptsTaught, ...raw.conceptsAssessed])
+    );
+
+    const refBlocks = transformedAst.totalBlocks;
+    const tierMaxBlocks =
+      tier === 'core_foundation'
+        ? Math.max(raw.maxBlocks, refBlocks)
+        : tier === 'expedition'
+          ? Math.max(refBlocks + 2, Math.min(raw.maxBlocks, refBlocks + 4))
+          : Math.max(refBlocks + 1, Math.min(raw.maxBlocks, refBlocks + 2));
+
+    const tierHints =
+      tier === 'core_foundation'
+        ? raw.hints
+        : tier === 'expedition'
+          ? [
+              raw.hints[0]
+                ? `Expedition Transfer (${chapter?.practicalApplication || 'Applied Mission'}): ${raw.hints[0]}`
+                : `Apply your strategy to ${chapter?.practicalApplication || 'this Expedition trail'} within ${tierMaxBlocks} blocks.`,
+            ]
+          : slotInChapter === 10
+            ? []
+            : [
+                `Mastery Checkpoint (${chapter?.problemSolvingFocus || 'optimisation'}): Solve independently within ${tierMaxBlocks} blocks.`,
+              ];
+
+    const baseLO = raw.learningObjective.trim().replace(/\.$/, '');
+    const tierLearningObjective =
+      tier === 'core_foundation'
+        ? raw.learningObjective
+        : tier === 'expedition'
+          ? `${baseLO} — transferred to ${chapter?.practicalApplication || `Expedition Ch ${chapterNumber}`} under reduced guidance.`
+          : `${baseLO} — engineered independently for ${chapter?.practicalApplication || `Mastery Ch ${chapterNumber}`} with ${chapter?.problemSolvingFocus || 'optimisation'} discipline.`;
 
     const candidate: CodingLabLevelDefinition = {
       schemaVersion: 'game-v2',
@@ -2822,6 +2918,7 @@ export function generateValidatedArchetypeLevel(params: {
       chapterTitle,
       levelNumber,
       globalLevelNumber,
+      curriculumTier: tier,
       stageGroup: `Ch ${chapterNumber}: ${chapterTitle}`,
       stageType,
       masteryGroup: `${world.id}-ch${chapterNumber}`,
@@ -2832,9 +2929,13 @@ export function generateValidatedArchetypeLevel(params: {
       difficulty: 'beginner', // calibrated below by evaluateChallengeComplexity
       ageBands,
       gradeBands,
-      learningObjective: raw.learningObjective,
+      learningObjective: tierLearningObjective,
+      practicalApplication: chapter?.practicalApplication,
+      independenceLevel: chapter?.independenceLevel,
+      problemSolvingFocus: chapter?.problemSolvingFocus,
       concepts,
-      conceptsTaught: raw.conceptsTaught,
+      conceptsTaught,
+      conceptsReinforced,
       conceptsAssessed: raw.conceptsAssessed,
       theme: world.theme,
       defaultHero: world.defaultHero,
@@ -2846,12 +2947,12 @@ export function generateValidatedArchetypeLevel(params: {
       objects: transformedGrid.objects,
       allowedBlocks: raw.allowedBlocks,
       requiredBlocksExecuted: raw.requiredBlocksExecuted,
-      maxBlocks: raw.maxBlocks,
+      maxBlocks: tierMaxBlocks,
       maxSteps: raw.maxSteps,
       starterWorkspace: raw.starterWorkspace ?? null,
       referenceSolutionAst: transformedAst,
       debuggingFaultCount: raw.debuggingFaultCount,
-      hints: raw.hints,
+      hints: tierHints,
       xpReward: 60, // calibrated below from complexity
       prerequisites: previousLevelId ? [previousLevelId] : [],
       masteryRequired:
@@ -2869,14 +2970,24 @@ export function generateValidatedArchetypeLevel(params: {
       continue;
     }
 
-    // Enforce intra-chapter & adjacent semantic differentiation before accepting
+    // Enforce intra-chapter, cross-chapter, and cross-tier semantic differentiation before accepting
     candidate.canonicalFingerprint = fp;
-    if (attempt < 90) {
+    if (attempt < 130) {
       let tooSimilar = false;
-      const relaxBoost = attempt >= 45 ? 0.08 : 0;
-      for (const prev of chapterLevelsSoFar) {
+      const relaxBoost = attempt >= 85 ? 0.05 : 0;
+      const comparisonPool = worldLevelsSoFar.length > 0 ? worldLevelsSoFar : chapterLevelsSoFar;
+      for (let idx = comparisonPool.length - 1; idx >= 0; idx -= 1) {
+        const prev = comparisonPool[idx];
         const isAdjacent = Math.abs(prev.levelNumber - levelNumber) === 1;
-        const limit = (isAdjacent ? 0.80 : 0.83) + relaxBoost;
+        const sameChapter = prev.chapterNumber === chapterNumber;
+        const sameArchetype = prev.archetype === candidate.archetype;
+        const sameDims = prev.gridWidth === candidate.gridWidth && prev.gridHeight === candidate.gridHeight;
+        if (!isAdjacent && !sameChapter && !sameArchetype && !sameDims) {
+          continue;
+        }
+        const prevTier = prev.curriculumTier || resolveCurriculumTierForSlot(prev.levelNumber);
+        const isCrossTier = prevTier !== tier;
+        const limit = (isAdjacent ? 0.80 : isCrossTier ? 0.78 : 0.82) + relaxBoost;
         if (computeChallengeSimilarity(candidate, prev).score >= limit) {
           tooSimilar = true;
           break;

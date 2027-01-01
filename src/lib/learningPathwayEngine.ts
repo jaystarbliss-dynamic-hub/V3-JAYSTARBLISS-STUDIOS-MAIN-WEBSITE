@@ -1668,7 +1668,7 @@ export async function saveStudentPathwayConfiguration(input: {
         id: existingMatch?.id || node.id,
         title: node.title,
         programName: node.title,
-        deliveryType: input.deliveryType,
+        deliveryType: existingMatch?.deliveryType || input.deliveryType,
       };
     });
   };

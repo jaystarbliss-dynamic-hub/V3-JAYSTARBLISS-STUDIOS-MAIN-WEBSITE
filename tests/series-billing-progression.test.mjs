@@ -249,4 +249,72 @@ test("billing-admin.ts regression contract: no undeclared actor/amount crashes a
   // Quota-safe bounded queries for courseProgress and priorLearningRecognitions
   assert.match(billingAdminSrc, /collection\("courseProgress"\)\.where\("studentId", "in", chunk\)\.limit\(100\)/);
   assert.match(billingAdminSrc, /collection\("priorLearningRecognitions"\)\.where\("studentId", "in", chunk\)\.limit\(100\)/);
+
+  // Pass 2b multi-programme backfill in get_account_billing_details
+  assert.match(billingAdminSrc, /resolveActiveBillableProgrammesFromSeriesState/);
 });
+
+test("multi-programme student: standalone 2nd programme does not inherit 1st multi-stage series pathway", async () => {
+  const { resolveActiveBillableProgrammesFromSeriesState } = await import(
+    "../api/_lib/series-billing-progression.ts"
+  );
+
+  const res = resolveStudentSeriesBillingState({
+    student: {
+      id: "stu_multi_2",
+      selectedProgramIds: ["prog_fullstack", "prog_scratch"],
+      deliveryType: "PUBLIC_GROUP",
+    },
+    catalogPrograms: FULLSTACK_CATALOG,
+  });
+
+  // Standalone prog_scratch MUST NOT inherit prog_fullstack's primarySeriesPathway
+  const scratchRollover = evaluateAutomaticSeriesBillingRollover({
+    entryProgramId: "prog_scratch",
+    entryIsPaid: false,
+    autoAdvanceEnabled: true,
+    seriesResolution: res,
+  });
+  assert.equal(scratchRollover.pathway, null);
+  assert.equal(scratchRollover.shouldSwitch, false);
+
+  // Active billable programmes MUST contain BOTH Stage 1 of Fullstack AND Scratch
+  const activeBillable = resolveActiveBillableProgrammesFromSeriesState(res);
+
+  const ids = activeBillable.map((item) => item.programId);
+  assert.equal(ids.includes("stage_html_css"), true);
+  assert.equal(ids.includes("prog_scratch"), true);
+  assert.equal(ids.length, 2);
+});
+
+test("security & brand contract: parent temp password handler and billing drawer styling", () => {
+  const parentFamilyFn = fs.readFileSync(
+    path.resolve("netlify/functions/admin-parent-family.ts"),
+    "utf8"
+  );
+  assert.match(parentFamilyFn, /action === "issue_temp_password"/);
+  assert.match(parentFamilyFn, /sha256/);
+  assert.match(parentFamilyFn, /forcePasswordReset:\s*true/);
+  assert.match(parentFamilyFn, /tempPasswordSingleUse:\s*true/);
+  assert.match(parentFamilyFn, /PARENT_TEMP_PASSWORD_ISSUED/);
+  assert.match(parentFamilyFn, /Cache-Control":\s*"no-store"/);
+  // Must refuse issuing temp passwords to non-parent/admin accounts
+  assert.match(parentFamilyFn, /ADMIN/);
+
+  const drawerSrc = fs.readFileSync(
+    path.resolve("src/components/admin/AdminAccountBillingDrawer.tsx"),
+    "utf8"
+  );
+  assert.equal(drawerSrc.includes("bg-blue-50/50"), false);
+  assert.equal(drawerSrc.includes("bg-emerald-100"), false);
+  assert.equal(drawerSrc.includes("bg-amber-100"), false);
+  assert.match(drawerSrc, /ParentTempAccessModal/);
+
+  const workspaceSrc = fs.readFileSync(
+    path.resolve("src/components/admin/billing/ParentAccountWorkspace.tsx"),
+    "utf8"
+  );
+  assert.match(workspaceSrc, /ParentTempAccessModal/);
+  assert.match(workspaceSrc, /Issue Temporary Password/);
+});
+

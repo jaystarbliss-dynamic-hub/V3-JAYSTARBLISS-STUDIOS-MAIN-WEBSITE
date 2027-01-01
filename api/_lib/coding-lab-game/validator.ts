@@ -11,18 +11,33 @@
  * - Full bulk import validator returning accepted, rejected, and flagged reports.
  */
 
+import {
+  CURRICULUM_CHAPTERS,
+  getActsForWorld,
+  resolveCurriculumTierForSlot,
+} from './chapters.ts';
 import { parsePythonLikeCodeToAst } from './codeTranspiler.ts';
 import { evaluateChallengeComplexity } from './complexity.ts';
 import { executeCodingLabProgram, SUPPORTED_BLOCK_TYPES, validateChallengeDefinition } from './interpreter.ts';
 import type {
+  ChallengeSimilarityDimensions,
   CodingLabLevelDefinition,
+  CommandNode,
+  CompiledProgramAst,
   CurriculumCapacitySummary,
+  CurriculumChapterDefinition,
   CurriculumQualityReport,
   DifficultyTier,
+  GlobalRepetitionAuditFinding,
+  GlobalRepetitionAuditReport,
+  RepetitionClassification,
   SimilarityFlag,
+  StudentIndependenceLevel,
 } from './types.ts';
 
 export const DEFAULT_SIMILARITY_THRESHOLD = 0.84;
+export const CROSS_TIER_SIMILARITY_THRESHOLD = 0.80;
+export const CHAPTER_OBJECTIVE_OVERLAP_THRESHOLD = 0.85;
 
 function fnv1aHex(input: string): string {
   let h1 = 0x811c9dc5;
@@ -249,31 +264,124 @@ function computeTileGridOverlap(a: CodingLabLevelDefinition, b: CodingLabLevelDe
   return matches / total;
 }
 
+const INDEPENDENCE_RANK: Record<StudentIndependenceLevel, number> = {
+  guided: 0,
+  scaffolded: 1,
+  independent: 2,
+  autonomous_project: 3,
+};
+
+function resolveLevelIndependenceRank(level: CodingLabLevelDefinition): number {
+  if (level.independenceLevel && level.independenceLevel in INDEPENDENCE_RANK) {
+    return INDEPENDENCE_RANK[level.independenceLevel];
+  }
+  const tier = level.curriculumTier || resolveCurriculumTierForSlot(level.levelNumber);
+  if (tier === 'mastery') return 2.5;
+  if (tier === 'expedition') return 1.5;
+  return (level.hints || []).length <= 1 ? 1 : 0;
+}
+
+function extractAstStructureTokens(ast?: CompiledProgramAst | null): Set<string> {
+  const tokens = new Set<string>();
+  if (!ast) return tokens;
+
+  const walk = (nodes: CommandNode[], depth: number, scope: string) => {
+    nodes.forEach((node, idx) => {
+      tokens.add(`${scope}:d${depth}:${node.type}`);
+      if (node.count !== undefined) tokens.add(`cnt:${node.type}:${node.count}`);
+      if (node.color) tokens.add(`col:${node.type}:${node.color}`);
+      if (node.partType) tokens.add(`part:${node.partType}`);
+      if (node.altitudeDelta !== undefined) tokens.add(`alt:${node.altitudeDelta > 0 ? 'up' : 'down'}`);
+      if (idx > 0) tokens.add(`seq:${nodes[idx - 1].type}->${node.type}`);
+      if (node.body && node.body.length > 0) walk(node.body, depth + 1, `${scope}.${node.type}.do`);
+      if (node.elseBody && node.elseBody.length > 0) walk(node.elseBody, depth + 1, `${scope}.${node.type}.else`);
+    });
+  };
+
+  walk(ast.main || [], 0, 'main');
+  for (const [fnName, body] of Object.entries(ast.functions || {})) {
+    tokens.add(`fn:${fnName}`);
+    walk(body, 0, 'fn');
+  }
+  tokens.add(`blocks:${Math.round((ast.totalBlocks || 0) / 2) * 2}`);
+  return tokens;
+}
+
+function normalizeConceptSet(list?: string[]): Set<string> {
+  return new Set(
+    (list || [])
+      .map((s) => String(s || '').trim().toLowerCase())
+      .filter((s) => s.length > 0)
+  );
+}
+
 /**
- * Computes semantic & structural similarity between two challenges (0.0 to 1.0).
- * Flags pairs that share near-identical maps, mechanics, required blocks,
- * archetypes, and learning objectives even if a few tiles or IDs differ.
+ * Computes semantic, structural, and pedagogical similarity between two challenges (0.0 to 1.0)
+ * across all 10 educational and structural dimensions:
+ *   1. Learning objectives
+ *   2. Concepts introduced
+ *   3. Concepts reinforced
+ *   4. Required blocks
+ *   5. Challenge mechanics
+ *   6. Challenge structure
+ *   7. Problem-solving requirements
+ *   8. Student independence requirements
+ *   9. Expected solutions (reference AST structure)
+ *  10. Practical application
  */
 export function computeChallengeSimilarity(
   a: CodingLabLevelDefinition,
   b: CodingLabLevelDefinition
-): { score: number; reasons: string[] } {
+): {
+  score: number;
+  reasons: string[];
+  dimensions: ChallengeSimilarityDimensions;
+  classification: RepetitionClassification;
+} {
   const fpA = a.canonicalFingerprint || computeCanonicalGameplayFingerprint(a);
   const fpB = b.canonicalFingerprint || computeCanonicalGameplayFingerprint(b);
   if (fpA === fpB) {
-    return { score: 1, reasons: ['Identical canonical gameplay fingerprint'] };
+    return {
+      score: 1,
+      reasons: ['Identical canonical gameplay fingerprint'],
+      dimensions: {
+        learningObjective: 1,
+        conceptsIntroduced: 1,
+        conceptsReinforced: 1,
+        requiredBlocks: 1,
+        mechanics: 1,
+        structure: 1,
+        problemSolving: 1,
+        independence: 1,
+        expectedSolution: 1,
+        practicalApplication: 1,
+      },
+      classification: 'unnecessary_repetition',
+    };
   }
 
   const reasons: string[] = [];
   const gridSim = computeTileGridOverlap(a, b);
-  const reqSim = jaccardSet(
+  const reqExecSim = jaccardSet(
     new Set(a.requiredBlocksExecuted || []),
     new Set(b.requiredBlocksExecuted || [])
   );
   const allowedSim = jaccardSet(new Set(a.allowedBlocks || []), new Set(b.allowedBlocks || []));
+  const requiredBlocksDim = Number((reqExecSim * 0.65 + allowedSim * 0.35).toFixed(3));
   const mechSim = jaccardSet(extractMechanicSignature(a), extractMechanicSignature(b));
   const loSim = jaccardSet(tokenizeText(a.learningObjective), tokenizeText(b.learningObjective));
   const objSim = jaccardSet(tokenizeText(a.objective), tokenizeText(b.objective));
+
+  const conceptsIntroA = normalizeConceptSet(a.conceptsTaught?.length ? a.conceptsTaught : a.concepts);
+  const conceptsIntroB = normalizeConceptSet(b.conceptsTaught?.length ? b.conceptsTaught : b.concepts);
+  const conceptsIntroducedDim = jaccardSet(conceptsIntroA, conceptsIntroB);
+
+  const conceptsReinfA = normalizeConceptSet(a.conceptsReinforced);
+  const conceptsReinfB = normalizeConceptSet(b.conceptsReinforced);
+  const conceptsReinforcedDim =
+    conceptsReinfA.size === 0 && conceptsReinfB.size === 0
+      ? 0
+      : jaccardSet(conceptsReinfA, conceptsReinfB);
 
   const sameDimensions = a.gridWidth === b.gridWidth && a.gridHeight === b.gridHeight ? 1 : 0;
   const sameStartGoal =
@@ -287,26 +395,110 @@ export function computeChallengeSimilarity(
   const sameArchetype = a.archetype && b.archetype && a.archetype === b.archetype ? 1 : 0;
   const sameObjCount = (a.objects || []).length === (b.objects || []).length ? 1 : 0;
 
-  // Weighted composite favoring actual map & puzzle structure
+  const structureDim = Number(
+    (
+      gridSim * 0.54 +
+      sameStartGoal * 0.18 +
+      sameDimensions * 0.10 +
+      sameObjCount * 0.08 +
+      sameArchetype * 0.10
+    ).toFixed(3)
+  );
+
+  const sameFocus =
+    a.problemSolvingFocus && b.problemSolvingFocus
+      ? a.problemSolvingFocus === b.problemSolvingFocus
+        ? 1
+        : 0
+      : a.stageType === b.stageType
+        ? 0.7
+        : 0.2;
+  const sameStage = a.stageType === b.stageType ? 1 : 0;
+  const problemSolvingDim = Number((sameFocus * 0.65 + sameStage * 0.35).toFixed(3));
+
+  const indDiff = Math.abs(resolveLevelIndependenceRank(a) - resolveLevelIndependenceRank(b));
+  const hintDiff = Math.abs((a.hints || []).length - (b.hints || []).length);
+  const independenceDim = Number(
+    Math.max(0, 1 - indDiff * 0.35 - Math.min(2, hintDiff) * 0.15).toFixed(3)
+  );
+
+  const astA = extractAstStructureTokens(a.referenceSolutionAst);
+  const astB = extractAstStructureTokens(b.referenceSolutionAst);
+  const expectedSolutionDim =
+    astA.size > 0 && astB.size > 0
+      ? Number(jaccardSet(astA, astB).toFixed(3))
+      : requiredBlocksDim;
+
+  const appA = tokenizeText(a.practicalApplication || a.objective);
+  const appB = tokenizeText(b.practicalApplication || b.objective);
+  const practicalApplicationDim = Number(jaccardSet(appA, appB).toFixed(3));
+
+  const dimensions: ChallengeSimilarityDimensions = {
+    learningObjective: Number(loSim.toFixed(3)),
+    conceptsIntroduced: Number(conceptsIntroducedDim.toFixed(3)),
+    conceptsReinforced: Number(conceptsReinforcedDim.toFixed(3)),
+    requiredBlocks: requiredBlocksDim,
+    mechanics: Number(mechSim.toFixed(3)),
+    structure: structureDim,
+    problemSolving: problemSolvingDim,
+    independence: independenceDim,
+    expectedSolution: expectedSolutionDim,
+    practicalApplication: practicalApplicationDim,
+  };
+
+  // Weighted composite favoring actual puzzle structure, expected solution, mechanics, and pedagogical overlap
   const score =
-    gridSim * 0.34 +
-    sameStartGoal * 0.12 +
-    sameDimensions * 0.06 +
+    gridSim * 0.30 +
+    sameStartGoal * 0.10 +
+    sameDimensions * 0.05 +
     sameObjCount * 0.04 +
-    mechSim * 0.12 +
-    reqSim * 0.10 +
-    allowedSim * 0.07 +
-    sameArchetype * 0.07 +
-    loSim * 0.04 +
-    objSim * 0.04;
+    mechSim * 0.11 +
+    reqExecSim * 0.08 +
+    allowedSim * 0.06 +
+    sameArchetype * 0.06 +
+    expectedSolutionDim * 0.08 +
+    loSim * 0.05 +
+    practicalApplicationDim * 0.04 +
+    objSim * 0.03;
 
   if (gridSim >= 0.88) reasons.push(`Near-identical tile layout (${Math.round(gridSim * 100)}% overlap)`);
   if (sameStartGoal === 1 && sameDimensions === 1) reasons.push('Same dimensions, start, and goal coordinates');
   if (sameArchetype === 1) reasons.push(`Same challenge archetype (${a.archetype})`);
-  if (reqSim === 1 && (a.requiredBlocksExecuted?.length || 0) > 0) reasons.push('Identical required block set');
+  if (reqExecSim === 1 && (a.requiredBlocksExecuted?.length || 0) > 0) reasons.push('Identical required block set');
   if (loSim >= 0.85) reasons.push('Repeated learning objective phrasing');
+  if (expectedSolutionDim >= 0.90) reasons.push('Near-identical expected solution AST');
+  if (practicalApplicationDim >= 0.85 && a.practicalApplication && b.practicalApplication) {
+    reasons.push('Same practical application context');
+  }
 
-  return { score: Number(score.toFixed(3)), reasons };
+  const tierA = a.curriculumTier || resolveCurriculumTierForSlot(a.levelNumber);
+  const tierB = b.curriculumTier || resolveCurriculumTierForSlot(b.levelNumber);
+  const sharedReinforcement =
+    Array.from(conceptsIntroA).some((c) => conceptsReinfB.has(c)) ||
+    Array.from(conceptsIntroB).some((c) => conceptsReinfA.has(c));
+
+  let classification: RepetitionClassification = 'distinct';
+  if (
+    score >= DEFAULT_SIMILARITY_THRESHOLD ||
+    (structureDim >= 0.84 && mechSim >= 0.82 && expectedSolutionDim >= 0.86 && loSim >= 0.80)
+  ) {
+    classification = 'unnecessary_repetition';
+  } else if (
+    (tierA !== tierB || sharedReinforcement) &&
+    (conceptsIntroducedDim < 0.7 || practicalApplicationDim < 0.65 || independenceDim < 0.75) &&
+    structureDim < 0.78
+  ) {
+    classification = 'useful_transfer';
+  } else if (
+    a.worldNumber === b.worldNumber &&
+    tierA === tierB &&
+    (conceptsIntroducedDim >= 0.25 || mechSim >= 0.5) &&
+    structureDim < 0.78
+  ) {
+    classification = 'useful_reinforcement';
+  }
+
+  return { score: Number(score.toFixed(3)), reasons, dimensions, classification };
 }
 
 /**
@@ -327,16 +519,442 @@ export function findMostSimilarChallenges(
 }
 
 /**
+ * Performs a global curriculum repetition audit across chapters, tiers (Core Foundation vs Expedition vs Mastery),
+ * and worlds — distinguishing useful reinforcement and useful transfer from unnecessary repetition.
+ */
+export function runGlobalCurriculumRepetitionAudit(params: {
+  publishedLevels: CodingLabLevelDefinition[];
+  chapters?: CurriculumChapterDefinition[];
+  duplicateFingerprints: Array<{ fingerprint: string; levelIds: string[] }>;
+  similarityThreshold?: number;
+}): {
+  audit: GlobalRepetitionAuditReport;
+  crossScopeSimilarFlags: SimilarityFlag[];
+  progressionWarnings: string[];
+} {
+  const {
+    publishedLevels,
+    duplicateFingerprints,
+    similarityThreshold = DEFAULT_SIMILARITY_THRESHOLD,
+  } = params;
+
+  const presentWorlds = new Set(publishedLevels.map((l) => l.worldNumber));
+  const chapters = (params.chapters || CURRICULUM_CHAPTERS).filter((c) =>
+    presentWorlds.has(c.worldNumber)
+  );
+
+  const adjacentThreshold = Math.min(similarityThreshold, 0.82);
+  const crossTierThreshold = Math.min(similarityThreshold, CROSS_TIER_SIMILARITY_THRESHOLD);
+  const objectiveOverlapThreshold = CHAPTER_OBJECTIVE_OVERLAP_THRESHOLD;
+
+  const usefulReinforcement: GlobalRepetitionAuditFinding[] = [];
+  const usefulTransfer: GlobalRepetitionAuditFinding[] = [];
+  const unnecessaryRepetition: GlobalRepetitionAuditFinding[] = [];
+  const crossScopeSimilarFlags: SimilarityFlag[] = [];
+  const progressionWarnings: string[] = [];
+
+  let pairsScanned = 0;
+  let nearIdenticalCrossChapter = 0;
+  let repeatedChapterObjectives = 0;
+  let falseNewConceptClaims = 0;
+  let cosmeticMechanicRepeats = 0;
+  let shallowDifficultyBumps = 0;
+  let excessiveTierOverlap = 0;
+  let usefulReinforcementCount = 0;
+  let usefulTransferCount = 0;
+
+  // 1. Exact duplicate gameplay fingerprints across the entire curriculum
+  for (const dup of duplicateFingerprints) {
+    const matchingLevels = publishedLevels.filter((l) => dup.levelIds.includes(l.id));
+    unnecessaryRepetition.push({
+      kind: 'exact_duplicate_challenge',
+      classification: 'unnecessary_repetition',
+      worldNumber: matchingLevels[0]?.worldNumber || 1,
+      chapterIds: Array.from(new Set(matchingLevels.map((l) => l.chapterId || `w${l.worldNumber}-ch${l.chapterNumber || 1}`))),
+      levelIds: dup.levelIds,
+      score: 1,
+      diagnostic: `Exact duplicate gameplay fingerprint (${dup.fingerprint}) shared by ${dup.levelIds.join(', ')}.`,
+    });
+  }
+
+  // 2. Chapter-level global audit: repeated learning objectives & false new concept claims across tiers
+  const chaptersByWorld = new Map<number, CurriculumChapterDefinition[]>();
+  for (const ch of chapters) {
+    const arr = chaptersByWorld.get(ch.worldNumber) || [];
+    arr.push(ch);
+    chaptersByWorld.set(ch.worldNumber, arr);
+  }
+
+  for (const [worldNumber, wChapters] of chaptersByWorld.entries()) {
+    const ordered = [...wChapters].sort((a, b) => a.chapterNumber - b.chapterNumber);
+    const seenConceptsInWorld = new Map<string, string>(); // normalized concept -> chapterId where first introduced
+
+    for (let i = 0; i < ordered.length; i += 1) {
+      const ch = ordered[i];
+      // Check false new-concept claims against earlier chapters in the same world
+      for (const concept of ch.conceptsIntroduced || []) {
+        const norm = concept.trim().toLowerCase();
+        if (!norm) continue;
+        const firstChId = seenConceptsInWorld.get(norm);
+        if (firstChId && firstChId !== ch.id) {
+          falseNewConceptClaims += 1;
+          unnecessaryRepetition.push({
+            kind: 'false_new_concept_claim',
+            classification: 'unnecessary_repetition',
+            worldNumber,
+            chapterIds: [firstChId, ch.id],
+            levelIds: [],
+            diagnostic: `World ${worldNumber} chapter ${ch.id} (${ch.title}) claims to introduce "${concept}", which was already introduced in ${firstChId}.`,
+          });
+        } else {
+          seenConceptsInWorld.set(norm, ch.id);
+        }
+      }
+
+      // Documented cross-tier transfer / reinforcement recognition
+      if (ch.documentedReinforcementReason && (ch.conceptsReinforced?.length || 0) > 0) {
+        if (ch.curriculumTier === 'expedition' || ch.curriculumTier === 'mastery') {
+          usefulTransferCount += 1;
+          if (usefulTransfer.length < 40) {
+            usefulTransfer.push({
+              kind: 'useful_transfer',
+              classification: 'useful_transfer',
+              worldNumber,
+              chapterIds: [ch.id],
+              levelIds: [],
+              diagnostic: `${ch.id} (${ch.curriculumTier}): ${ch.documentedReinforcementReason}`,
+            });
+          }
+        } else {
+          usefulReinforcementCount += 1;
+          if (usefulReinforcement.length < 40) {
+            usefulReinforcement.push({
+              kind: 'useful_reinforcement',
+              classification: 'useful_reinforcement',
+              worldNumber,
+              chapterIds: [ch.id],
+              levelIds: [],
+              diagnostic: `${ch.id}: ${ch.documentedReinforcementReason}`,
+            });
+          }
+        }
+      }
+
+      // Pairwise chapter learning objective comparison within each world
+      for (let j = i + 1; j < ordered.length; j += 1) {
+        const other = ordered[j];
+        pairsScanned += 1;
+        const loA = ch.learningObjective.trim().toLowerCase();
+        const loB = other.learningObjective.trim().toLowerCase();
+        const overlap =
+          loA === loB ? 1 : jaccardSet(tokenizeText(ch.learningObjective), tokenizeText(other.learningObjective));
+        if (overlap >= objectiveOverlapThreshold) {
+          repeatedChapterObjectives += 1;
+          unnecessaryRepetition.push({
+            kind: 'repeated_learning_objective',
+            classification: 'unnecessary_repetition',
+            worldNumber,
+            chapterIds: [ch.id, other.id],
+            levelIds: [],
+            score: Number(overlap.toFixed(3)),
+            diagnostic: `World ${worldNumber} chapters ${ch.id} ("${ch.title}") and ${other.id} ("${other.title}") repeat nearly identical learning objectives (${Math.round(overlap * 100)}% overlap).`,
+          });
+        }
+      }
+    }
+  }
+
+  // 3. Tier progression audit per world (Core Foundation vs Expedition vs Mastery)
+  const tierProgressionByWorld: GlobalRepetitionAuditReport['tierProgressionByWorld'] = [];
+  const levelsByWorld = new Map<number, CodingLabLevelDefinition[]>();
+  for (const lvl of publishedLevels) {
+    const arr = levelsByWorld.get(lvl.worldNumber) || [];
+    arr.push(lvl);
+    levelsByWorld.set(lvl.worldNumber, arr);
+  }
+
+  for (const worldNumber of Array.from(presentWorlds).sort((a, b) => a - b)) {
+    const wLevels = levelsByWorld.get(worldNumber) || [];
+    const wChapters = chaptersByWorld.get(worldNumber) || [];
+    const core = wLevels.filter((l) => (l.curriculumTier || resolveCurriculumTierForSlot(l.levelNumber)) === 'core_foundation');
+    const exp = wLevels.filter((l) => (l.curriculumTier || resolveCurriculumTierForSlot(l.levelNumber)) === 'expedition');
+    const mast = wLevels.filter((l) => (l.curriculumTier || resolveCurriculumTierForSlot(l.levelNumber)) === 'mastery');
+
+    const avgScore = (list: CodingLabLevelDefinition[]) =>
+      list.length === 0
+        ? 0
+        : Number(
+            (
+              list.reduce((s, l) => s + (l.complexityScore ?? evaluateChallengeComplexity(l).score), 0) /
+              list.length
+            ).toFixed(2)
+          );
+    const avgInd = (list: CodingLabLevelDefinition[]) =>
+      list.length === 0
+        ? 0
+        : list.reduce(
+            (s, l) =>
+              s +
+              (l.complexity?.dimensions.independence ??
+                resolveLevelIndependenceRank(l) * 30),
+            0
+          ) / list.length;
+
+    const coreAvgComplexity = avgScore(core);
+    const expeditionAvgComplexity = avgScore(exp);
+    const masteryAvgComplexity = avgScore(mast);
+    const hasAllThreeTiers = core.length > 0 && exp.length > 0 && mast.length > 0;
+    const independenceAdvancesAcrossTiers = hasAllThreeTiers
+      ? avgInd(exp) > avgInd(core) && avgInd(mast) > avgInd(exp)
+      : true;
+
+    const distinctChapterObjectives = new Set(
+      wChapters.map((c) => c.learningObjective.trim().toLowerCase())
+    ).size;
+
+    const complexityAdvances = hasAllThreeTiers
+      ? expeditionAvgComplexity > coreAvgComplexity && masteryAvgComplexity > expeditionAvgComplexity
+      : true;
+
+    const passedTierDistinction =
+      (!hasAllThreeTiers || (complexityAdvances && independenceAdvancesAcrossTiers)) &&
+      distinctChapterObjectives === wChapters.length;
+
+    if (hasAllThreeTiers && !complexityAdvances) {
+      shallowDifficultyBumps += 1;
+      unnecessaryRepetition.push({
+        kind: 'shallow_difficulty_bump',
+        classification: 'unnecessary_repetition',
+        worldNumber,
+        chapterIds: wChapters.map((c) => c.id),
+        levelIds: [],
+        diagnostic: `World ${worldNumber} tier complexity does not advance cleanly across Core (${coreAvgComplexity}) -> Expedition (${expeditionAvgComplexity}) -> Mastery (${masteryAvgComplexity}).`,
+      });
+    }
+    if (hasAllThreeTiers && !independenceAdvancesAcrossTiers) {
+      excessiveTierOverlap += 1;
+      unnecessaryRepetition.push({
+        kind: 'tier_overlap',
+        classification: 'unnecessary_repetition',
+        worldNumber,
+        chapterIds: wChapters.map((c) => c.id),
+        levelIds: [],
+        diagnostic: `World ${worldNumber} student independence does not advance cleanly from Core Foundation to Expedition to Mastery.`,
+      });
+    }
+
+    // Verify 5-Act educational uniqueness when full world is present
+    if (wLevels.length >= 240) {
+      const acts = getActsForWorld(worldNumber);
+      const distinctActObjectives = new Set(
+        acts.map((a) => a.learningObjective.trim().toLowerCase())
+      ).size;
+      if (acts.length !== 5 || distinctActObjectives < 5) {
+        progressionWarnings.push(
+          `World ${worldNumber} Acts do not all have distinct educational learning objectives (${distinctActObjectives}/${acts.length}).`
+        );
+      }
+    }
+
+    tierProgressionByWorld.push({
+      worldNumber,
+      coreAvgComplexity,
+      expeditionAvgComplexity,
+      masteryAvgComplexity,
+      distinctChapterObjectives,
+      totalChapters: wChapters.length,
+      independenceAdvancesAcrossTiers,
+      passedTierDistinction,
+    });
+  }
+
+  // 4. Cross-tier level comparison within every world (Core slot k vs Expedition 100+k vs Mastery 200+k)
+  const seenPairKeys = new Set<string>();
+  const makePairKey = (idA: string, idB: string) => (idA < idB ? `${idA}|${idB}` : `${idB}|${idA}`);
+
+  const inspectCrossLevelPair = (
+    a: CodingLabLevelDefinition,
+    b: CodingLabLevelDefinition,
+    scope: 'cross_chapter' | 'cross_tier' | 'cross_world'
+  ) => {
+    const key = makePairKey(a.id, b.id);
+    if (seenPairKeys.has(key)) return;
+    seenPairKeys.add(key);
+    pairsScanned += 1;
+
+    const sim = computeChallengeSimilarity(a, b);
+    const threshold = scope === 'cross_tier' ? crossTierThreshold : similarityThreshold;
+
+    if (sim.score >= threshold) {
+      if (scope === 'cross_tier') {
+        excessiveTierOverlap += 1;
+      } else {
+        nearIdenticalCrossChapter += 1;
+      }
+      crossScopeSimilarFlags.push({
+        levelAId: a.id,
+        levelBId: b.id,
+        similarityScore: sim.score,
+        reasons: sim.reasons,
+        adjacent: false,
+        classification: 'unnecessary_repetition',
+        dimensions: sim.dimensions,
+        scope,
+      });
+      unnecessaryRepetition.push({
+        kind: scope === 'cross_tier' ? 'tier_overlap' : 'near_identical_challenge',
+        classification: 'unnecessary_repetition',
+        worldNumber: a.worldNumber,
+        chapterIds: [a.chapterId || `w${a.worldNumber}-ch${a.chapterNumber || 1}`, b.chapterId || `w${b.worldNumber}-ch${b.chapterNumber || 1}`],
+        levelIds: [a.id, b.id],
+        score: sim.score,
+        diagnostic: `${scope} overlap (${Math.round(sim.score * 100)}%) between ${a.id} and ${b.id}: ${sim.reasons.join('; ') || 'high structural & pedagogical overlap'}.`,
+      });
+    } else if (
+      sim.dimensions.structure >= 0.85 &&
+      sim.dimensions.mechanics >= 0.85 &&
+      sim.dimensions.expectedSolution >= 0.88 &&
+      sim.dimensions.learningObjective >= 0.80
+    ) {
+      cosmeticMechanicRepeats += 1;
+      unnecessaryRepetition.push({
+        kind: 'cosmetic_mechanic_repeat',
+        classification: 'unnecessary_repetition',
+        worldNumber: a.worldNumber,
+        chapterIds: [a.chapterId || `w${a.worldNumber}-ch${a.chapterNumber || 1}`, b.chapterId || `w${b.worldNumber}-ch${b.chapterNumber || 1}`],
+        levelIds: [a.id, b.id],
+        score: sim.score,
+        diagnostic: `Cosmetic mechanic repeat between ${a.id} and ${b.id} (structure=${Math.round(sim.dimensions.structure * 100)}%, solution=${Math.round(sim.dimensions.expectedSolution * 100)}%, objective=${Math.round(sim.dimensions.learningObjective * 100)}%).`,
+      });
+    } else if (sim.classification === 'useful_transfer') {
+      usefulTransferCount += 1;
+      if (usefulTransfer.length < 40) {
+        usefulTransfer.push({
+          kind: 'useful_transfer',
+          classification: 'useful_transfer',
+          worldNumber: a.worldNumber,
+          chapterIds: [a.chapterId || `w${a.worldNumber}-ch${a.chapterNumber || 1}`, b.chapterId || `w${b.worldNumber}-ch${b.chapterNumber || 1}`],
+          levelIds: [a.id, b.id],
+          score: sim.score,
+          diagnostic: `Useful transfer between ${a.id} and ${b.id}: advances application/independence while reinforcing shared foundations.`,
+        });
+      }
+    } else if (sim.classification === 'useful_reinforcement') {
+      usefulReinforcementCount += 1;
+      if (usefulReinforcement.length < 40) {
+        usefulReinforcement.push({
+          kind: 'useful_reinforcement',
+          classification: 'useful_reinforcement',
+          worldNumber: a.worldNumber,
+          chapterIds: [a.chapterId || `w${a.worldNumber}-ch${a.chapterNumber || 1}`, b.chapterId || `w${b.worldNumber}-ch${b.chapterNumber || 1}`],
+          levelIds: [a.id, b.id],
+          score: sim.score,
+          diagnostic: `Useful reinforcement between ${a.id} and ${b.id}: practises related concepts on structurally distinct layouts.`,
+        });
+      }
+    }
+  };
+
+  for (const [, wLevels] of levelsByWorld.entries()) {
+    const bySlot = new Map<number, CodingLabLevelDefinition>();
+    for (const lvl of wLevels) {
+      bySlot.set(lvl.levelNumber, lvl);
+    }
+    for (let slot = 1; slot <= 100; slot += 1) {
+      const c = bySlot.get(slot);
+      const e = bySlot.get(slot + 100);
+      const m = bySlot.get(slot + 200);
+      if (c && e) inspectCrossLevelPair(c, e, 'cross_tier');
+      if (e && m) inspectCrossLevelPair(e, m, 'cross_tier');
+      if (c && m) inspectCrossLevelPair(c, m, 'cross_tier');
+    }
+  }
+
+  // 5. Cross-chapter & cross-world indexed structural bucket scan across all published levels
+  const structuralBuckets = new Map<string, CodingLabLevelDefinition[]>();
+  for (const lvl of publishedLevels) {
+    const bucketKey = [
+      lvl.engineType || 'navigation',
+      `${lvl.gridWidth}x${lvl.gridHeight}`,
+      lvl.start.dir,
+      (lvl.objects || []).length,
+      lvl.archetype || 'custom',
+    ].join('|');
+    const arr = structuralBuckets.get(bucketKey) || [];
+    arr.push(lvl);
+    structuralBuckets.set(bucketKey, arr);
+  }
+
+  for (const [, bucket] of structuralBuckets.entries()) {
+    if (bucket.length < 2) continue;
+    // Compare cross-chapter and cross-world pairs inside each structural signature bucket
+    const maxWindow = Math.min(bucket.length, 36);
+    for (let i = 0; i < maxWindow; i += 1) {
+      const a = bucket[i];
+      for (let j = i + 1; j < maxWindow; j += 1) {
+        const b = bucket[j];
+        if (a.worldNumber === b.worldNumber && a.chapterId === b.chapterId) continue;
+        const scope =
+          a.worldNumber !== b.worldNumber
+            ? 'cross_world'
+            : (a.curriculumTier || resolveCurriculumTierForSlot(a.levelNumber)) !==
+                (b.curriculumTier || resolveCurriculumTierForSlot(b.levelNumber))
+              ? 'cross_tier'
+              : 'cross_chapter';
+        inspectCrossLevelPair(a, b, scope);
+      }
+    }
+  }
+
+  const passedGlobalRepetitionAudit =
+    unnecessaryRepetition.length === 0 &&
+    tierProgressionByWorld.every((t) => t.passedTierDistinction);
+
+  return {
+    audit: {
+      thresholds: {
+        adjacentSimilarity: adjacentThreshold,
+        intraChapterSimilarity: similarityThreshold,
+        crossChapterSimilarity: similarityThreshold,
+        crossTierSimilarity: crossTierThreshold,
+        learningObjectiveOverlap: objectiveOverlapThreshold,
+      },
+      totals: {
+        pairsScanned,
+        exactDuplicates: duplicateFingerprints.length,
+        nearIdenticalCrossChapter,
+        repeatedChapterObjectives,
+        falseNewConceptClaims,
+        cosmeticMechanicRepeats,
+        shallowDifficultyBumps,
+        excessiveTierOverlap,
+        usefulReinforcementCount,
+        usefulTransferCount,
+        unnecessaryRepetitionCount: unnecessaryRepetition.length,
+      },
+      tierProgressionByWorld,
+      usefulReinforcement,
+      usefulTransfer,
+      unnecessaryRepetition,
+      passedGlobalRepetitionAudit,
+    },
+    crossScopeSimilarFlags,
+    progressionWarnings,
+  };
+}
+
+/**
  * Runs full curriculum-level quality validation across a set of published levels:
  * - Zero duplicate canonical gameplay fingerprints
- * - Adjacent & intra-chapter semantic similarity scanning
+ * - Adjacent, intra-chapter, cross-chapter, cross-tier, and cross-world repetition auditing
  * - Solvability & reference AST verification
- * - Progression checks (world difficulty ramp, valid prerequisites, chapter coherence)
+ * - Progression checks (world difficulty ramp, tier distinction, valid prerequisites, chapter & Act coherence)
  */
 export function generateCurriculumQualityReport(params: {
   curriculumVersion: string;
   publishedLevels: CodingLabLevelDefinition[];
   capacity: CurriculumCapacitySummary;
+  chapters?: CurriculumChapterDefinition[];
   similarityThreshold?: number;
   runFullSolvability?: boolean;
 }): CurriculumQualityReport {
@@ -344,6 +962,7 @@ export function generateCurriculumQualityReport(params: {
     curriculumVersion,
     publishedLevels,
     capacity,
+    chapters,
     similarityThreshold = DEFAULT_SIMILARITY_THRESHOLD,
     runFullSolvability = true,
   } = params;
@@ -466,11 +1085,29 @@ export function generateCurriculumQualityReport(params: {
             similarityScore: sim.score,
             reasons: sim.reasons,
             adjacent,
+            classification: sim.classification,
+            dimensions: sim.dimensions,
+            scope: 'intra_chapter',
           });
         }
       }
     }
   }
+
+  // Run Global Repetition Audit (cross-chapter, cross-tier, cross-world, chapters & Acts)
+  const {
+    audit: globalRepetitionAudit,
+    crossScopeSimilarFlags,
+    progressionWarnings: auditWarnings,
+  } = runGlobalCurriculumRepetitionAudit({
+    publishedLevels,
+    chapters,
+    duplicateFingerprints,
+    similarityThreshold,
+  });
+
+  flaggedSimilarPairs.push(...crossScopeSimilarFlags);
+  progressionWarnings.push(...auditWarnings);
 
   // Verify overall difficulty progression across worlds (World 1 average < World 5 < World 10)
   const worldAvg = new Map<number, number>();
@@ -483,10 +1120,10 @@ export function generateCurriculumQualityReport(params: {
     worldAvg.set(w, Number(avg.toFixed(1)));
   }
 
-  if ((worldAvg.get(1) ?? 0) >= (worldAvg.get(5) ?? 100)) {
+  if (worldAvg.has(1) && worldAvg.has(5) && (worldAvg.get(1) ?? 0) >= (worldAvg.get(5) ?? 100)) {
     progressionWarnings.push('World 5 average complexity is not higher than World 1.');
   }
-  if ((worldAvg.get(5) ?? 0) >= (worldAvg.get(10) ?? 100)) {
+  if (worldAvg.has(5) && worldAvg.has(10) && (worldAvg.get(5) ?? 0) >= (worldAvg.get(10) ?? 100)) {
     progressionWarnings.push('World 10 average complexity is not higher than World 5.');
   }
 
@@ -494,7 +1131,8 @@ export function generateCurriculumQualityReport(params: {
     duplicateFingerprints.length === 0 &&
     invalidChallenges.length === 0 &&
     unsolvableChallenges.length === 0 &&
-    flaggedSimilarPairs.length === 0;
+    flaggedSimilarPairs.length === 0 &&
+    globalRepetitionAudit.passedGlobalRepetitionAudit;
 
   return {
     curriculumVersion,
@@ -507,6 +1145,7 @@ export function generateCurriculumQualityReport(params: {
     unsolvableChallenges,
     progressionWarnings,
     tierDistribution,
+    globalRepetitionAudit,
     passedAllQualityGates,
   };
 }

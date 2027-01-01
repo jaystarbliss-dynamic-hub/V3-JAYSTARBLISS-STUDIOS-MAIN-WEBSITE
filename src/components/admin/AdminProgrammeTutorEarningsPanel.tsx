@@ -9,8 +9,10 @@ import {
   Layers,
   Loader2,
   Percent,
+  Plus,
   RotateCcw,
   ShieldAlert,
+  Trash2,
   UserCheck,
   Users,
   X,
@@ -18,6 +20,22 @@ import {
 import { normalizeProgrammeTutorAssignmentsClient } from '../../lib/programHierarchy';
 import { billingPost } from '../../lib/billing';
 import { useToast } from '../../contexts/ToastContext';
+import {
+  formatAssignedTutorsDisplay,
+  normalizeEnrolmentTutorEntries,
+  normalizeTutorPayoutBasis,
+  resolveEffectiveTutorPayoutRate,
+  type EnrolmentTutorEntry,
+  type TutorPayoutBasis,
+} from '../../../api/_lib/programme-tutor-earnings-core';
+
+interface ReviewTutorRowDraft {
+  tutorId: string;
+  payoutBasis: TutorPayoutBasis;
+  payoutRate: string;
+  payoutPercentage: string;
+  roleLabel: string;
+}
 
 interface AdminProgrammeTutorEarningsPanelProps {
   programmeTutorEarnings: any[];
@@ -89,13 +107,14 @@ export const AdminProgrammeTutorEarningsPanel: React.FC<
   const [modelFilter, setModelFilter] = useState<'ALL' | 'PUBLIC_GROUP' | 'PRIVATE_MENTORSHIP'>('ALL');
   const [selectedTutorId, setSelectedTutorId] = useState<string>('ALL');
 
-  // Inline review/reallocation modal state
+  // Inline review/reallocation modal state (supports single or multi-tutor split via Fixed ₦ or % of Fee)
   const [reviewTarget, setReviewTarget] = useState<any | null>(null);
   const [reviewDeliveryType, setReviewDeliveryType] = useState<'PRIVATE_MENTORSHIP' | 'PUBLIC_GROUP'>(
     'PRIVATE_MENTORSHIP'
   );
-  const [reviewTutorId, setReviewTutorId] = useState('');
-  const [reviewPayoutRate, setReviewPayoutRate] = useState('');
+  const [reviewTutorRows, setReviewTutorRows] = useState<ReviewTutorRowDraft[]>([
+    { tutorId: '', payoutBasis: 'FIXED_AMOUNT', payoutRate: '', payoutPercentage: '', roleLabel: '' },
+  ]);
   const [reviewBillingCycle, setReviewBillingCycle] = useState('monthly');
   const [reviewReason, setReviewReason] = useState(
     'Assigned private mentorship tutor and reallocated held funds'
@@ -352,6 +371,71 @@ export const AdminProgrammeTutorEarningsPanel: React.FC<
     });
   }, [programmeTutorEarnings, statusFilter, modelFilter, selectedTutorId]);
 
+  const reviewBasePaymentAmount = Math.max(
+    0,
+    Number(reviewTarget?.baseAmount ?? reviewTarget?.amount ?? 0)
+  );
+
+  const resolvedReviewAssignments = useMemo<EnrolmentTutorEntry[]>(() => {
+    const seen = new Set<string>();
+    const list: EnrolmentTutorEntry[] = [];
+    for (const row of reviewTutorRows) {
+      const tid = row.tutorId.trim();
+      if (!tid || seen.has(tid)) continue;
+      seen.add(tid);
+      const matched = staff.find((s: any) => String(s.id) === tid);
+      const basis = normalizeTutorPayoutBasis(row.payoutBasis);
+      const pctNum = Number(row.payoutPercentage || 0);
+      const rateNum = Number(row.payoutRate || 0);
+      const resolvedRate = resolveEffectiveTutorPayoutRate(
+        {
+          payoutBasis: basis,
+          payoutPercentage: basis === 'PERCENTAGE_OF_PROGRAMME_FEE' && Number.isFinite(pctNum) ? pctNum : null,
+          payoutRate: Number.isFinite(rateNum) && rateNum > 0 ? rateNum : 0,
+        },
+        reviewBasePaymentAmount
+      );
+      const role = row.roleLabel.trim();
+      list.push({
+        tutorId: tid,
+        tutorName: matched?.name || matched?.displayName || matched?.email || 'Faculty Tutor',
+        tutorEmail: matched?.email || '',
+        payoutRate: resolvedRate,
+        payoutBasis: basis,
+        ...(basis === 'PERCENTAGE_OF_PROGRAMME_FEE' && Number.isFinite(pctNum) && pctNum > 0
+          ? { payoutPercentage: Math.round(Math.min(100, Math.max(0, pctNum)) * 100) / 100 }
+          : {}),
+        ...(role ? { roleLabel: role } : {}),
+      });
+    }
+    return list;
+  }, [reviewTutorRows, staff, reviewBasePaymentAmount]);
+
+  const combinedReviewPayout = useMemo(
+    () => Math.round(resolvedReviewAssignments.reduce((sum, item) => sum + (item.payoutRate || 0), 0) * 100) / 100,
+    [resolvedReviewAssignments]
+  );
+
+  const updateReviewTutorRow = (index: number, patch: Partial<ReviewTutorRowDraft>) => {
+    setReviewTutorRows((prev) => prev.map((row, idx) => (idx === index ? { ...row, ...patch } : row)));
+  };
+
+  const addReviewTutorRow = () => {
+    setReviewTutorRows((prev) => [
+      ...prev,
+      { tutorId: '', payoutBasis: 'FIXED_AMOUNT', payoutRate: '', payoutPercentage: '', roleLabel: '' },
+    ]);
+  };
+
+  const removeReviewTutorRow = (index: number) => {
+    setReviewTutorRows((prev) => {
+      if (prev.length <= 1) {
+        return [{ tutorId: '', payoutBasis: 'FIXED_AMOUNT', payoutRate: '', payoutPercentage: '', roleLabel: '' }];
+      }
+      return prev.filter((_, idx) => idx !== index);
+    });
+  };
+
   const openReviewModal = (payment: any) => {
     setReviewTarget(payment);
     const inferredMode =
@@ -360,9 +444,36 @@ export const AdminProgrammeTutorEarningsPanel: React.FC<
         ? 'PUBLIC_GROUP'
         : 'PRIVATE_MENTORSHIP';
     setReviewDeliveryType(inferredMode);
-    setReviewTutorId(String(payment.tutorId || ''));
-    setReviewPayoutRate(
-      Number(payment.tutorPayoutRate || 0) > 0 ? String(Number(payment.tutorPayoutRate)) : ''
+    const baseAmt = Math.max(0, Number(payment.baseAmount ?? payment.amount ?? 0));
+    const hydrated = normalizeEnrolmentTutorEntries(
+      payment.privateTutorAssignments || payment.tutorAssignments,
+      payment.tutorId
+        ? {
+            tutorId: String(payment.tutorId),
+            tutorName: payment.tutorName || '',
+            payoutRate: Number(payment.tutorPayoutRate || 0),
+          }
+        : null,
+      baseAmt
+    );
+    setReviewTutorRows(
+      hydrated.length > 0
+        ? hydrated.map((entry) => {
+            const basis = normalizeTutorPayoutBasis(entry.payoutBasis);
+            return {
+              tutorId: entry.tutorId,
+              payoutBasis: basis,
+              payoutRate: entry.payoutRate > 0 ? String(entry.payoutRate) : '',
+              payoutPercentage:
+                basis === 'PERCENTAGE_OF_PROGRAMME_FEE' &&
+                typeof entry.payoutPercentage === 'number' &&
+                entry.payoutPercentage > 0
+                  ? String(entry.payoutPercentage)
+                  : '',
+              roleLabel: entry.roleLabel || '',
+            };
+          })
+        : [{ tutorId: '', payoutBasis: 'FIXED_AMOUNT', payoutRate: '', payoutPercentage: '', roleLabel: '' }]
     );
     setReviewBillingCycle(String(payment.billingCycle || payment.cycle || 'monthly'));
     setReviewReason(
@@ -374,16 +485,30 @@ export const AdminProgrammeTutorEarningsPanel: React.FC<
 
   const handleResolveReview = async () => {
     if (!reviewTarget) return;
-    const selectedTutor = staff.find((s: any) => String(s.id) === reviewTutorId);
-    const parsedRate = Number(reviewPayoutRate || 0);
 
     if (reviewDeliveryType === 'PRIVATE_MENTORSHIP') {
-      if (!reviewTutorId) {
-        toast('Select a tutor to assign for this private mentorship payment.', 'error');
+      if (resolvedReviewAssignments.length === 0) {
+        toast('Select at least one tutor to assign for this private mentorship payment.', 'error');
         return;
       }
-      if (!Number.isFinite(parsedRate) || parsedRate <= 0) {
-        toast('Enter a valid positive fixed payout rate (₦ / billing cycle).', 'error');
+      for (const row of reviewTutorRows) {
+        if (!row.tutorId.trim()) continue;
+        if (row.payoutBasis === 'PERCENTAGE_OF_PROGRAMME_FEE') {
+          const pct = Number(row.payoutPercentage || 0);
+          if (!Number.isFinite(pct) || pct <= 0 || pct > 100) {
+            toast('Enter a valid percentage share between 0.01% and 100% for each tutor.', 'error');
+            return;
+          }
+        } else {
+          const rate = Number(row.payoutRate || 0);
+          if (!Number.isFinite(rate) || rate <= 0) {
+            toast('Enter a valid positive payout rate (₦ / billing cycle) for each tutor.', 'error');
+            return;
+          }
+        }
+      }
+      if (combinedReviewPayout <= 0) {
+        toast('Combined tutor payout must be greater than ₦0.', 'error');
         return;
       }
     }
@@ -399,27 +524,35 @@ export const AdminProgrammeTutorEarningsPanel: React.FC<
         reviewTarget.studentId || reviewTarget.childId || reviewTarget.userId || ''
       ).trim();
       const programId = String(reviewTarget.programId || reviewTarget.planId || '').trim();
-      const programmeEnrollmentId = String(reviewTarget.programmeEnrollmentId || '').trim();
+      let programmeEnrollmentId = String(reviewTarget.programmeEnrollmentId || '').trim();
+      const primaryTutor = resolvedReviewAssignments[0] || null;
+      const joinedNames = formatAssignedTutorsDisplay(resolvedReviewAssignments);
 
-      // 1. Persist programme-specific tutor assignment on enrolment first (when identifiers exist)
+      // 1. Persist programme-specific tutor assignment(s) on enrolment first (when identifiers exist)
       if ((studentId && programId) || programmeEnrollmentId) {
-        await billingPost('billing-admin', {
+        const assignRes = await billingPost<any>('billing-admin', {
           action: 'update_programme_tutor_assignment',
           studentId: studentId || undefined,
           programId: programId || undefined,
+          programTitle: reviewTarget.programTitle || reviewTarget.planName || undefined,
           programmeEnrollmentId: programmeEnrollmentId || undefined,
           deliveryType: reviewDeliveryType,
-          tutorId: reviewDeliveryType === 'PRIVATE_MENTORSHIP' ? reviewTutorId : null,
-          tutorName:
-            reviewDeliveryType === 'PRIVATE_MENTORSHIP'
-              ? selectedTutor?.name || selectedTutor?.displayName || 'Faculty Tutor'
-              : null,
-          tutorEmail:
-            reviewDeliveryType === 'PRIVATE_MENTORSHIP' ? selectedTutor?.email || '' : '',
-          tutorPayoutRate: reviewDeliveryType === 'PRIVATE_MENTORSHIP' ? parsedRate : 0,
+          tutorId: reviewDeliveryType === 'PRIVATE_MENTORSHIP' ? primaryTutor?.tutorId || null : null,
+          tutorName: reviewDeliveryType === 'PRIVATE_MENTORSHIP' ? joinedNames || null : null,
+          tutorEmail: reviewDeliveryType === 'PRIVATE_MENTORSHIP' ? primaryTutor?.tutorEmail || '' : '',
+          tutorPayoutRate: reviewDeliveryType === 'PRIVATE_MENTORSHIP' ? combinedReviewPayout : 0,
+          programmeAgreedFee: reviewBasePaymentAmount,
+          tutorAssignments: reviewDeliveryType === 'PRIVATE_MENTORSHIP' ? resolvedReviewAssignments : [],
           billingCycle: reviewBillingCycle,
           notes: reviewReason.trim(),
         });
+        if (assignRes?.error) {
+          toast(assignRes.error, 'error');
+          return;
+        }
+        if (assignRes?.programmeEnrollmentId) {
+          programmeEnrollmentId = String(assignRes.programmeEnrollmentId).trim();
+        }
       }
 
       // 2. Execute audited reallocation on the held payment
@@ -431,12 +564,9 @@ export const AdminProgrammeTutorEarningsPanel: React.FC<
         programId: programId || undefined,
         studentId: studentId || undefined,
         deliveryType: reviewDeliveryType,
-        tutorId: reviewDeliveryType === 'PRIVATE_MENTORSHIP' ? reviewTutorId : undefined,
-        tutorName:
-          reviewDeliveryType === 'PRIVATE_MENTORSHIP'
-            ? selectedTutor?.name || selectedTutor?.displayName || undefined
-            : undefined,
-        tutorPayoutRate: reviewDeliveryType === 'PRIVATE_MENTORSHIP' ? parsedRate : undefined,
+        tutorId: reviewDeliveryType === 'PRIVATE_MENTORSHIP' ? primaryTutor?.tutorId : undefined,
+        tutorName: reviewDeliveryType === 'PRIVATE_MENTORSHIP' ? joinedNames || undefined : undefined,
+        tutorPayoutRate: reviewDeliveryType === 'PRIVATE_MENTORSHIP' ? combinedReviewPayout : undefined,
         reason: reviewReason.trim(),
       });
 
@@ -448,7 +578,7 @@ export const AdminProgrammeTutorEarningsPanel: React.FC<
       toast(
         res?.status === 'REQUIRES_ADMIN_REVIEW'
           ? 'Payment still requires configuration before funds can be released.'
-          : 'Tutor assigned and held earnings reallocated cleanly.',
+          : 'Tutor payout(s) assigned and held earnings reallocated cleanly.',
         res?.status === 'REQUIRES_ADMIN_REVIEW' ? 'error' : 'success'
       );
       setReviewTarget(null);
@@ -886,14 +1016,23 @@ export const AdminProgrammeTutorEarningsPanel: React.FC<
                         </td>
                         <td className="p-3 text-right font-mono font-bold text-[#B91C1C] whitespace-nowrap">
                           {isPrivate
-                            ? `${formatNaira(
-                                Number(
+                            ? (() => {
+                                const rateNum = Number(
                                   rec.configuredPayoutRate ??
                                     rec.tutorPayoutRate ??
                                     rec.earningAmount ??
                                     0
-                                )
-                              )}${cycleLabel}`
+                                );
+                                const pctNum = Number(rec.percentage ?? rec.payoutPercentage ?? 0);
+                                const isPctPrivate =
+                                  (String(rec.payoutMethod || '').toUpperCase() === 'PERCENTAGE' ||
+                                    String(rec.payoutBasis || '').toUpperCase() ===
+                                      'PERCENTAGE_OF_PROGRAMME_FEE') &&
+                                  pctNum > 0;
+                                return isPctPrivate
+                                  ? `${pctNum}% · ${formatNaira(rateNum)}${cycleLabel}`
+                                  : `${formatNaira(rateNum)}${cycleLabel}`;
+                              })()
                             : `${Number(rec.percentage || 0)}%`}
                         </td>
                         <td
@@ -943,8 +1082,8 @@ export const AdminProgrammeTutorEarningsPanel: React.FC<
       {/* Assign Tutor & Reallocate Modal for Held Review Payments */}
       {reviewTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+          <div className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800 shrink-0">
               <div>
                 <h3 className="text-sm font-black text-slate-900 dark:text-white">
                   Assign Tutor &amp; Reallocate Payment
@@ -952,7 +1091,7 @@ export const AdminProgrammeTutorEarningsPanel: React.FC<
                 <p className="text-[11px] text-slate-500 mt-0.5">
                   {reviewTarget.studentName || reviewTarget.accountName || 'Student'} ·{' '}
                   {reviewTarget.programTitle || reviewTarget.planName || 'Programme'} (
-                  {formatNaira(Number(reviewTarget.baseAmount ?? reviewTarget.amount ?? 0))})
+                  {formatNaira(reviewBasePaymentAmount)})
                 </p>
               </div>
               <button
@@ -964,7 +1103,7 @@ export const AdminProgrammeTutorEarningsPanel: React.FC<
               </button>
             </div>
 
-            <div className="p-5 space-y-4 text-xs">
+            <div className="p-5 space-y-4 text-xs overflow-y-auto">
               <div>
                 <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1.5">
                   Delivery &amp; Allocation Model
@@ -979,7 +1118,7 @@ export const AdminProgrammeTutorEarningsPanel: React.FC<
                         : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
                     }`}
                   >
-                    Private 1-on-1 (₦/cycle)
+                    Private 1-on-1 (₦ or % of fee)
                   </button>
                   <button
                     type="button"
@@ -996,57 +1135,224 @@ export const AdminProgrammeTutorEarningsPanel: React.FC<
               </div>
 
               {reviewDeliveryType === 'PRIVATE_MENTORSHIP' ? (
-                <>
-                  <div>
-                    <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Assigned Private Mentorship Tutor *
-                    </label>
-                    <select
-                      value={reviewTutorId}
-                      onChange={(e) => setReviewTutorId(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-bold text-slate-800 dark:text-slate-200">
+                        Programme Tutor Payout Split ({reviewTutorRows.length})
+                      </span>
+                      <p className="text-[11px] text-slate-500">
+                        Assign one tutor or split this programme&apos;s fee across co-tutors using fixed ₦ or % of the parent&apos;s payment.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={addReviewTutorRow}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
                     >
-                      <option value="">Select tutor...</option>
-                      {staff.map((t: any) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name || t.displayName || t.email || t.id}
-                        </option>
-                      ))}
-                    </select>
+                      <Plus size={12} />
+                      <span>Add Another Tutor</span>
+                    </button>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                        Tutor Payout (₦ / cycle) *
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        step={500}
-                        value={reviewPayoutRate}
-                        onChange={(e) => setReviewPayoutRate(e.target.value)}
-                        placeholder="e.g. 25000"
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-slate-900 dark:text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                        Billing Cycle
-                      </label>
-                      <select
-                        value={reviewBillingCycle}
-                        onChange={(e) => setReviewBillingCycle(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
-                      >
-                        <option value="monthly">Monthly</option>
-                        <option value="termly">Termly</option>
-                        <option value="quarterly">Quarterly</option>
-                        <option value="annual">Annual</option>
-                      </select>
-                    </div>
+                  <div className="space-y-2.5">
+                    {reviewTutorRows.map((row, idx) => {
+                      const isPct = row.payoutBasis === 'PERCENTAGE_OF_PROGRAMME_FEE';
+                      const pctNum = Number(row.payoutPercentage || 0);
+                      const rateNum = Number(row.payoutRate || 0);
+                      const computedNaira = isPct
+                        ? Math.round(reviewBasePaymentAmount * (Math.min(100, Math.max(0, pctNum)) / 100) * 100) / 100
+                        : Math.max(0, rateNum);
+                      const computedPct =
+                        reviewBasePaymentAmount > 0
+                          ? Math.round((computedNaira / reviewBasePaymentAmount) * 10000) / 100
+                          : 0;
+                      const otherSelected = new Set(
+                        reviewTutorRows
+                          .filter((_, i) => i !== idx)
+                          .map((r) => r.tutorId.trim())
+                          .filter(Boolean)
+                      );
+
+                      return (
+                        <div
+                          key={idx}
+                          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2.5"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                              {idx === 0 ? 'Tutor 1 — Lead Tutor' : `Tutor ${idx + 1} — Co-Tutor`}
+                            </span>
+                            {(reviewTutorRows.length > 1 || row.tutorId) && (
+                              <button
+                                type="button"
+                                onClick={() => removeReviewTutorRow(idx)}
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-[#B91C1C] cursor-pointer"
+                              >
+                                <Trash2 size={11} />
+                                <span>Remove</span>
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                                Tutor *
+                              </label>
+                              <select
+                                value={row.tutorId}
+                                onChange={(e) => updateReviewTutorRow(idx, { tutorId: e.target.value })}
+                                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                              >
+                                <option value="">Select tutor...</option>
+                                {staff.map((t: any) => (
+                                  <option
+                                    key={t.id}
+                                    value={t.id}
+                                    disabled={otherSelected.has(String(t.id))}
+                                  >
+                                    {t.name || t.displayName || t.email || t.id}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                                Payout Basis
+                              </label>
+                              <select
+                                value={row.payoutBasis}
+                                onChange={(e) => {
+                                  const nextBasis = e.target.value as TutorPayoutBasis;
+                                  if (nextBasis === 'PERCENTAGE_OF_PROGRAMME_FEE') {
+                                    const derivedPct =
+                                      reviewBasePaymentAmount > 0 && rateNum > 0
+                                        ? String(Math.round((rateNum / reviewBasePaymentAmount) * 10000) / 100)
+                                        : row.payoutPercentage;
+                                    updateReviewTutorRow(idx, {
+                                      payoutBasis: nextBasis,
+                                      payoutPercentage: derivedPct,
+                                    });
+                                  } else {
+                                    updateReviewTutorRow(idx, {
+                                      payoutBasis: nextBasis,
+                                      payoutRate: computedNaira > 0 ? String(computedNaira) : row.payoutRate,
+                                    });
+                                  }
+                                }}
+                                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                              >
+                                <option value="FIXED_AMOUNT">Fixed ₦ / cycle</option>
+                                <option value="PERCENTAGE_OF_PROGRAMME_FEE">% of Parent Fee</option>
+                              </select>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                                {isPct ? 'Share (% of Paid Fee) *' : 'Payout Rate (₦ / cycle) *'}
+                              </label>
+                              {isPct ? (
+                                <input
+                                  type="number"
+                                  min={0.01}
+                                  max={100}
+                                  step={0.5}
+                                  value={row.payoutPercentage}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    const num = Number(val || 0);
+                                    const synced =
+                                      reviewBasePaymentAmount > 0 && Number.isFinite(num) && num >= 0
+                                        ? String(Math.round(reviewBasePaymentAmount * (Math.min(100, num) / 100) * 100) / 100)
+                                        : '';
+                                    updateReviewTutorRow(idx, {
+                                      payoutPercentage: val,
+                                      payoutRate: synced,
+                                    });
+                                  }}
+                                  placeholder="e.g. 40"
+                                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-slate-900 dark:text-white"
+                                />
+                              ) : (
+                                <input
+                                  type="number"
+                                  min={1}
+                                  step={500}
+                                  value={row.payoutRate}
+                                  onChange={(e) => updateReviewTutorRow(idx, { payoutRate: e.target.value })}
+                                  placeholder="e.g. 25000"
+                                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-slate-900 dark:text-white"
+                                />
+                              )}
+                              {row.tutorId && computedNaira > 0 && (
+                                <p className="text-[10px] text-slate-500 mt-1 font-mono">
+                                  {isPct
+                                    ? `= ${formatNaira(computedNaira)} of ${formatNaira(reviewBasePaymentAmount)}`
+                                    : reviewBasePaymentAmount > 0
+                                      ? `${computedPct}% of ${formatNaira(reviewBasePaymentAmount)}`
+                                      : ''}
+                                </p>
+                              )}
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                                Role / Focus (Optional)
+                              </label>
+                              <input
+                                type="text"
+                                value={row.roleLabel}
+                                onChange={(e) => updateReviewTutorRow(idx, { roleLabel: e.target.value })}
+                                placeholder="e.g. Lead / Practical"
+                                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
-                </>
+
+                  {/* Live Split Economics Summary */}
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="text-slate-600 dark:text-slate-400">
+                      Parent Paid: <strong className="font-mono text-slate-900 dark:text-white">{formatNaira(reviewBasePaymentAmount)}</strong>
+                    </span>
+                    <span className="text-slate-600 dark:text-slate-400">
+                      Tutors Total: <strong className="font-mono text-slate-900 dark:text-white">{formatNaira(combinedReviewPayout)}</strong>
+                    </span>
+                    <span
+                      className={
+                        combinedReviewPayout > reviewBasePaymentAmount
+                          ? 'font-bold text-[#B91C1C]'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }
+                    >
+                      Platform Retains:{' '}
+                      <strong className="font-mono">
+                        {formatNaira(Math.max(0, reviewBasePaymentAmount - combinedReviewPayout))}
+                      </strong>
+                    </span>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Billing Cycle
+                    </label>
+                    <select
+                      value={reviewBillingCycle}
+                      onChange={(e) => setReviewBillingCycle(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                    >
+                      <option value="monthly">Monthly</option>
+                      <option value="termly">Termly</option>
+                      <option value="quarterly">Quarterly</option>
+                      <option value="annual">Annual</option>
+                    </select>
+                  </div>
+                </div>
               ) : (
                 <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3 text-slate-600 dark:text-slate-300">
                   Public Group mode distributes this payment using the programme&apos;s configured percentage splits in <strong>Programs &amp; Courses</strong>.

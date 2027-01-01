@@ -338,6 +338,7 @@ export interface RetrySafeTemplateData {
   title: string;
   previewText?: string;
   eyebrow?: string;
+  priority?: "normal" | "high" | "urgent";
   layoutVariant?: EmailLayoutVariant;
   heroImageUrl?: string;
   heroImageAlt?: string;
@@ -423,6 +424,7 @@ export interface BrandedEmailTemplateParams {
   title: string;
   previewText?: string;
   eyebrow?: string;
+  priority?: "normal" | "high" | "urgent";
   layoutVariant?: EmailLayoutVariant;
   heroImageUrl?: string;
   heroImageAlt?: string;
@@ -502,6 +504,7 @@ export function buildBrandedEmailHtml(params: BrandedEmailTemplateParams): strin
     title: params.title,
     previewText: params.previewText,
     eyebrow: params.eyebrow,
+    priority: params.priority,
     layoutVariant: params.layoutVariant || "editorial_hero",
     heroImageUrl: params.heroImageUrl,
     heroImageAlt: params.heroImageAlt,
@@ -530,6 +533,7 @@ export function buildPlainTextEmail(params: BrandedEmailTemplateParams): string 
     title: params.title,
     previewText: params.previewText,
     eyebrow: params.eyebrow,
+    priority: params.priority,
     layoutVariant: params.layoutVariant,
     greeting: params.greeting,
     messageLines: params.messageLines,
@@ -2569,6 +2573,7 @@ export async function sendActionableNotificationEmail(params: ActionableEmailPar
   const category = resolveEmailCategory(params.category);
   const templateParams: BrandedEmailTemplateParams = {
     title: params.title,
+    priority: params.priority,
     previewText: params.message.slice(0, 120),
     greeting: params.recipientName ? `Hello ${params.recipientName},` : "Hello,",
     messageLines: params.message.split(/\n+/).filter((l) => l.trim().length > 0),

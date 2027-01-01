@@ -845,6 +845,7 @@ export function createAdminNotificationsDispatchHandler(deps: AdminDispatchDeps 
             const templateParams = {
               title: interpolateTemplateTokens(title, tokenCtx),
               eyebrow: effectiveEyebrow,
+              priority,
               layoutVariant: effectiveLayout,
               heroImageUrl: effectiveHeroUrl,
               heroImageAlt: effectiveHeroAlt,
@@ -853,14 +854,6 @@ export function createAdminNotificationsDispatchHandler(deps: AdminDispatchDeps 
                 requestedPreviewText || personalizedParagraphs[0]?.slice(0, 120) || title,
               greeting: greetingText,
               messageLines: personalizedParagraphs,
-              highlightBox: {
-                title: "Notice Details",
-                items: [
-                  { label: "Audience", value: resolved.audienceLabel },
-                  { label: "Priority", value: priority.toUpperCase() },
-                  { label: "Sent By", value: callerName },
-                ],
-              },
               secondaryNote: requestedSecondaryNote || resolvedTemplate?.secondaryNote,
               cta: {
                 text: linkText || resolvedTemplate?.ctaText || "Open Jaystarbliss Portal",
