@@ -1,9 +1,13 @@
-import React, { useMemo, useRef } from 'react';
-import { useFrame, useThree } from '@react-three/fiber';
-import * as THREE from 'three';
+import React, { useEffect, useMemo } from 'react';
 import type { CodingLabLevelDefinition } from '../../../../../api/_lib/coding-lab-game/types';
 import type { WorldVisualTheme3D } from './worldThemes';
-import { getCachedPbrMaps, type SurfaceTextureKind } from './proceduralTextures';
+import {
+  buildVoxelVolumeGeometries,
+  getCachedVoxelAtlasTexture,
+  getCachedVoxelCodeMaterial,
+  type VoxelBlockId,
+  type VoxelEntry,
+} from './proceduralTextures';
 
 interface WorldStageSurface3DProps {
   level: CodingLabLevelDefinition;
@@ -15,603 +19,542 @@ interface WorldStageSurface3DProps {
 }
 
 /**
- * Photorealistic PBR 3D stage surface & natural world obstacles inspired by REALISM:
- * paired albedo/bump/roughness terrain slabs, animated phase-warped caustic clearcoat water,
- * multi-cluster organic trees with bump-mapped bark, stratified canyon rock mesas,
- * mossy granite outcrops, weathered timber bridges, and brushed metallic tech architecture.
+ * Blocky 16x16 pixel-art voxel stage surface & world-specific obstacles for all 10 Coding Lab worlds.
+ * Uses merged face-culled BufferGeometries with per-corner ambient occlusion.
+ * Every playable grid cell aligns at exact (wx, wz) with walkable top surface y = 0.25.
  */
-export const WorldStageSurface3D: React.FC<WorldStageSurface3DProps> = ({
+const VoxelNavigationStage3D: React.FC<WorldStageSurface3DProps> = ({
   level,
   theme,
   offsetX,
   offsetZ,
   bridgesActive,
-  isDark,
 }) => {
-  const { gl } = useThree();
-  const maxAniso = gl.capabilities.getMaxAnisotropy?.() ?? 4;
-  const engineType = level.engineType || 'navigation';
+  const atlas = useMemo(
+    () => getCachedVoxelAtlasTexture(theme.id, theme.voxelPalette),
+    [theme.id, theme.voxelPalette]
+  );
 
-  const groundKind: SurfaceTextureKind = useMemo(() => {
-    switch (theme.sceneryStyle) {
-      case 'coastal_meadow':
-      case 'creator_arena':
-        return 'grass';
-      case 'forest_canopy':
-      case 'emerald_sanctuary':
-        return 'forest_floor';
-      case 'canyon_bay':
-        return 'sandstone';
-      case 'crystal_mosaic':
-        return 'marble';
-      case 'factory_floor':
-        return 'factory_concrete';
-      case 'sky_towers':
-      case 'cyber_lab':
-        return 'tech_deck';
-      default:
-        return 'grass';
+  const isFloatingIsleWorld =
+    theme.sceneryStyle === 'coastal_meadow' ||
+    theme.sceneryStyle === 'deep_space' ||
+    theme.sceneryStyle === 'sky_towers' ||
+    theme.sceneryStyle === 'creator_arena';
+
+  const isTechOrCity =
+    theme.sceneryStyle === 'factory_floor' ||
+    theme.sceneryStyle === 'sky_towers' ||
+    theme.sceneryStyle === 'cyber_lab' ||
+    theme.sceneryStyle === 'creator_arena' ||
+    theme.sceneryStyle === 'deep_space';
+
+  // 1. Base 1x1x1 grid terrain blocks (vy = 0 top at y = 0.25; vy = -1..-2 tapered underside)
+  const terrainGeoms = useMemo(() => {
+    const voxels: VoxelEntry[] = [];
+    for (let y = 0; y < level.gridHeight; y++) {
+      const row = level.tiles[y];
+      if (!row) continue;
+      for (let x = 0; x < level.gridWidth; x++) {
+        const tile = row[x];
+        if (!tile || tile === 'void') continue;
+
+        const isInner =
+          x > 0 && x < level.gridWidth - 1 && y > 0 && y < level.gridHeight - 1;
+        const isDeepCore =
+          x > 1 && x < level.gridWidth - 2 && y > 1 && y < level.gridHeight - 2;
+
+        if (tile === 'water' || tile === 'bridge') {
+          voxels.push({ x, y: -1, z: y, block: isTechOrCity ? 'slate' : 'sand' });
+          voxels.push({ x, y: 0, z: y, block: 'water' });
+        } else if (tile === 'hazard') {
+          voxels.push({ x, y: -1, z: y, block: 'slate' });
+          voxels.push({ x, y: 0, z: y, block: 'hazard' });
+        } else if (tile === 'wall') {
+          voxels.push({ x, y: -1, z: y, block: isTechOrCity ? 'slate' : 'soil' });
+          voxels.push({ x, y: 0, z: y, block: 'turf' });
+        } else {
+          // Walkable path or goal cell: crisp checkerboard walkway block
+          const isAlt = (x + y) % 2 === 1;
+          voxels.push({ x, y: -1, z: y, block: isTechOrCity ? 'slate' : 'soil' });
+          voxels.push({ x, y: 0, z: y, block: isAlt ? 'pathB' : 'pathA' });
+        }
+
+        // Tapered blocky cliff underside for floating island worlds
+        if (isFloatingIsleWorld && tile !== 'water' && tile !== 'bridge') {
+          if (isInner) {
+            voxels.push({ x, y: -2, z: y, block: 'stone' });
+          }
+          if (isDeepCore) {
+            voxels.push({ x, y: -3, z: y, block: 'slate' });
+          }
+        }
+      }
     }
-  }, [theme.sceneryStyle]);
+    return buildVoxelVolumeGeometries(voxels, {
+      voxelSize: 1,
+      origin: [-offsetX, -0.75, -offsetZ],
+      recessWaterTop: 0.12,
+    });
+  }, [
+    level.tiles,
+    level.gridWidth,
+    level.gridHeight,
+    offsetX,
+    offsetZ,
+    isFloatingIsleWorld,
+    isTechOrCity,
+  ]);
 
-  const pbrSets = useMemo(() => {
-    const repeatX = Math.max(2, Math.round(level.gridWidth * 0.65));
-    const repeatY = Math.max(2, Math.round(level.gridHeight * 0.65));
-    return {
-      ground: getCachedPbrMaps(groundKind, repeatX, repeatY, maxAniso),
-      stone: getCachedPbrMaps('stone_path', 1, 1, maxAniso),
-      water: getCachedPbrMaps('water', 2, 2, maxAniso),
-      wood: getCachedPbrMaps('wood_plank', 1, 1, maxAniso),
-      bark: getCachedPbrMaps('bark_natural', 1, 2, maxAniso),
-      rock: getCachedPbrMaps('mossy_rock', 1, 1, maxAniso),
-      sandstone: getCachedPbrMaps('sandstone', 1, 1, maxAniso),
-      metal: getCachedPbrMaps('brushed_metal', 1, 2, maxAniso),
-      concrete: getCachedPbrMaps('factory_concrete', 1, 1, maxAniso),
+  // 2. World-themed sub-voxel (0.25-unit) obstacles grounded cleanly on wall cells at y = 0.25
+  const obstacleGeoms = useMemo(() => {
+    const voxels: VoxelEntry[] = [];
+    const pushSub = (
+      gx: number,
+      gz: number,
+      dx: number,
+      vy: number,
+      dz: number,
+      block: VoxelBlockId
+    ) => {
+      voxels.push({ x: gx * 4 + dx, y: vy, z: gz * 4 + dz, block });
     };
-  }, [groundKind, level.gridWidth, level.gridHeight, maxAniso]);
 
-  // Smoothly drift caustic water UV offset for living photorealistic water channels
-  const waterOffsetRef = useRef(0);
-  useFrame((_, rawDelta) => {
-    if (!pbrSets.water) return;
-    waterOffsetRef.current = (waterOffsetRef.current + Math.min(0.05, rawDelta) * 0.085) % 1;
-    pbrSets.water.map.offset.set(waterOffsetRef.current, waterOffsetRef.current * 0.62);
-    pbrSets.water.bumpMap.offset.set(-waterOffsetRef.current * 0.7, waterOffsetRef.current * 0.9);
-  });
+    const style = theme.sceneryStyle;
 
-  // 1. FLIGHT ENGINE (World 3 & Space Debugging): Open deep space — ZERO floor tiles!
+    for (let y = 0; y < level.gridHeight; y++) {
+      const row = level.tiles[y];
+      if (!row) continue;
+      for (let x = 0; x < level.gridWidth; x++) {
+        if (row[x] !== 'wall') continue;
+        const hash = (x * 17 + y * 31) % 7;
+
+        if (style === 'coastal_meadow' || style === 'forest_canopy') {
+          const isTree = style === 'forest_canopy' ? hash % 3 !== 1 : hash % 2 === 0;
+          if (isTree) {
+            const tall = hash === 0 ? 1 : 0;
+            const hasBlossom = style === 'coastal_meadow' && hash === 4;
+            const crownBase = 2 + tall;
+            for (let ty = 0; ty <= crownBase; ty++) {
+              pushSub(x, y, 1, ty, 1, 'log');
+              pushSub(x, y, 2, ty, 1, 'log');
+              pushSub(x, y, 1, ty, 2, 'log');
+              pushSub(x, y, 2, ty, 2, 'log');
+            }
+            for (let dx = 0; dx < 4; dx++) {
+              for (let dz = 0; dz < 4; dz++) {
+                if ((dx === 0 || dx === 3) && (dz === 0 || dz === 3)) continue;
+                pushSub(x, y, dx, crownBase, dz, (dx + dz + hash) % 2 === 0 ? 'leavesA' : 'leavesB');
+                pushSub(
+                  x,
+                  y,
+                  dx,
+                  crownBase + 1,
+                  dz,
+                  hasBlossom && (dx + dz) % 3 === 0
+                    ? 'blossom'
+                    : (dx + dz) % 2 === 0
+                      ? 'leavesB'
+                      : 'leavesA'
+                );
+              }
+            }
+            for (let dx = 1; dx <= 2; dx++) {
+              for (let dz = 1; dz <= 2; dz++) {
+                pushSub(x, y, dx, crownBase + 2, dz, hasBlossom ? 'blossom' : 'leavesB');
+              }
+            }
+          } else {
+            // Chunky stone masonry / mossy outcrop block
+            for (let vy = 0; vy <= 2; vy++) {
+              for (let dx = 0; dx < 4; dx++) {
+                for (let dz = 0; dz < 4; dz++) {
+                  if (vy === 2 && ((dx === 0 || dx === 3) && (dz === 0 || dz === 3))) continue;
+                  if (vy === 2 && (dx === 3 || dz === 3) && hash > 3) continue;
+                  const blk: VoxelBlockId =
+                    (dx + dz + vy + hash) % 3 === 0 ? 'mossyStone' : 'stone';
+                  pushSub(x, y, dx, vy, dz, blk);
+                }
+              }
+            }
+          }
+        } else if (style === 'emerald_sanctuary') {
+          if (hash % 2 === 0) {
+            // Mossy jungle ruin monolith with glowing golden rune band
+            for (let vy = 0; vy <= 3; vy++) {
+              for (let dx = 0; dx < 4; dx++) {
+                for (let dz = 0; dz < 4; dz++) {
+                  if ((dx === 0 || dx === 3) && (dz === 0 || dz === 3) && vy < 3) continue;
+                  const isRuneBand =
+                    vy === 2 &&
+                    (((dx === 1 || dx === 2) && (dz === 0 || dz === 3)) ||
+                      ((dz === 1 || dz === 2) && (dx === 0 || dx === 3)));
+                  const blk: VoxelBlockId = isRuneBand
+                    ? 'lantern'
+                    : (dx + vy) % 2 === 0
+                      ? 'mossyStone'
+                      : 'stone';
+                  pushSub(x, y, dx, vy, dz, blk);
+                }
+              }
+            }
+          } else {
+            // Lush emerald jungle tree
+            for (let ty = 0; ty <= 2; ty++) {
+              pushSub(x, y, 1, ty, 1, 'log');
+              pushSub(x, y, 2, ty, 1, 'log');
+              pushSub(x, y, 1, ty, 2, 'log');
+              pushSub(x, y, 2, ty, 2, 'log');
+            }
+            for (let dx = 0; dx < 4; dx++) {
+              for (let dz = 0; dz < 4; dz++) {
+                if ((dx === 0 || dx === 3) && (dz === 0 || dz === 3)) continue;
+                pushSub(x, y, dx, 2, dz, 'leavesA');
+                pushSub(x, y, dx, 3, dz, (dx + dz) % 2 === 0 ? 'leavesB' : 'leavesA');
+              }
+            }
+            pushSub(x, y, 1, 4, 1, 'leavesB');
+            pushSub(x, y, 2, 4, 2, 'leavesB');
+          }
+        } else if (style === 'canyon_bay') {
+          // Terracotta harbour cliff brick block or strapped cargo crate
+          const isCrate = hash % 3 === 0;
+          for (let vy = 0; vy <= 2; vy++) {
+            for (let dx = 0; dx < 4; dx++) {
+              for (let dz = 0; dz < 4; dz++) {
+                if (vy === 2 && (dx === 0 || dx === 3) && (dz === 0 || dz === 3)) continue;
+                const blk: VoxelBlockId = isCrate
+                  ? vy === 1 && (dx === 0 || dx === 3 || dz === 0 || dz === 3)
+                    ? 'slate'
+                    : 'planks'
+                  : vy === 2
+                    ? 'brickAccent'
+                    : 'brick';
+                pushSub(x, y, dx, vy, dz, blk);
+              }
+            }
+          }
+        } else if (style === 'crystal_mosaic') {
+          // Luminous stepped crystal pillar on quartz pedestal
+          for (let dx = 0; dx < 4; dx++) {
+            for (let dz = 0; dz < 4; dz++) {
+              pushSub(x, y, dx, 0, dz, 'brick');
+            }
+          }
+          const crystalBlk: VoxelBlockId = hash % 2 === 0 ? 'leavesB' : 'leavesA';
+          for (let vy = 1; vy <= 3; vy++) {
+            for (let dx = 1; dx <= 2; dx++) {
+              for (let dz = 1; dz <= 2; dz++) {
+                pushSub(x, y, dx, vy, dz, vy === 3 ? 'lantern' : crystalBlk);
+              }
+            }
+          }
+        } else if (style === 'deep_space') {
+          // Blocky asteroid rock obstacle with glowing ore core
+          for (let vy = 0; vy <= 2; vy++) {
+            for (let dx = 0; dx < 4; dx++) {
+              for (let dz = 0; dz < 4; dz++) {
+                if ((dx === 0 || dx === 3) && (dz === 0 || dz === 3)) continue;
+                if (vy === 2 && (dx === 0 || dz === 0)) continue;
+                const blk: VoxelBlockId =
+                  vy === 1 && dx === 2 && dz === 2 ? 'lantern' : (dx + vy) % 2 === 0 ? 'stone' : 'slate';
+                pushSub(x, y, dx, vy, dz, blk);
+              }
+            }
+          }
+        } else if (style === 'factory_floor') {
+          // Industrial golden-yellow machine housing with dark steel base & status lamp
+          for (let vy = 0; vy <= 2; vy++) {
+            for (let dx = 0; dx < 4; dx++) {
+              for (let dz = 0; dz < 4; dz++) {
+                const blk: VoxelBlockId =
+                  vy === 0
+                    ? 'slate'
+                    : vy === 2 && dx >= 1 && dx <= 2 && dz >= 1 && dz <= 2
+                      ? 'lantern'
+                      : 'brickAccent';
+                pushSub(x, y, dx, vy, dz, blk);
+              }
+            }
+          }
+        } else if (style === 'sky_towers') {
+          // Function City illuminated subroutine block tower
+          for (let vy = 0; vy <= 3; vy++) {
+            for (let dx = 0; dx < 4; dx++) {
+              for (let dz = 0; dz < 4; dz++) {
+                if (vy === 3 && (dx === 0 || dx === 3) && (dz === 0 || dz === 3)) continue;
+                const isWindow = vy === 2 && (dx === 1 || dx === 2) && (dz === 0 || dz === 3);
+                const blk: VoxelBlockId = isWindow ? 'lantern' : vy === 0 ? 'slate' : 'brick';
+                pushSub(x, y, dx, vy, dz, blk);
+              }
+            }
+          }
+        } else if (style === 'cyber_lab') {
+          // Debugging District dark server cube with glowing amber/cyan scan band
+          for (let vy = 0; vy <= 2; vy++) {
+            for (let dx = 0; dx < 4; dx++) {
+              for (let dz = 0; dz < 4; dz++) {
+                const isStrip = vy === 2 && (dx === 0 || dx === 3 || dz === 0 || dz === 3);
+                pushSub(x, y, dx, vy, dz, isStrip ? 'brickAccent' : 'slate');
+              }
+            }
+          }
+          pushSub(x, y, 1, 3, 1, 'lantern');
+          pushSub(x, y, 2, 3, 2, 'lantern');
+        } else {
+          // Creator Universe: neon arcade block wall with gold/pink marquee cap
+          for (let vy = 0; vy <= 2; vy++) {
+            for (let dx = 0; dx < 4; dx++) {
+              for (let dz = 0; dz < 4; dz++) {
+                const blk: VoxelBlockId =
+                  vy === 2
+                    ? (dx + dz) % 2 === 0
+                      ? 'lantern'
+                      : 'brickAccent'
+                    : 'slate';
+                pushSub(x, y, dx, vy, dz, blk);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return buildVoxelVolumeGeometries(voxels, {
+      voxelSize: 0.25,
+      origin: [-offsetX - 0.375, 0.25, -offsetZ - 0.375],
+    });
+  }, [level.tiles, level.gridWidth, level.gridHeight, offsetX, offsetZ, theme.sceneryStyle]);
+
+  // 3. Active voxel bridges (deck top sits flush at walkable y = 0.25 + corner bollards)
+  const bridgeGeoms = useMemo(() => {
+    if (!bridgesActive) return { opaque: null, water: null, emissive: null };
+    const voxels: VoxelEntry[] = [];
+    const postBlock: VoxelBlockId = isTechOrCity ? 'slate' : 'log';
+    for (let y = 0; y < level.gridHeight; y++) {
+      const row = level.tiles[y];
+      if (!row) continue;
+      for (let x = 0; x < level.gridWidth; x++) {
+        if (row[x] !== 'bridge') continue;
+        for (let dx = 0; dx < 4; dx++) {
+          for (let dz = 0; dz < 4; dz++) {
+            voxels.push({ x: x * 4 + dx, y: 0, z: y * 4 + dz, block: 'planks' });
+          }
+        }
+        voxels.push({ x: x * 4, y: 1, z: y * 4, block: postBlock });
+        voxels.push({ x: x * 4 + 3, y: 1, z: y * 4, block: postBlock });
+        voxels.push({ x: x * 4, y: 1, z: y * 4 + 3, block: postBlock });
+        voxels.push({ x: x * 4 + 3, y: 1, z: y * 4 + 3, block: postBlock });
+      }
+    }
+    return buildVoxelVolumeGeometries(voxels, {
+      voxelSize: 0.25,
+      origin: [-offsetX - 0.375, 0.0, -offsetZ - 0.375],
+    });
+  }, [bridgesActive, level.tiles, level.gridWidth, level.gridHeight, offsetX, offsetZ, isTechOrCity]);
+
+  useEffect(() => {
+    return () => {
+      terrainGeoms.opaque?.dispose();
+      terrainGeoms.water?.dispose();
+      terrainGeoms.emissive?.dispose();
+    };
+  }, [terrainGeoms]);
+
+  useEffect(() => {
+    return () => {
+      obstacleGeoms.opaque?.dispose();
+      obstacleGeoms.water?.dispose();
+      obstacleGeoms.emissive?.dispose();
+    };
+  }, [obstacleGeoms]);
+
+  useEffect(() => {
+    return () => {
+      bridgeGeoms.opaque?.dispose();
+      bridgeGeoms.water?.dispose();
+      bridgeGeoms.emissive?.dispose();
+    };
+  }, [bridgeGeoms]);
+
+  if (!atlas) return null;
+
+  return (
+    <group>
+      {terrainGeoms.opaque && (
+        <mesh geometry={terrainGeoms.opaque} castShadow receiveShadow>
+          <meshLambertMaterial map={atlas} vertexColors />
+        </mesh>
+      )}
+      {terrainGeoms.water && (
+        <mesh geometry={terrainGeoms.water} receiveShadow>
+          <meshLambertMaterial
+            map={atlas}
+            vertexColors
+            transparent
+            opacity={0.78}
+            depthWrite={false}
+          />
+        </mesh>
+      )}
+      {terrainGeoms.emissive && (
+        <mesh geometry={terrainGeoms.emissive}>
+          <meshBasicMaterial map={atlas} vertexColors />
+        </mesh>
+      )}
+      {obstacleGeoms.opaque && (
+        <mesh geometry={obstacleGeoms.opaque} castShadow receiveShadow>
+          <meshLambertMaterial map={atlas} vertexColors />
+        </mesh>
+      )}
+      {obstacleGeoms.emissive && (
+        <mesh geometry={obstacleGeoms.emissive}>
+          <meshBasicMaterial map={atlas} vertexColors />
+        </mesh>
+      )}
+      {bridgeGeoms.opaque && (
+        <mesh geometry={bridgeGeoms.opaque} castShadow receiveShadow>
+          <meshLambertMaterial map={atlas} vertexColors />
+        </mesh>
+      )}
+    </group>
+  );
+};
+
+/**
+ * Pattern Planet (World 4) luminous white quartz voxel studio board.
+ */
+const VoxelPatternStage3D: React.FC<WorldStageSurface3DProps> = ({
+  level,
+  theme,
+  offsetX,
+  offsetZ,
+}) => {
+  const atlas = useMemo(
+    () => getCachedVoxelAtlasTexture(theme.id, theme.voxelPalette),
+    [theme.id, theme.voxelPalette]
+  );
+
+  const boardGeoms = useMemo(() => {
+    const voxels: VoxelEntry[] = [];
+    for (let y = 0; y < level.gridHeight; y++) {
+      const row = level.tiles[y];
+      if (!row) continue;
+      for (let x = 0; x < level.gridWidth; x++) {
+        const tile = row[x];
+        if (!tile || tile === 'void') continue;
+        voxels.push({ x, y: -1, z: y, block: 'soil' });
+        voxels.push({ x, y: 0, z: y, block: tile === 'water' ? 'water' : 'turf' });
+      }
+    }
+    return buildVoxelVolumeGeometries(voxels, {
+      voxelSize: 1,
+      origin: [-offsetX, -0.75, -offsetZ],
+      recessWaterTop: 0.12,
+    });
+  }, [level.tiles, level.gridWidth, level.gridHeight, offsetX, offsetZ]);
+
+  useEffect(() => {
+    return () => {
+      boardGeoms.opaque?.dispose();
+      boardGeoms.water?.dispose();
+      boardGeoms.emissive?.dispose();
+    };
+  }, [boardGeoms]);
+
+  if (!atlas) return null;
+
+  return (
+    <group>
+      {boardGeoms.opaque && (
+        <mesh geometry={boardGeoms.opaque} receiveShadow>
+          <meshLambertMaterial map={atlas} vertexColors />
+        </mesh>
+      )}
+      {boardGeoms.water && (
+        <mesh geometry={boardGeoms.water} receiveShadow>
+          <meshLambertMaterial map={atlas} vertexColors transparent opacity={0.8} depthWrite={false} />
+        </mesh>
+      )}
+      {/* Crisp square pixel pips so students read mosaic grid coordinates clearly */}
+      {level.tiles.map((row, y) =>
+        row.map((tile, x) => {
+          if (tile === 'void' || tile === 'water') return null;
+          return (
+            <mesh key={`pt-${x}-${y}`} position={[x - offsetX, 0.256, y - offsetZ]}>
+              <boxGeometry args={[0.1, 0.012, 0.1]} />
+              <meshBasicMaterial color="#A855F7" transparent opacity={0.42} />
+            </mesh>
+          );
+        })
+      )}
+    </group>
+  );
+};
+
+/**
+ * Factory Automation (World 7 / 8 / 9) blocky metal voxel workcell deck.
+ */
+const VoxelAutomationStage3D: React.FC<WorldStageSurface3DProps> = ({ level, theme }) => {
+  const topCode =
+    theme.id === 'debugging_district'
+      ? '#253047m'
+      : theme.id === 'function_factory'
+        ? '#c7c3e6m'
+        : '#9aa7b2m';
+  const baseCode =
+    theme.id === 'debugging_district'
+      ? '#151b2cm'
+      : theme.id === 'function_factory'
+        ? '#6d5bd0b'
+        : '#64707cm';
+
+  const topMat = useMemo(() => getCachedVoxelCodeMaterial(topCode), [topCode]);
+  const baseMat = useMemo(() => getCachedVoxelCodeMaterial(baseCode), [baseCode]);
+
+  return (
+    <group>
+      <mesh position={[0, -0.02, 0.35]} material={topMat} receiveShadow>
+        <boxGeometry args={[level.gridWidth + 2.2, 0.28, level.gridHeight + 2.6]} />
+      </mesh>
+      <mesh position={[0, -0.66, 0.35]} material={baseMat} receiveShadow>
+        <boxGeometry args={[level.gridWidth + 1.8, 1.0, level.gridHeight + 2.2]} />
+      </mesh>
+    </group>
+  );
+};
+
+export const WorldStageSurface3D: React.FC<WorldStageSurface3DProps> = (props) => {
+  const engineType = props.level.engineType || 'navigation';
+
+  // 1. Flight Engine (World 3 & Space Debugging): open deep space, zero floor slab
   if (engineType === 'flight') {
     return null;
   }
 
-  // 2. CONSTRUCTION ENGINE (World 5): Open canyon gorge with flowing river below — ZERO floor grid!
+  // 2. Construction Engine (World 5): open canyon gorge with voxel anchor markers
   if (engineType === 'construction') {
     return (
       <group>
-        {/* Subtle golden anchor markers along canyon build baseline */}
-        {Array.from({ length: level.gridWidth }, (_, x) => (
-          <mesh key={`anc-${x}`} position={[x - offsetX, -0.02, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-            <ringGeometry args={[0.16, 0.22, 20]} />
-            <meshBasicMaterial color="#FBBF24" transparent opacity={0.45} />
+        {Array.from({ length: props.level.gridWidth }, (_, x) => (
+          <mesh key={`anc-${x}`} position={[x - props.offsetX, -0.02, 0]}>
+            <boxGeometry args={[0.34, 0.05, 0.34]} />
+            <meshBasicMaterial color="#F5C518" transparent opacity={0.62} />
           </mesh>
         ))}
       </group>
     );
   }
 
-  // 3. AUTOMATION ENGINE (World 7 / 8 / 9): Seamless polished industrial workcell platform
+  // 3. Automation Engine (World 7 / 8 / 9): blocky voxel metal workcell deck
   if (engineType === 'automation') {
-    return (
-      <mesh position={[0, -0.02, 0.35]} receiveShadow>
-        <boxGeometry args={[level.gridWidth + 2.2, 0.28, level.gridHeight + 2.6]} />
-        <meshPhysicalMaterial
-          map={pbrSets.ground?.map}
-          bumpMap={pbrSets.ground?.bumpMap}
-          bumpScale={0.018}
-          roughnessMap={pbrSets.ground?.roughnessMap}
-          color={isDark ? '#475569' : '#E2E8F0'}
-          roughness={0.48}
-          metalness={0.28}
-          clearcoat={0.22}
-          clearcoatRoughness={0.35}
-        />
-      </mesh>
-    );
+    return <VoxelAutomationStage3D {...props} />;
   }
 
-  // 4. PATTERN ENGINE (World 4): Seamless luminous veined pearl-marble amphitheater slab
+  // 4. Pattern Engine (World 4): white quartz voxel studio board
   if (engineType === 'pattern') {
-    return (
-      <group>
-        <mesh position={[0, 0.04, 0]} receiveShadow>
-          <boxGeometry args={[level.gridWidth + 0.4, 0.42, level.gridHeight + 0.4]} />
-          <meshPhysicalMaterial
-            map={pbrSets.ground?.map}
-            bumpMap={pbrSets.ground?.bumpMap}
-            bumpScale={0.01}
-            roughnessMap={pbrSets.ground?.roughnessMap}
-            color="#FAF5FF"
-            roughness={0.18}
-            metalness={0.08}
-            clearcoat={0.72}
-            clearcoatRoughness={0.12}
-          />
-        </mesh>
-        {/* Delicate recessed golden node pips so students read pattern coordinates effortlessly */}
-        {level.tiles.map((row, y) =>
-          row.map((tile, x) => {
-            if (tile === 'void') return null;
-            return (
-              <mesh
-                key={`pt-${x}-${y}`}
-                position={[x - offsetX, 0.255, y - offsetZ]}
-                rotation={[-Math.PI / 2, 0, 0]}
-              >
-                <circleGeometry args={[0.055, 14]} />
-                <meshBasicMaterial color="#C084FC" transparent opacity={0.48} />
-              </mesh>
-            );
-          })
-        )}
-      </group>
-    );
+    return <VoxelPatternStage3D {...props} />;
   }
 
-  // 5. NAVIGATION, BIRD RESCUE, ARCADE & CREATOR WORLDS:
-  const isTechWorld =
-    theme.sceneryStyle === 'sky_towers' ||
-    theme.sceneryStyle === 'cyber_lab' ||
-    theme.sceneryStyle === 'factory_floor';
-  const isNatureWorld =
-    theme.sceneryStyle === 'coastal_meadow' ||
-    theme.sceneryStyle === 'forest_canopy' ||
-    theme.sceneryStyle === 'emerald_sanctuary' ||
-    theme.sceneryStyle === 'creator_arena';
-
-  const groundTint = isDark
-    ? isTechWorld
-      ? '#475569'
-      : '#567D63'
-    : theme.sceneryStyle === 'coastal_meadow'
-      ? '#B4EE96'
-      : theme.sceneryStyle === 'forest_canopy'
-        ? '#9AE6B4'
-        : theme.sceneryStyle === 'emerald_sanctuary'
-          ? '#81E6D9'
-          : theme.sceneryStyle === 'canyon_bay'
-            ? '#FDBA74'
-            : theme.sceneryStyle === 'creator_arena'
-              ? '#9AE6B4'
-              : theme.sceneryStyle === 'sky_towers'
-                ? '#64748B'
-                : theme.sceneryStyle === 'cyber_lab'
-                  ? '#475569'
-                  : '#E2E8F0';
-
-  const sideBankColor = isNatureWorld
-    ? '#7C5332'
-    : theme.sceneryStyle === 'canyon_bay'
-      ? '#9A3412'
-      : '#1E293B';
-
-  return (
-    <group>
-      {/* Continuous seamless organic PBR ground slab with bump & roughness micro-relief */}
-      <mesh position={[0, 0.04, 0]} receiveShadow>
-        <boxGeometry args={[level.gridWidth + 0.36, 0.42, level.gridHeight + 0.36]} />
-        <meshPhysicalMaterial
-          map={pbrSets.ground?.map}
-          bumpMap={pbrSets.ground?.bumpMap}
-          bumpScale={isTechWorld ? 0.015 : 0.032}
-          roughnessMap={pbrSets.ground?.roughnessMap}
-          color={groundTint}
-          roughness={isTechWorld ? 0.38 : 0.86}
-          metalness={isTechWorld ? 0.42 : 0.02}
-          clearcoat={isTechWorld ? 0.32 : 0}
-        />
-      </mesh>
-      {/* Natural rock/earth embankment bevel beneath the playable stage */}
-      <mesh position={[0, -0.24, 0]} receiveShadow>
-        <boxGeometry args={[level.gridWidth + 0.66, 0.26, level.gridHeight + 0.66]} />
-        <meshStandardMaterial
-          map={isTechWorld ? pbrSets.metal?.map : pbrSets.rock?.map}
-          bumpMap={isTechWorld ? pbrSets.metal?.bumpMap : pbrSets.rock?.bumpMap}
-          bumpScale={0.035}
-          color={sideBankColor}
-          roughness={0.88}
-          metalness={isTechWorld ? 0.45 : 0.04}
-        />
-      </mesh>
-
-      {/* Diegetic step waypoints, themed obstacles, caustic streams, timber bridges, and hazards */}
-      {level.tiles.map((row, y) =>
-        row.map((tile, x) => {
-          if (tile === 'void') return null;
-          const wx = x - offsetX;
-          const wz = y - offsetZ;
-          const hash = (x * 17 + y * 31) % 7;
-
-          if (tile === 'water') {
-            return (
-              <group key={`${x}-${y}`} position={[wx, 0.24, wz]}>
-                {/* Recessed riverbed shadow */}
-                <mesh position={[0, -0.015, 0]}>
-                  <boxGeometry args={[1.0, 0.03, 1.0]} />
-                  <meshStandardMaterial color="#0C4A6E" roughness={0.9} />
-                </mesh>
-                {/* Photorealistic caustic reflective water surface */}
-                <mesh position={[0, 0.012, 0]} receiveShadow>
-                  <boxGeometry args={[1.01, 0.04, 1.01]} />
-                  <meshPhysicalMaterial
-                    map={pbrSets.water?.map}
-                    bumpMap={pbrSets.water?.bumpMap}
-                    bumpScale={0.035}
-                    roughnessMap={pbrSets.water?.roughnessMap}
-                    color={theme.waterColor}
-                    roughness={0.08}
-                    metalness={0.14}
-                    clearcoat={1.0}
-                    clearcoatRoughness={0.05}
-                    transparent
-                    opacity={0.92}
-                  />
-                </mesh>
-              </group>
-            );
-          }
-
-          if (tile === 'bridge') {
-            return (
-              <group key={`${x}-${y}`} position={[wx, 0.24, wz]}>
-                <mesh position={[0, 0.01, 0]}>
-                  <boxGeometry args={[1.01, 0.04, 1.01]} />
-                  <meshPhysicalMaterial
-                    map={pbrSets.water?.map}
-                    bumpMap={pbrSets.water?.bumpMap}
-                    bumpScale={0.03}
-                    color={theme.waterColor}
-                    roughness={0.1}
-                    clearcoat={1.0}
-                    clearcoatRoughness={0.06}
-                  />
-                </mesh>
-                {bridgesActive && (
-                  <group position={[0, 0.08, 0]}>
-                    {/* Weathered oak timber plank deck or glowing hard-light tech span */}
-                    <mesh castShadow receiveShadow>
-                      <boxGeometry args={[0.94, 0.1, 0.94]} />
-                      <meshPhysicalMaterial
-                        map={isTechWorld ? undefined : pbrSets.wood?.map}
-                        bumpMap={isTechWorld ? pbrSets.metal?.bumpMap : pbrSets.wood?.bumpMap}
-                        bumpScale={0.024}
-                        roughnessMap={isTechWorld ? undefined : pbrSets.wood?.roughnessMap}
-                        color={isTechWorld ? '#38BDF8' : '#C67D42'}
-                        emissive={isTechWorld ? '#0EA5E9' : '#000000'}
-                        emissiveIntensity={isTechWorld ? 0.45 : 0}
-                        roughness={isTechWorld ? 0.18 : 0.72}
-                        metalness={isTechWorld ? 0.52 : 0.04}
-                        clearcoat={isTechWorld ? 0.85 : 0.12}
-                      />
-                    </mesh>
-                    {/* Bridge corner timber bollards + iron cap rings */}
-                    {[-0.4, 0.4].map((px) =>
-                      [-0.4, 0.4].map((pz) => (
-                        <group key={`${px}-${pz}`} position={[px, 0.12, pz]}>
-                          <mesh castShadow>
-                            <cylinderGeometry args={[0.044, 0.052, 0.22, 12]} />
-                            <meshStandardMaterial
-                              map={isTechWorld ? pbrSets.metal?.map : pbrSets.bark?.map}
-                              bumpMap={isTechWorld ? pbrSets.metal?.bumpMap : pbrSets.bark?.bumpMap}
-                              bumpScale={0.02}
-                              color={isTechWorld ? '#334155' : '#78350F'}
-                              roughness={isTechWorld ? 0.35 : 0.82}
-                              metalness={isTechWorld ? 0.75 : 0.05}
-                            />
-                          </mesh>
-                          <mesh position={[0, 0.11, 0]}>
-                            <cylinderGeometry args={[0.048, 0.048, 0.026, 12]} />
-                            <meshPhysicalMaterial
-                              color={isTechWorld ? '#38BDF8' : '#475569'}
-                              roughness={0.28}
-                              metalness={0.85}
-                            />
-                          </mesh>
-                        </group>
-                      ))
-                    )}
-                  </group>
-                )}
-              </group>
-            );
-          }
-
-          if (tile === 'hazard') {
-            return (
-              <group key={`${x}-${y}`} position={[wx, 0.25, wz]}>
-                <mesh position={[0, 0.02, 0]} receiveShadow>
-                  <cylinderGeometry args={[0.42, 0.46, 0.06, 22]} />
-                  <meshPhysicalMaterial
-                    map={pbrSets.metal?.map}
-                    bumpMap={pbrSets.metal?.bumpMap}
-                    bumpScale={0.012}
-                    color="#1E293B"
-                    roughness={0.35}
-                    metalness={0.78}
-                  />
-                </mesh>
-                <mesh position={[0, 0.056, 0]}>
-                  <cylinderGeometry args={[0.31, 0.32, 0.032, 22]} />
-                  <meshPhysicalMaterial
-                    color="#EF4444"
-                    emissive="#DC2626"
-                    emissiveIntensity={1.45}
-                    roughness={0.14}
-                    clearcoat={1.0}
-                  />
-                </mesh>
-              </group>
-            );
-          }
-
-          if (tile === 'wall') {
-            if (isNatureWorld) {
-              const isTree = hash % 2 === 0;
-              const treeScale = 0.88 + (hash % 3) * 0.13;
-              const yaw = hash * 0.92;
-              return (
-                <group key={`${x}-${y}`} position={[wx, 0.25, wz]} rotation={[0, yaw, 0]}>
-                  {isTree ? (
-                    <group scale={treeScale}>
-                      {/* Mossy root collar & buttress earth mound */}
-                      <mesh position={[0, 0.055, 0]} receiveShadow>
-                        <cylinderGeometry args={[0.32, 0.46, 0.11, 14]} />
-                        <meshStandardMaterial
-                          map={pbrSets.rock?.map}
-                          bumpMap={pbrSets.rock?.bumpMap}
-                          bumpScale={0.025}
-                          color="#4D7C0F"
-                          roughness={0.9}
-                        />
-                      </mesh>
-                      {/* Natural furrowed bark trunk */}
-                      <mesh position={[0, 0.34, 0]} castShadow receiveShadow>
-                        <cylinderGeometry args={[0.095, 0.155, 0.58, 12]} />
-                        <meshStandardMaterial
-                          map={pbrSets.bark?.map}
-                          bumpMap={pbrSets.bark?.bumpMap}
-                          bumpScale={0.042}
-                          roughnessMap={pbrSets.bark?.roughnessMap}
-                          color="#7C5030"
-                          roughness={0.92}
-                        />
-                      </mesh>
-                      {/* Multi-cluster organic sunlit foliage crown (inspired by REALISM botanical layering) */}
-                      <mesh position={[0, 0.72, 0]} scale={[1.08, 0.86, 1.05]} castShadow receiveShadow>
-                        <dodecahedronGeometry args={[0.36, 1]} />
-                        <meshStandardMaterial
-                          color={
-                            theme.sceneryStyle === 'emerald_sanctuary'
-                              ? '#0F766E'
-                              : hash === 0
-                                ? '#15803D'
-                                : '#166534'
-                          }
-                          bumpMap={pbrSets.ground?.bumpMap}
-                          bumpScale={0.025}
-                          roughness={0.78}
-                        />
-                      </mesh>
-                      <mesh position={[0.18, 0.84, 0.12]} scale={[0.92, 0.82, 0.9]} castShadow>
-                        <dodecahedronGeometry args={[0.26, 1]} />
-                        <meshStandardMaterial
-                          color={theme.sceneryStyle === 'emerald_sanctuary' ? '#0D9488' : '#16A34A'}
-                          roughness={0.74}
-                        />
-                      </mesh>
-                      <mesh position={[-0.17, 0.81, -0.1]} scale={[0.95, 0.84, 0.92]} castShadow>
-                        <dodecahedronGeometry args={[0.25, 1]} />
-                        <meshStandardMaterial
-                          color={theme.sceneryStyle === 'emerald_sanctuary' ? '#14B8A6' : '#22C55E'}
-                          roughness={0.72}
-                        />
-                      </mesh>
-                      <mesh position={[0.02, 1.03, 0.02]} scale={[0.95, 0.8, 0.95]} castShadow>
-                        <dodecahedronGeometry args={[0.22, 1]} />
-                        <meshStandardMaterial
-                          color={theme.sceneryStyle === 'emerald_sanctuary' ? '#2DD4BF' : '#4ADE80'}
-                          roughness={0.7}
-                        />
-                      </mesh>
-                    </group>
-                  ) : theme.sceneryStyle === 'emerald_sanctuary' ? (
-                    <group>
-                      {/* Weathered carved stone temple monolith with glowing turquoise rune band */}
-                      <mesh position={[0, 0.42, 0]} castShadow receiveShadow>
-                        <boxGeometry args={[0.72, 0.84, 0.72]} />
-                        <meshStandardMaterial
-                          map={pbrSets.rock?.map}
-                          bumpMap={pbrSets.rock?.bumpMap}
-                          bumpScale={0.032}
-                          roughnessMap={pbrSets.rock?.roughnessMap}
-                          color="#475569"
-                          roughness={0.86}
-                        />
-                      </mesh>
-                      <mesh position={[0, 0.56, 0]}>
-                        <boxGeometry args={[0.75, 0.1, 0.75]} />
-                        <meshStandardMaterial
-                          color="#2DD4BF"
-                          emissive="#14B8A6"
-                          emissiveIntensity={1.25}
-                        />
-                      </mesh>
-                      <mesh position={[0, 0.87, 0]} castShadow>
-                        <boxGeometry args={[0.8, 0.09, 0.8]} />
-                        <meshStandardMaterial
-                          map={pbrSets.rock?.map}
-                          bumpMap={pbrSets.rock?.bumpMap}
-                          bumpScale={0.025}
-                          color="#64748B"
-                          roughness={0.82}
-                        />
-                      </mesh>
-                    </group>
-                  ) : (
-                    <group>
-                      {/* Photorealistic mossy granite outcrop cluster + shrub */}
-                      <mesh position={[-0.08, 0.27, 0.04]} rotation={[0.2, hash, 0.12]} castShadow receiveShadow>
-                        <dodecahedronGeometry args={[0.37, 1]} />
-                        <meshStandardMaterial
-                          map={pbrSets.rock?.map}
-                          bumpMap={pbrSets.rock?.bumpMap}
-                          bumpScale={0.04}
-                          roughnessMap={pbrSets.rock?.roughnessMap}
-                          color="#B4B0A8"
-                          roughness={0.88}
-                        />
-                      </mesh>
-                      <mesh position={[0.2, 0.17, -0.14]} rotation={[0.4, hash * 0.5, 0]} castShadow>
-                        <dodecahedronGeometry args={[0.24, 1]} />
-                        <meshStandardMaterial
-                          map={pbrSets.rock?.map}
-                          bumpMap={pbrSets.rock?.bumpMap}
-                          bumpScale={0.035}
-                          color="#9E9A92"
-                          roughness={0.9}
-                        />
-                      </mesh>
-                      <mesh position={[0.16, 0.34, 0.16]} scale={[1.1, 0.82, 1.0]} castShadow>
-                        <dodecahedronGeometry args={[0.2, 1]} />
-                        <meshStandardMaterial color="#16A34A" roughness={0.78} />
-                      </mesh>
-                    </group>
-                  )}
-                </group>
-              );
-            }
-
-            if (theme.sceneryStyle === 'canyon_bay') {
-              return (
-                <group key={`${x}-${y}`} position={[wx, 0.25, wz]} rotation={[0, hash * 0.7, 0]}>
-                  {/* Stratified sedimentary sandstone mesa */}
-                  <mesh position={[0, 0.35, 0]} castShadow receiveShadow>
-                    <cylinderGeometry args={[0.33, 0.46, 0.7, 10]} />
-                    <meshStandardMaterial
-                      map={pbrSets.sandstone?.map}
-                      bumpMap={pbrSets.sandstone?.bumpMap}
-                      bumpScale={0.04}
-                      roughnessMap={pbrSets.sandstone?.roughnessMap}
-                      color="#D97736"
-                      roughness={0.88}
-                    />
-                  </mesh>
-                  <mesh position={[0, 0.72, 0]} castShadow>
-                    <cylinderGeometry args={[0.3, 0.34, 0.12, 10]} />
-                    <meshStandardMaterial
-                      map={pbrSets.sandstone?.map}
-                      bumpMap={pbrSets.sandstone?.bumpMap}
-                      bumpScale={0.03}
-                      color="#F59E0B"
-                      roughness={0.82}
-                    />
-                  </mesh>
-                </group>
-              );
-            }
-
-            if (theme.sceneryStyle === 'crystal_mosaic') {
-              return (
-                <group key={`${x}-${y}`} position={[wx, 0.25, wz]}>
-                  <mesh position={[0, 0.44, 0]} rotation={[0, hash * 0.6, 0.08]} castShadow>
-                    <octahedronGeometry args={[0.36, 0]} />
-                    <meshPhysicalMaterial
-                      color={hash % 2 === 0 ? '#A855F7' : '#EC4899'}
-                      emissive={hash % 2 === 0 ? '#9333EA' : '#DB2777'}
-                      emissiveIntensity={0.35}
-                      roughness={0.08}
-                      metalness={0.12}
-                      clearcoat={1}
-                      clearcoatRoughness={0.04}
-                    />
-                  </mesh>
-                  <mesh position={[0.2, 0.22, 0.15]} rotation={[0.2, hash, -0.3]} castShadow>
-                    <octahedronGeometry args={[0.17, 0]} />
-                    <meshPhysicalMaterial
-                      color={hash % 2 === 0 ? '#C084FC' : '#F472B6'}
-                      roughness={0.1}
-                      clearcoat={1}
-                    />
-                  </mesh>
-                </group>
-              );
-            }
-
-            // Sleek brushed-steel & illuminated architectural glass pillars for City / Lab / Factory
-            return (
-              <group key={`${x}-${y}`} position={[wx, 0.25, wz]}>
-                <mesh position={[0, 0.44, 0]} castShadow receiveShadow>
-                  <boxGeometry args={[0.76, 0.88, 0.76]} />
-                  <meshPhysicalMaterial
-                    map={pbrSets.metal?.map}
-                    bumpMap={pbrSets.metal?.bumpMap}
-                    bumpScale={0.014}
-                    roughnessMap={pbrSets.metal?.roughnessMap}
-                    color="#1E293B"
-                    roughness={0.3}
-                    metalness={0.72}
-                    clearcoat={0.45}
-                  />
-                </mesh>
-                <mesh position={[0, 0.89, 0]}>
-                  <boxGeometry args={[0.81, 0.07, 0.81]} />
-                  <meshPhysicalMaterial
-                    color={theme.accentColor}
-                    emissive={theme.accentColor}
-                    emissiveIntensity={0.9}
-                    roughness={0.14}
-                    clearcoat={1}
-                  />
-                </mesh>
-              </group>
-            );
-          }
-
-          // Walkable route: Photorealistic carved natural stepping stone or flush tech LED node
-          return (
-            <group key={`${x}-${y}`} position={[wx, 0.255, wz]}>
-              {isTechWorld ? (
-                <mesh rotation={[-Math.PI / 2, 0, 0]}>
-                  <ringGeometry args={[0.14, 0.18, 20]} />
-                  <meshBasicMaterial
-                    color={theme.accentColor}
-                    transparent
-                    opacity={isDark ? 0.38 : 0.3}
-                  />
-                </mesh>
-              ) : (
-                <mesh position={[0, 0.01, 0]} rotation={[0, hash * 0.5, 0]} receiveShadow>
-                  <cylinderGeometry args={[0.35, 0.39, 0.032, 16]} />
-                  <meshStandardMaterial
-                    map={pbrSets.stone?.map}
-                    bumpMap={pbrSets.stone?.bumpMap}
-                    bumpScale={0.025}
-                    roughnessMap={pbrSets.stone?.roughnessMap}
-                    color={
-                      theme.sceneryStyle === 'canyon_bay'
-                        ? '#FEF3C7'
-                        : isDark
-                          ? '#94A3B8'
-                          : '#F5EFE4'
-                    }
-                    roughness={0.82}
-                    metalness={0.03}
-                  />
-                </mesh>
-              )}
-            </group>
-          );
-        })
-      )}
-    </group>
-  );
+  // 5. Navigation, Bird Rescue, Arcade & Creator Worlds: face-culled AO voxel stage
+  return <VoxelNavigationStage3D {...props} />;
 };

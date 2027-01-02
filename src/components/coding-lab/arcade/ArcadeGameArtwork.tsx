@@ -1,5 +1,6 @@
 import React from 'react';
 import type { ArcadeGameId } from '../../../../api/_lib/coding-lab-game/arcade';
+import { VoxelGamePreview } from './voxel/VoxelGamePreview';
 
 interface ArcadeGameArtworkProps {
   gameId: ArcadeGameId;

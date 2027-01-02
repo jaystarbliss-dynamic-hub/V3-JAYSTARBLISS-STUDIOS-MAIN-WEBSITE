@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Award, ChevronDown, Gamepad2, Layers, RefreshCw, Trophy, User } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Award, ChevronDown, Gamepad2, Layers, RefreshCw, Search, Trophy, User } from 'lucide-react';
 import {
   ARCADE_GAME_CATALOG,
   ARCADE_GAME_BY_ID,
+  type ArcadeCategoryName,
   type ArcadeGameId,
   type ArcadeGameLeaderboardEntry,
   type ArcadeLeaderboardPeriod,
@@ -37,12 +38,47 @@ export const GlobalLeaderboardPanel: React.FC<GlobalLeaderboardPanelProps> = ({
 
   // Per-game Arcade ranking state
   const [selectedGameId, setSelectedGameId] = useState<ArcadeGameId>('highway_racing');
+  const [arcadeCategoryFilter, setArcadeCategoryFilter] = useState<'All' | 'Classic 14' | ArcadeCategoryName>('All');
+  const [arcadeSearch, setArcadeSearch] = useState('');
   const [arcadePeriod, setArcadePeriod] = useState<ArcadeLeaderboardPeriod>('all_time');
   const [arcadeEntries, setArcadeEntries] = useState<ArcadeGameLeaderboardEntry[]>([]);
   const [arcadeMyEntry, setArcadeMyEntry] = useState<ArcadeGameLeaderboardEntry | null>(null);
   const [arcadeHasMore, setArcadeHasMore] = useState(false);
   const [arcadeCursor, setArcadeCursor] = useState<string | null>(null);
   const [arcadeTotal, setArcadeTotal] = useState(0);
+
+  const arcadeCategories = useMemo(() => {
+    const cats = new Set<ArcadeCategoryName>();
+    for (const g of ARCADE_GAME_CATALOG) {
+      if (!g.isClassic) cats.add(g.category);
+    }
+    return Array.from(cats);
+  }, []);
+
+  const filteredArcadeGames = useMemo(() => {
+    const q = arcadeSearch.trim().toLowerCase();
+    return ARCADE_GAME_CATALOG.filter((g) => {
+      if (arcadeCategoryFilter === 'Classic 14' && !g.isClassic) return false;
+      if (
+        arcadeCategoryFilter !== 'All' &&
+        arcadeCategoryFilter !== 'Classic 14' &&
+        g.category !== arcadeCategoryFilter
+      ) {
+        return false;
+      }
+      if (q && !`${g.title} ${g.genre} ${g.category}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [arcadeCategoryFilter, arcadeSearch]);
+
+  useEffect(() => {
+    if (
+      filteredArcadeGames.length > 0 &&
+      !filteredArcadeGames.some((g) => g.id === selectedGameId)
+    ) {
+      setSelectedGameId(filteredArcadeGames[0].id);
+    }
+  }, [filteredArcadeGames, selectedGameId]);
 
   const loadGlobalTab = useCallback(
     async (tab: 'xp' | 'level', cursorUid?: string | null) => {
@@ -262,22 +298,53 @@ export const GlobalLeaderboardPanel: React.FC<GlobalLeaderboardPanelProps> = ({
       {/* Arcade Game Selector & Period Switcher */}
       {activeTab === 'arcade' && (
         <section className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <label htmlFor="arcade-game-lb-select" className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
-                Game:
-              </label>
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={arcadeSearch}
+                  onChange={(e) => setArcadeSearch(e.target.value)}
+                  placeholder="Search 314 games..."
+                  aria-label="Search arcade games"
+                  className="h-10 w-44 pl-8 pr-2.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
               <select
-                id="arcade-game-lb-select"
-                value={selectedGameId}
-                onChange={(e) => setSelectedGameId(e.target.value as ArcadeGameId)}
-                className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                aria-label="Filter leaderboard games by category"
+                value={arcadeCategoryFilter}
+                onChange={(e) =>
+                  setArcadeCategoryFilter(e.target.value as 'All' | 'Classic 14' | ArcadeCategoryName)
+                }
+                className="h-10 px-2.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               >
-                {ARCADE_GAME_CATALOG.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.order}. {g.title} ({g.genre})
+                <option value="All">All ({ARCADE_GAME_CATALOG.length})</option>
+                <option value="Classic 14">Classic 14</option>
+                {arcadeCategories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
                   </option>
                 ))}
+              </select>
+
+              <select
+                id="arcade-game-lb-select"
+                aria-label="Select arcade game leaderboard"
+                value={selectedGameId}
+                onChange={(e) => setSelectedGameId(e.target.value as ArcadeGameId)}
+                className="h-10 max-w-[260px] px-3 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                {filteredArcadeGames.length === 0 ? (
+                  <option value={selectedGameId}>No matching games</option>
+                ) : (
+                  filteredArcadeGames.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.order}. {g.title} ({g.genre})
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 

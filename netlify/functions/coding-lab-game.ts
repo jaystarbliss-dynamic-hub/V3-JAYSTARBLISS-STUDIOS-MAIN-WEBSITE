@@ -1827,7 +1827,7 @@ export const handler: Handler = async (event) => {
       adminDb
         .collection('codingLabArcadeRecords')
         .where('userId', '==', uid)
-        .limit(20)
+        .limit(400)
         .get()
         .catch(() => null),
       adminDb.collection('codingLabProgress').doc(uid).get().catch(() => null),

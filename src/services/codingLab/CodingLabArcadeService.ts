@@ -463,7 +463,7 @@ export async function fetchStudentArcadeState(uid: string): Promise<StudentArcad
   }
 
   const snap = await getDocs(
-    query(collection(db, 'codingLabArcadeRecords'), where('userId', '==', uid), limit(20))
+    query(collection(db, 'codingLabArcadeRecords'), where('userId', '==', uid), limit(400))
   ).catch(() => null);
 
   const merged: StudentArcadeState['personalBests'] = { ...localBests };

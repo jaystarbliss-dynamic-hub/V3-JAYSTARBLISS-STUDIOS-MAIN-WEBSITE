@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Driftvale, a block world</title>
+<meta name="claude:search" content="Driftvale is a first-person voxel sandbox played in the browser. Explore islands, caves and blossom trees, mine and place blocks, and watch day turn to night. A block-building game with pixel textures, for keyboard or touch.">
+<style>
+:root{color-scheme:light dark;--ink:#fff;--panel:rgba(18,38,52,.82);--accent:#ffb84d;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{margin:0;height:100%;overflow:hidden;background:#12263a;color:var(--ink);font:14px system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{display:block}#game{position:fixed;inset:0}
+.hud{position:fixed;text-shadow:0 1px 3px #000;pointer-events:none}
+#cross{left:50%;top:50%;transform:translate(-50%,-50%);font-size:24px}
+#info{left:10px;top:calc(10px + env(safe-area-inset-top,0px));white-space:pre;line-height:1.5}
+#map{right:10px;top:calc(10px + env(safe-area-inset-top,0px));width:112px;height:112px;border:2px solid #fff8;border-radius:6px;image-rendering:pixelated}
+#bar{position:fixed;bottom:calc(8px + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);display:flex;gap:3px;background:var(--panel);padding:4px;border-radius:8px;max-width:96vw;overflow-x:auto}
+#bar button{background:none;border:2px solid transparent;border-radius:5px;padding:2px;flex:none}#bar button.on{border-color:var(--accent)}
+#bar canvas{width:32px;height:32px;image-rendering:pixelated}
+#wet{inset:0;background:#1668a855;display:none}
+#menu{position:fixed;inset:0;display:grid;place-content:center;text-align:center;background:var(--panel);padding:20px;line-height:1.7;z-index:5}
+#menu h1{font-size:52px;margin:0;letter-spacing:.02em}
+button.b{font:600 16px system-ui;padding:11px 22px;margin:5px;border:0;border-radius:8px;background:var(--accent);color:#2a1800}
+#touch{display:none}#touch button{position:fixed;width:58px;height:58px;border-radius:50%;border:2px solid #fff9;background:var(--panel);color:#fff;font-size:13px}
+</style></head><body>
+<div id="game"></div><div class="hud" id="wet"></div><div class="hud" id="cross">+</div>
+<div class="hud" id="info"></div><canvas class="hud" id="map" width="128" height="128"></canvas><div id="bar"></div>
+<div id="touch"><button id="tj" style="right:14px;bottom:80px">Jump</button><button id="tb" style="right:82px;bottom:80px">Mine</button><button id="tp" style="right:14px;bottom:148px">Build</button><button id="tf" style="right:82px;bottom:148px">Fly</button></div>
+<div id="menu"><div><h1>Driftvale</h1><p>Move with WASD, jump with Space, sprint with Shift.<br>Left click mines, right click builds. Keys 1–9 or the wheel pick a block.<br>F toggles flying (Space up, C down). Esc pauses.<br>On touch: drag the left side to walk, the right side to look.</p>
+<button class="b" id="play">Play</button><button class="b" id="fresh">New world</button></div></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const W=128,H=48,C=16,SEA=14,$=id=>document.getElementById(id);
+let save={seed:Math.random()*1e9|0,edits:{}};
+try{save=JSON.parse(localStorage.driftvale)||save}catch(e){}
+const persist=()=>{try{localStorage.driftvale=JSON.stringify(save)}catch(e){}};
+const hash=(x,y,z=0)=>{let h=Math.imul(x,374761393)^Math.imul(y,668265263)^Math.imul(z,1440662683)^save.seed;h=Math.imul(h^h>>>13,1274126177);return((h^h>>>16)>>>0)/4294967296};
+const mix=(a,b,t)=>a+(b-a)*t,fade=t=>t*t*(3-2*t);
+function noise(x,y,z=0){const X=Math.floor(x),Y=Math.floor(y),Z=Math.floor(z),u=fade(x-X),v=fade(y-Y),w=fade(z-Z);
+ const p=k=>mix(mix(hash(X,Y,k),hash(X+1,Y,k),u),mix(hash(X,Y+1,k),hash(X+1,Y+1,k),u),v);return mix(p(Z),p(Z+1),w)}
+
+// ---------- world generation ----------
+const world=new Uint8Array(W*H*W),top_=new Uint8Array(W*W);
+const inside=(x,y,z)=>x>=0&&y>=0&&z>=0&&x<W&&y<H&&z<W;
+const idx=(x,y,z)=>x+W*(z+W*y);
+const get=(x,y,z)=>inside(x,y,z)?world[idx(x,y,z)]:0;
+const put=(x,y,z,b)=>{if(inside(x,y,z))world[idx(x,y,z)]=b};
+const opaque=b=>b&&b!==5&&b!==12;
+const column=(x,z)=>{let y=H-1;while(y>0&&!opaque(get(x,y,z)))y--;top_[x+W*z]=y};
+for(let x=0;x<W;x++)for(let z=0;z<W;z++){
+ const m=Math.max(0,noise(x/45+9,z/45)-.45)*2;
+ const h=Math.floor(5+noise(x/32,z/32)*16+noise(x/11,z/11)*5+m*m*28);
+ for(let y=0;y<H;y++){let b=0;
+  if(y===0)b=16;
+  else if(y<h-3){b=3;const o=noise(x/3,y/3+40,z/3);if(o>.78)b=14;if(y<12&&noise(x/3+70,y/3,z/3)>.8)b=15}
+  else if(y<h)b=h<=SEA+1?4:2;
+  else if(y===h)b=h<=SEA+1?4:h>30?9:h>26?3:1;
+  else if(y<=SEA)b=5;
+  if(b&&b!==5&&y>1&&y<h-2&&h>SEA+2&&noise(x/9,y/6,z/9)>.69)b=0;
+  put(x,y,z,b)}
+}
+for(let x=3;x<W-3;x++)for(let z=3;z<W-3;z++){
+ let y=H-1;while(y&&!get(x,y,z))y--;
+ if(get(x,y,z)!==1||hash(x,z,7)>.018||y>H-10)continue;
+ const t=4+(hash(x,z,8)*3|0),leaf=noise(x/20,z/20+5)>.52?8:7;
+ for(let a=-2;a<=2;a++)for(let b=-1;b<=2;b++)for(let c=-2;c<=2;c++)
+  if(a*a+b*b*1.6+c*c<6.5&&!get(x+a,y+t+b,z+c))put(x+a,y+t+b,z+c,leaf);
+ for(let i=1;i<=t;i++)put(x,y+i,z,6);
+}
+for(const k in save.edits)world[k]=save.edits[k];
+for(let x=0;x<W;x++)for(let z=0;z<W;z++)column(x,z);
+
+// ---------- pixel textures ----------
+const atlas=document.createElement('canvas');atlas.width=80;atlas.height=64;const a2=atlas.getContext('2d');
+const cols=['#3fae7a','#8a5a44','#8a5a44','#7d8794','#e8cf8e','#2f86c8','#6b4536','#b98a5a','#2e7d5b','#ee8fb0','#eef6fb','#c99359','#a9503f','#bfeaf5','#ffc94d','#7d8794','#7d8794','#3a3d46'];
+cols.forEach((c,t)=>{const ox=t%5*16,oy=(t/5|0)*16;
+ for(let x=0;x<16;x++)for(let y=0;y<16;y++){let col=c,s=(hash(x,y,t+90)-.5)*34;
+  if(t===1&&y<3+hash(x,1,3)*3)col=cols[0];
+  if(t===6)s+=(x%4?8:-22);
+  if(t===7)s+=(Math.max(Math.abs(x-7.5),Math.abs(y-7.5))|0)%3?10:-20;
+  if(t===11&&(y%4===3||(x===(y>>2)*5%16)))s-=40;
+  if(t===12&&(y%4===3||(x+(y>>2&1)*4)%8===0))col='#d9c3a5';
+  if(t===5)s=Math.sin((x+y*3)*.8)*10;
+  if((t===15||t===16)&&hash(x>>1,y>>1,t)>.78)col=t===15?'#20232b':'#5cf2e0';
+  if(t===14&&(x<2||x>13||y<2||y>13||x===7))col='#5a3a22';
+  if(t===13){if(x&&y&&x<15&&y<15&&x+y!==9&&x+y!==11)continue;s=0}
+  a2.fillStyle=col;a2.fillRect(ox+x,oy+y,1,1);
+  a2.fillStyle=s>0?`rgba(255,255,255,${s/255})`:`rgba(0,0,0,${-s/255})`;a2.fillRect(ox+x,oy+y,1,1)}});
+// [top, side, bottom] tile per block id
+const T=[0,[0,1,2],[2,2,2],[3,3,3],[4,4,4],[5,5,5],[7,6,7],[8,8,8],[9,9,9],[10,10,10],[11,11,11],[12,12,12],[13,13,13],[14,14,14],[15,15,15],[16,16,16],[17,17,17]];
+
+// ---------- rendering ----------
+const R=new THREE.WebGLRenderer();R.setPixelRatio(Math.min(devicePixelRatio,2));$('game').appendChild(R.domElement);
+const scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(75,1,.08,600);cam.rotation.order='YXZ';
+scene.fog=new THREE.Fog(0x88ccee,40,105);scene.background=new THREE.Color();
+const resize=()=>{R.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()};addEventListener('resize',resize);resize();
+const tex=new THREE.CanvasTexture(atlas);tex.magFilter=tex.minFilter=THREE.NearestFilter;tex.generateMipmaps=false;
+const mk=o=>new THREE.MeshBasicMaterial(Object.assign({map:tex,vertexColors:true},o));
+const mats=[mk({alphaTest:.5}),mk(),mk({transparent:true,opacity:.68,depthWrite:false,side:2})];
+const FACES=[[[1,0,0],[0,0,-1],[0,1,0],.8],[[-1,0,0],[0,0,1],[0,1,0],.8],[[0,1,0],[1,0,0],[0,0,-1],1],[[0,-1,0],[1,0,0],[0,0,1],.55],[[0,0,1],[1,0,0],[0,1,0],.68],[[0,0,-1],[-1,0,0],[0,1,0],.68]];
+const chunks={};
+function build(cx,cz){
+ const key=cx+','+cz;(chunks[key]||[]).forEach(m=>{scene.remove(m);m.geometry.dispose()});
+ const G=[0,1,2].map(()=>({p:[],c:[],u:[],i:[]}));
+ for(let x=cx*C;x<cx*C+C;x++)for(let z=cz*C;z<cz*C+C;z++)for(let y=0;y<H;y++){
+  const b=get(x,y,z);if(!b)continue;
+  FACES.forEach(([n,u,v,shade],f)=>{
+   const q=[x+n[0],y+n[1],z+n[2]],nb=get(...q);
+   if(opaque(nb)||nb===b||(b===5&&nb)||q[1]<0)return;
+   const g=G[b===5?2:b===13?1:0],t=T[b][f===2?0:f===3?2:1],base=g.p.length/3,ao=[];
+   const sky=inside(...q)&&q[1]<=top_[q[0]+W*q[2]]?Math.max(.3,1-(top_[q[0]+W*q[2]]-q[1]+1)*.12):1;
+   [[0,0],[1,0],[1,1],[0,1]].forEach(([s,r])=>{
+    const o=i=>(i===0?x:i===1?y:z)+.5+n[i]*.5+u[i]*(s-.5)+v[i]*(r-.5);
+    g.p.push(o(0),o(1)-(b===5&&f===2?.12:0),o(2));
+    const du=u.map(k=>k*(s?1:-1)),dv=v.map(k=>k*(r?1:-1));
+    const occ=(A,B)=>opaque(get(q[0]+A*du[0]+B*dv[0],q[1]+A*du[1]+B*dv[1],q[2]+A*du[2]+B*dv[2]))?1:0;
+    const s1=occ(1,0),s2=occ(0,1),l=s1&&s2?0:3-s1-s2-occ(1,1);ao.push(l);
+    const k=b===13?1:shade*[.45,.64,.82,1][l]*sky;g.c.push(k,k,k);
+    g.u.push((t%5+(s?.995:.005))/5,1-((t/5|0)+(r?.005:.995))/4)});
+   (ao[0]+ao[2]<ao[1]+ao[3]?[1,2,3,1,3,0]:[0,1,2,0,2,3]).forEach(i=>g.i.push(base+i));
+  })}
+ chunks[key]=G.map((g,i)=>{const geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.Float32BufferAttribute(g.p,3));geo.setAttribute('color',new THREE.Float32BufferAttribute(g.c,3));
+  geo.setAttribute('uv',new THREE.Float32BufferAttribute(g.u,2));geo.setIndex(g.i);geo.computeBoundingSphere();
+  const m=new THREE.Mesh(geo,mats[i]);scene.add(m);return m});
+}
+for(let x=0;x<W/C;x++)for(let z=0;z<W/C;z++)build(x,z);
+
+// ---------- sky ----------
+const sky=new THREE.Group();scene.add(sky);
+const disc=(c,s)=>{const m=new THREE.Mesh(new THREE.PlaneGeometry(s,s),new THREE.MeshBasicMaterial({color:c,fog:false,side:2}));sky.add(m);return m};
+const sun=disc(0xffe9a0,22),moon=disc(0xdfe8ff,13);
+const sp=[];for(let i=0;i<700;i++){const v=new THREE.Vector3(hash(i,1)-.5,hash(i,2)-.4,hash(i,3)-.5).setLength(300);sp.push(v.x,v.y,v.z)}
+const sg=new THREE.BufferGeometry();sg.setAttribute('position',new THREE.Float32BufferAttribute(sp,3));
+const stars=new THREE.Points(sg,new THREE.PointsMaterial({size:1.6,sizeAttenuation:false,fog:false,transparent:true}));sky.add(stars);
+const clouds=new THREE.Group(),cm=new THREE.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:.7});scene.add(clouds);
+for(let i=0;i<40;i++){const m=new THREE.Mesh(new THREE.BoxGeometry(8+hash(i,4)*14,2,6+hash(i,5)*10),cm);m.position.set(hash(i,6)*260-65,58+hash(i,7)*3,hash(i,8)*260-65);clouds.add(m)}
+const outline=new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1.004,1.004,1.004)),new THREE.LineBasicMaterial({color:0x111111}));scene.add(outline);
+
+// ---------- player ----------
+const P={x:64.5,y:H,z:64.5,vy:0,yaw:.8,pitch:-.2,fly:false,ground:false};
+for(let r=0;r<60;r++){const x=64+r,h=top_[x+W*64];if(h>SEA){P.x=x+.5;break}}
+const spawn=()=>{P.y=top_[(P.x|0)+W*(P.z|0)]+6;P.vy=0};spawn();
+const hits=(x,y,z)=>{if(x<.3||z<.3||x>W-.3||z>W-.3)return true;
+ for(let a=Math.floor(x-.3);a<=Math.floor(x+.3);a++)for(let b=Math.floor(y);b<=Math.floor(y+1.7);b++)for(let c=Math.floor(z-.3);c<=Math.floor(z+.3);c++){const k=get(a,b,c);if(k&&k!==5)return true}return false};
+const LIST=[1,2,3,4,6,10,11,12,13,7,8,9],NAMES=['Meadow turf','Soil','Stone','Sand','Log','Planks','Brick','Glass','Lantern','Leaves','Blossom','Snow'];
+let sel=0,playing=false,hit=null;
+const pick=i=>{sel=(i+LIST.length)%LIST.length;[...$('bar').children].forEach((e,j)=>e.className=j===sel?'on':'')};
+LIST.forEach((b,i)=>{const e=document.createElement('button'),c=document.createElement('canvas'),t=T[b][1];c.width=c.height=16;
+ c.getContext('2d').drawImage(atlas,t%5*16,(t/5|0)*16,16,16,0,0,16,16);e.title=NAMES[i];e.setAttribute('aria-label',NAMES[i]);e.appendChild(c);e.onclick=()=>pick(i);$('bar').appendChild(e)});pick(0);
+let ac;function blip(f){try{ac=ac||new AudioContext();const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime;o.type='triangle';o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(f/3,t+.1);g.gain.setValueAtTime(.15,t);g.gain.exponentialRampToValueAtTime(.001,t+.12);o.connect(g).connect(ac.destination);o.start();o.stop(t+.13)}catch(e){}}
+function ray(){const d=new THREE.Vector3();cam.getWorldDirection(d);let prev=null;
+ for(let t=0;t<6;t+=.02){const c=[cam.position.x+d.x*t,cam.position.y+d.y*t,cam.position.z+d.z*t].map(Math.floor),b=get(...c);
+  if(b&&b!==5)return{c,prev};prev=c}return null}
+function edit(place){hit=ray();if(!hit)return;const c=place?hit.prev:hit.c;if(!c||!inside(...c))return;const [x,y,z]=c;
+ if(!place&&get(x,y,z)===16)return;const old=get(x,y,z);put(x,y,z,place?LIST[sel]:0);
+ if(place&&hits(P.x,P.y,P.z)){put(x,y,z,old);return}
+ save.edits[idx(x,y,z)]=get(x,y,z);persist();column(x,z);blip(place?260:160);
+ const set=new Set();for(const a of[-1,0,1])for(const b of[-1,0,1]){const i=(x+a)/C|0,j=(z+b)/C|0;if(i>=0&&j>=0&&i<W/C&&j<W/C)set.add(i+','+j)}
+ set.forEach(k=>build(...k.split(',').map(Number)))}
+
+// ---------- input ----------
+const keys={},look=(dx,dy,s)=>{P.yaw-=dx*s;P.pitch=Math.max(-1.55,Math.min(1.55,P.pitch-dy*s))};
+addEventListener('keydown',e=>{keys[e.code]=1;if(e.code==='KeyF'){P.fly=!P.fly;P.vy=0}if(e.code==='Escape')pause();const n=+e.key;if(n>0)pick(n-1);if(e.code==='Space')e.preventDefault()});
+addEventListener('keyup',e=>keys[e.code]=0);addEventListener('blur',()=>{for(const k in keys)keys[k]=0});
+addEventListener('wheel',e=>pick(sel+Math.sign(e.deltaY)));
+const el=R.domElement;let drag=0,move={x:0,y:0};const touches={};
+el.addEventListener('contextmenu',e=>e.preventDefault());
+el.addEventListener('pointerdown',e=>{if(e.pointerType==='touch'){touches[e.pointerId]={x:e.clientX,y:e.clientY,left:e.clientX<innerWidth/2};el.setPointerCapture(e.pointerId);return}
+ if(document.pointerLockElement)edit(e.button===2);else drag=1});
+addEventListener('pointerup',e=>{if(touches[e.pointerId]){if(touches[e.pointerId].left)move={x:0,y:0};delete touches[e.pointerId]}else if(drag){if(drag<6)edit(e.button===2);drag=0}});
+addEventListener('pointercancel',e=>{delete touches[e.pointerId];move={x:0,y:0}});
+addEventListener('pointermove',e=>{const t=touches[e.pointerId];
+ if(t){if(t.left)move={x:Math.max(-1,Math.min(1,(e.clientX-t.x)/50)),y:Math.max(-1,Math.min(1,(e.clientY-t.y)/50))};else{look(e.clientX-t.x,e.clientY-t.y,.006);t.x=e.clientX;t.y=e.clientY}}
+ else if(document.pointerLockElement)look(e.movementX,e.movementY,.0024);else if(drag){drag+=Math.abs(e.movementX)+Math.abs(e.movementY);look(e.movementX,e.movementY,.005)}});
+const pause=()=>{playing=false;$('menu').style.display='grid';$('play').textContent='Resume'};
+document.addEventListener('pointerlockchange',()=>{if(!document.pointerLockElement&&playing&&!touchy)pause()});
+const touchy=matchMedia('(pointer:coarse)').matches;if(touchy)$('touch').style.display='block';
+$('play').onclick=()=>{playing=true;$('menu').style.display='none';$('play').blur();if(!touchy)try{const p=el.requestPointerLock();if(p)p.catch(()=>{})}catch(e){}};
+let armed=false;$('fresh').onclick=e=>{if(!armed){armed=true;e.target.textContent='Press again to erase this world';return}save={seed:Math.random()*1e9|0,edits:{}};persist();location.reload()};
+$('tj').onpointerdown=()=>keys.Space=1;$('tj').onpointerup=$('tj').onpointercancel=()=>keys.Space=0;
+$('tb').onclick=()=>edit(false);$('tp').onclick=()=>edit(true);$('tf').onclick=()=>{P.fly=!P.fly;P.vy=0};
+
+// ---------- minimap and loop ----------
+const mc=$('map').getContext('2d');
+function minimap(){for(let x=0;x<W;x++)for(let z=0;z<W;z++){const y=top_[x+W*z],b=get(x,y,z);mc.fillStyle=y<SEA?'#2f86c8':cols[T[b]?T[b][0]:3];mc.fillRect(x,z,1,1)}
+ mc.save();mc.translate(P.x,P.z);mc.rotate(-P.yaw);mc.fillStyle='#fff';mc.beginPath();mc.moveTo(0,-7);mc.lineTo(4,4);mc.lineTo(-4,4);mc.fill();mc.restore()}
+let last=performance.now(),day=.12,tick=0;
+const night=new THREE.Color(0x0a1028),noon=new THREE.Color(0x87cdee),dusk=new THREE.Color(0xf29a6b);
+function frame(now){requestAnimationFrame(frame);const dt=Math.min(.05,(now-last)/1000);last=now;
+ const feet=get(P.x|0,P.y+.4|0,P.z|0)===5;
+ if(playing){day=(day+dt/480)%1;
+  let f=(keys.KeyW?1:0)-(keys.KeyS?1:0)-move.y,s=(keys.KeyD?1:0)-(keys.KeyA?1:0)+move.x;const n=Math.max(1,Math.hypot(f,s));
+  const sp=(P.fly?11:feet?3:4.5)*(keys.ShiftLeft?1.6:1)*dt/n,sin=Math.sin(P.yaw),cos=Math.cos(P.yaw);
+  const dx=(-sin*f+cos*s)*sp,dz=(-cos*f-sin*s)*sp;
+  const walk=(x,z)=>{if(!hits(x,P.y,z)){P.x=x;P.z=z}else if((P.ground||feet)&&!hits(x,P.y+1.05,z)){P.x=x;P.z=z;P.y+=1.05}};
+  walk(P.x+dx,P.z);walk(P.x,P.z+dz);
+  if(P.fly)P.vy=((keys.Space?1:0)-(keys.KeyC?1:0))*9;
+  else if(feet){P.vy=Math.max(-3,P.vy-8*dt);if(keys.Space)P.vy=4}
+  else{P.vy=Math.max(-18,P.vy-26*dt);if(keys.Space&&P.ground)P.vy=8.4}
+  const ny=P.y+P.vy*dt;P.ground=false;
+  if(!hits(P.x,ny,P.z))P.y=ny;else{if(P.vy<0){P.ground=true;P.y=Math.floor(ny)+1}P.vy=0}
+  if(P.y<-10)spawn()}
+ cam.position.set(P.x,P.y+1.55,P.z);cam.rotation.set(P.pitch,P.yaw,0);
+ const ang=day*Math.PI*2,h=Math.sin(ang),lit=Math.max(0,Math.min(1,h*2.5+.5));
+ scene.background.copy(night).lerp(noon,lit).lerp(dusk,Math.max(0,.6-Math.abs(h)*2.2));scene.fog.color.copy(scene.background);
+ const b=.28+.72*lit;mats[0].color.setScalar(b);mats[2].color.setScalar(b);cm.color.setScalar(b);
+ sky.position.copy(cam.position);sun.position.set(Math.cos(ang)*250,h*250,40);moon.position.copy(sun.position).negate();sun.lookAt(cam.position);moon.lookAt(cam.position);
+ stars.material.opacity=1-lit;clouds.position.x=(now/900)%130;
+ mats[2].map.needsUpdate=false;
+ $('wet').style.display=get(P.x|0,cam.position.y|0,P.z|0)===5?'block':'none';
+ hit=ray();outline.visible=!!hit;if(hit)outline.position.set(...hit.c.map(v=>v+.5));
+ if(++tick%15===1){minimap();const hr=(day*24+6)%24|0;$('info').textContent=`${NAMES[sel]}\nx ${P.x|0}  y ${P.y|0}  z ${P.z|0}\n${String(hr).padStart(2,'0')}:00${P.fly?'  flying':''}`}
+ R.render(scene,cam)}
+requestAnimationFrame(frame);
+</script></body></html>

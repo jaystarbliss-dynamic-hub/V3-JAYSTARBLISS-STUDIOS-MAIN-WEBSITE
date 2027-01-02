@@ -8,10 +8,13 @@ import {
   RotateCcw,
   Timer,
   Trophy,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
   ARCADE_GAME_BY_ID,
+  isClassicArcadeGameId,
   type ArcadeBonusStageDefinition,
   type ArcadeGameId,
   type ArcadeGameLeaderboardEntry,
@@ -28,6 +31,21 @@ import { ArcadeCanvasEngine } from './engine/ArcadeCanvasEngine';
 import type { ArcadeHudSnapshot, ArcadeRunResult } from './engine/types';
 import { createArcadeGameScene } from './games';
 import { ArcadeGameArtwork } from './ArcadeGameArtwork';
+import { ExpansionGameHost } from './expansion/ExpansionGameHost';
+import { isVoxelSoundMuted, setVoxelSoundMuted } from './voxel/voxelSound';
+
+const RECENT_GAMES_STORAGE_KEY = 'coding_lab_arcade_recent';
+
+function recordRecentArcadeGame(gameId: ArcadeGameId) {
+  try {
+    const raw = window.localStorage.getItem(RECENT_GAMES_STORAGE_KEY);
+    const list: string[] = raw ? JSON.parse(raw) : [];
+    const next = [gameId, ...list.filter((id) => id !== gameId)].slice(0, 24);
+    window.localStorage.setItem(RECENT_GAMES_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota / privacy mode errors
+  }
+}
 
 interface ArcadeGameModalProps {
   gameId: ArcadeGameId;
@@ -49,7 +67,11 @@ export const ArcadeGameModal: React.FC<ArcadeGameModalProps> = ({
   onRecordUpdated,
 }) => {
   const game = ARCADE_GAME_BY_ID[gameId];
-  const scene = useMemo(() => createArcadeGameScene(gameId), [gameId]);
+  const isClassic = isClassicArcadeGameId(gameId);
+  const scene = useMemo(
+    () => (isClassic ? createArcadeGameScene(gameId) : null),
+    [gameId, isClassic]
+  );
 
   const [phase, setPhase] = useState<ModalPhase>('intro');
   const [runKey, setRunKey] = useState(1);
@@ -59,6 +81,7 @@ export const ArcadeGameModal: React.FC<ArcadeGameModalProps> = ({
   const [submitRes, setSubmitRes] = useState<ArcadeScoreSubmitResponse | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [localBest, setLocalBest] = useState(personalBest);
+  const [soundMuted, setSoundMuted] = useState(() => isVoxelSoundMuted());
 
   // Per-game leaderboard state
   const [lbPeriod, setLbPeriod] = useState<ArcadeLeaderboardPeriod>('all_time');
@@ -71,7 +94,36 @@ export const ArcadeGameModal: React.FC<ArcadeGameModalProps> = ({
     setLocalBest(personalBest);
   }, [personalBest]);
 
+  // Keyboard pause support for voxel expansion games (classic canvas handles its own hotkey)
+  useEffect(() => {
+    if (isClassic) return;
+    if (phase !== 'playing' && phase !== 'paused') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isInput =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable);
+      if (e.key === 'Escape' || (!isInput && (e.key === 'p' || e.key === 'P'))) {
+        if (e.key === 'Escape') e.preventDefault();
+        setPhase((p) => (p === 'paused' ? 'playing' : 'paused'));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isClassic, phase]);
+
+  const toggleSoundMute = useCallback(() => {
+    setSoundMuted((prev) => {
+      const next = !prev;
+      setVoxelSoundMuted(next);
+      return next;
+    });
+  }, []);
+
   const startFreshRun = useCallback(async () => {
+    recordRecentArcadeGame(gameId);
     setLastResult(null);
     setSubmitRes(null);
     setHud({ score: 0 });
@@ -223,6 +275,17 @@ export const ArcadeGameModal: React.FC<ArcadeGameModalProps> = ({
 
         {/* Controls */}
         <div className="flex items-center gap-1.5">
+          {!isClassic && (
+            <button
+              type="button"
+              onClick={toggleSoundMute}
+              className="p-2 rounded-lg text-slate-200 hover:bg-slate-800 transition-colors"
+              title={soundMuted ? 'Unmute Voxel Audio' : 'Mute Voxel Audio'}
+              aria-label={soundMuted ? 'Unmute audio' : 'Mute audio'}
+            >
+              {soundMuted ? <VolumeX className="w-4 h-4 text-slate-400" /> : <Volume2 className="w-4 h-4 text-sky-400" />}
+            </button>
+          )}
           {phase === 'playing' && (
             <button
               type="button"
@@ -314,14 +377,24 @@ export const ArcadeGameModal: React.FC<ArcadeGameModalProps> = ({
 
         {(phase === 'playing' || phase === 'paused') && (
           <div className="relative w-full h-full flex items-center justify-center">
-            <ArcadeCanvasEngine
-              scene={scene}
-              paused={phase === 'paused'}
-              runKey={runKey}
-              onRequestPause={() => setPhase((p) => (p === 'paused' ? 'playing' : 'paused'))}
-              onHudUpdate={setHud}
-              onGameOver={handleGameOver}
-            />
+            {isClassic && scene ? (
+              <ArcadeCanvasEngine
+                scene={scene}
+                paused={phase === 'paused'}
+                runKey={runKey}
+                onRequestPause={() => setPhase((p) => (p === 'paused' ? 'playing' : 'paused'))}
+                onHudUpdate={setHud}
+                onGameOver={handleGameOver}
+              />
+            ) : (
+              <ExpansionGameHost
+                game={game}
+                paused={phase === 'paused'}
+                runKey={runKey}
+                onHudUpdate={setHud}
+                onGameOver={handleGameOver}
+              />
+            )}
 
             {phase === 'paused' && (
               <div className="absolute inset-0 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center z-20">

@@ -1,0 +1,1081 @@
+# MASTER IMPLEMENTATION PROMPT: 300 NEW MINECRAFT-STYLE ARCADE GAMES FOR THE JAYSTARBLISS CODING LAB
+
+## PROJECT: JAYSTARBLISS STUDIOS — CODING LAB ARCADE EXPANSION
+
+You are working inside the existing Jaystarbliss Studios project in Google AI Studio.
+
+Your assignment is to implement **300 completely new, playable arcade games** in the existing Coding Lab.
+
+These games must become part of the existing Coding Lab recreational Arcade experience, using the new Minecraft-inspired visual and gameplay presentation that has been developed in this current working project.
+
+This is a substantial expansion of an existing system. It is not a request to create a separate gaming website or replace the existing Coding Lab.
+
+**IMPORTANT PROJECT CONTEXT**
+
+The current Google AI Studio working project contains recent updates that have not yet been pushed to GitHub.
+
+Therefore:
+
+- Work exclusively with the current working project in this Google AI Studio environment.
+- Treat the current workspace as the latest source of truth.
+- Do not pull, restore or overwrite files from an older GitHub version.
+- Do not assume the existing GitHub implementation represents the current Coding Lab.
+- Inspect the newest Minecraft-style game implementation already present in the working project.
+- Reuse its rendering approach, components, visual conventions, environment design and existing improvements.
+- Preserve all recent changes, including work that may not yet be committed or pushed.
+
+The new games must integrate naturally into this latest version of Coding Lab.
+
+---
+
+# PART A — THE MAIN OBJECTIVE
+
+## 1. EXPAND THE ARCADE TO 314 DISTINCT GAMES
+
+The existing Coding Lab Arcade contains 14 games.
+
+We are adding 300 new games to that collection.
+
+The intended catalogue is therefore:
+
+- 14 existing games.
+- 300 new games.
+- 314 total distinct game experiences.
+
+Do not delete, rename, replace or downgrade the original 14 games.
+
+Preserve all existing gameplay, saved personal bests, game identifiers, leaderboard identities and existing student records.
+
+The 300 new games must be individually implemented, not simply added as names to a catalogue.
+
+Every game must have:
+
+- A unique and recognisable identity.
+- A distinct gameplay concept.
+- Its own main objective.
+- Its own interactive mechanics.
+- A clearly defined win condition.
+- Appropriate failure or completion conditions.
+- A scoring or performance system.
+- Difficulty progression.
+- Properly designed instructions.
+- Responsive desktop and mobile controls.
+- A visually distinct environment.
+- Appropriate sound and visual feedback.
+- A polished start, gameplay, pause and completion experience.
+
+Do not count different backgrounds, character colours, titles or obstacle arrangements as different games.
+
+The games must offer meaningfully different experiences.
+
+## 2. PRESERVE THE EXISTING BONUS-STAGE SYSTEM
+
+The Coding Lab already has 300 bonus-stage milestones distributed throughout its 3,000 coding levels.
+
+These should remain connected to the existing progression system.
+
+The intended future experience is to have a much richer selection of bonus games, rather than repeatedly sending students to the same few games.
+
+Create a reliable assignment system that can introduce the 300 new games across the existing bonus-stage milestones.
+
+Important requirements:
+
+- Aim for 300 unique new game assignments across the 300 existing bonus milestones.
+- Avoid assigning the same new game repeatedly throughout the progression.
+- Avoid consecutively assigning games with nearly identical mechanics.
+- Rotate gameplay genres intelligently.
+- Preserve the original 14 games as additional Arcade collection entries.
+- Where possible, make existing games available for replay independently of their historical bonus-stage assignments.
+
+### Backward compatibility is mandatory.
+
+Before changing bonus-stage assignments, inspect how student unlocks are stored.
+
+Preserve:
+
+- Existing `bonusStageId` values.
+- Previously earned bonus-stage unlocks.
+- Existing stage-to-game associations for already earned rewards.
+- Existing personal bests.
+- Existing game records.
+- Existing leaderboard identities.
+- Existing student Arcade progress.
+
+Use versioned bonus-stage definitions or an equivalent backward-compatible migration where necessary.
+
+Never silently replace an already-earned bonus reward with another game.
+
+Never reset existing student progress simply because the Arcade catalogue has expanded.
+
+New students should receive the new experience from the beginning, while existing students should transition without losing anything.
+
+Do not change academic Coding Lab XP, coding-level completion or the main learning progression when arcade games are introduced.
+
+---
+
+# PART B — THE VISUAL STANDARD
+
+## 3. USE THE NEW MINECRAFT-STYLE PRESENTATION
+
+This is one of the most important requirements.
+
+I want all 300 games to use the same high-quality Minecraft-inspired visual presentation that has recently been introduced in the current working Coding Lab project.
+
+First, inspect the latest implementation and understand exactly how this visual treatment has been achieved.
+
+Do not revert to the older crude-looking arcade artwork.
+
+Do not introduce a completely different design language.
+
+The new games should look as though they belong to one carefully designed gaming universe.
+
+### Visual direction
+
+Use an original, detailed voxel and block-world aesthetic inspired by Minecraft's visual language.
+
+The games should feature:
+
+- Beautiful block-based environments.
+- Carefully modelled voxel objects.
+- Detailed environmental textures.
+- Realistic-looking block materials.
+- Detailed terrain and scenery.
+- Layered environments.
+- Proper object depth.
+- Soft environmental shadows.
+- Ambient occlusion where supported.
+- Attractive directional lighting.
+- Daylight, sunset, night and indoor lighting variations.
+- Realistic reflections where appropriate.
+- Environmental particles.
+- Animated environmental objects.
+- Subtle atmospheric effects.
+- Detailed character models.
+- Smooth movement and transitions.
+- Appropriate environmental sound effects.
+- Beautifully constructed game scenes.
+
+Use the current project's actual rendering capabilities and visual architecture. Do not introduce unnecessarily expensive technology when the existing rendering engine can achieve the desired outcome.
+
+### Make the games visually rich.
+
+I do not want:
+
+- Flat coloured rectangles representing entire environments.
+- Random geometric polygons used as characters.
+- Emoji used as replacement game artwork.
+- Unfinished-looking placeholder sprites.
+- Crude clip-art environments.
+- Generic backgrounds with only a title changed.
+- Repeated identical scenes with different colours.
+- Cheap-looking interface elements.
+- Unanimated objects that should be moving.
+- Empty environments that feel like development prototypes.
+
+Every game should look intentionally designed and professionally finished.
+
+### Minecraft-inspired doesn't mean every game must be a 3D game.
+
+Some games are naturally better as 2D experiences.
+
+For example:
+
+- Sudoku Garden should remain an accessible number puzzle.
+- Word Ladder Workshop should concentrate on word interactions.
+- Snapshot Recall should focus on memory.
+- Beat Weaver should focus on rhythm.
+- Domino Architect should focus on chain reactions.
+
+Do not force inappropriate 3D gameplay into these games.
+
+Instead, apply the Minecraft-inspired aesthetic to their presentation.
+
+For a 2D game, use:
+- A beautifully rendered voxel-style scene.
+- Block-textured objects.
+- Detailed layered backgrounds.
+- Isometric or side-view environments where appropriate.
+- 3D-looking voxel props.
+- Attractive lighting and shadows.
+- Smooth animations.
+- A carefully designed interface that belongs to the Minecraft-inspired world.
+
+A 2D game should still feel visually rich and polished.
+
+### Originality and assets
+
+Create original game characters, environments, textures, props and visual assets.
+
+Do not copy official Minecraft characters, branding, interface assets, textures or proprietary game artwork.
+
+The objective is a coherent voxel sandbox aesthetic with original Jaystarbliss identities.
+
+---
+
+# PART C — GAMEPLAY QUALITY
+
+## 4. EVERY GAME MUST BE GENUINELY PLAYABLE
+
+Do not simply produce 300 menu cards.
+
+Do not generate 300 titles with a generic click-to-score interaction.
+
+Do not create fake gameplay that consists of selecting the correct answer repeatedly without meaningful game mechanics.
+
+Each title must correspond to a functional game.
+
+For every game, implement:
+
+1. A welcome/start screen.
+2. A brief explanation of the objective.
+3. Interactive gameplay.
+4. Meaningful game rules.
+5. Appropriate scoring.
+6. Clear success and failure states.
+7. A restart option.
+8. A pause/resume option where appropriate.
+9. A completion screen.
+10. A replay option.
+
+Where appropriate, also include:
+
+- Level selection.
+- Progressive stages.
+- Randomised challenges.
+- Increasing difficulty.
+- Collectibles.
+- Unlockable cosmetic elements.
+- Personal best tracking.
+- Achievement conditions.
+- Daily challenges.
+
+The Arcade should feel like a real collection of independent mini-games.
+
+## 5. MAKE EACH GENRE FEEL DIFFERENT
+
+The 300 games have different educational and recreational purposes.
+
+Do not implement all of them using the same interaction pattern.
+
+For example:
+
+A detective game should involve observation, clue analysis and deduction.
+
+A strategy game should involve decisions, positioning and planning.
+
+A physics game should involve movement, forces and reactions.
+
+A simulation game should involve resource management and changing conditions.
+
+A music game should involve rhythm, sound and timing.
+
+A memory game should involve recall and recognition.
+
+A creative game should involve actual creative choices and composition.
+
+A puzzle game should require reasoning rather than random tapping.
+
+A geography game should involve locations, maps and geographical recognition.
+
+A science game should demonstrate understandable scientific concepts.
+
+Build reusable foundations where sensible, but each game's actual rules, objectives, scene design and challenge structure must be distinct.
+
+---
+
+# PART D — THE 300 GAME DEVELOPMENT CATALOGUE
+
+Implement all 300 games below.
+
+These names and concepts form the approved catalogue. You may refine the gameplay details to make them more enjoyable, but do not quietly omit games or replace them with unrelated concepts.
+
+## CATEGORY 1: MYSTERY, DETECTIVE AND DEDUCTION
+
+1. **Clockmaker's Alibi** — Examine clock times and determine which character's story is impossible.
+2. **Cipher Cabinet** — Decode secret messages using changing symbol and letter rules.
+3. **Museum Mystery** — Find which artefact was moved by analysing visitor clues.
+4. **The Missing Blueprint** — Reconstruct a missing design from scattered technical clues.
+5. **Lighthouse Signals** — Interpret flashing signals to identify ships and their destinations.
+6. **Parcel Detective** — Discover which parcel belongs to which recipient using clues.
+7. **Starship Manifest** — Find the incorrect passenger record aboard a fictional spacecraft.
+8. **The Secret Garden Case** — Solve a garden mystery by examining plants and objects.
+9. **Portrait Switch** — Identify portraits that have been secretly altered.
+10. **The Broken Compass** — Reconstruct the correct direction from contradictory navigation clues.
+11. **Library of Clues** — Discover a missing book using clues hidden among library records.
+12. **The Silent Orchestra** — Identify the missing instrument from a performance's clues.
+13. **The Lost Recipe** — Reconstruct a recipe from incomplete ingredient notes.
+14. **Midnight at the Museum** — Work out which exhibits changed positions overnight.
+15. **The Unfinished Map** — Complete a map by interpreting geographical clues.
+16. **Signal Station** — Identify the correct message from scrambled radio transmissions.
+17. **Curious Footprints** — Match different footprints to the creatures that made them.
+18. **The Room of Mirrors** — Discover which reflection does not match reality.
+19. **The Astronomer's Notebook** — Reconstruct an observation from incomplete star charts.
+20. **The Vanishing Colours** — Determine the missing colour sequence from visual clues.
+
+## CATEGORY 2: WORD AND LANGUAGE GAMES
+
+21. **Anagram Market** — Rearrange mixed letters to discover requested products.
+22. **Word Ladder Workshop** — Transform one word into another by changing one letter at a time.
+23. **Rhyme Time** — Match words that rhyme under progressively harder rules.
+24. **Letter Forge** — Build valid words from available letter tiles.
+25. **Word Grid Explorer** — Find connected words hidden inside a changing letter grid.
+26. **Spellbound Tiles** — Arrange letter tiles to complete difficult spellings.
+27. **Story Scrambler** — Put scattered sentences into the correct story order.
+28. **Idiom Illustrator** — Match expressions with their intended meanings.
+29. **Synonym Switch** — Replace highlighted words with suitable alternatives.
+30. **Opposite Day** — Match words with their antonyms.
+31. **Missing Vowels** — Restore vowels to complete incomplete words.
+32. **Sentence Builder** — Arrange words into grammatically correct sentences.
+33. **Word Search Safari** — Discover hidden words in themed letter boards.
+34. **Caption Clash** — Match creative captions to unusual pictures.
+35. **Dictionary Detective** — Find the correct definition from several possibilities.
+36. **Syllable Sorter** — Group words according to their syllable counts.
+37. **Prefix and Suffix Factory** — Combine word parts to generate valid words.
+38. **Compound Word Crafter** — Join two words to form new compound words.
+39. **One-Letter Change** — Complete challenges by changing exactly one letter.
+40. **Story Ending Studio** — Select and construct logical endings to incomplete stories.
+
+## CATEGORY 3: MEMORY AND OBSERVATION
+
+41. **Snapshot Recall** — Study a scene briefly and answer questions about what appeared.
+42. **Pattern Parade** — Remember and reproduce increasingly complex visual patterns.
+43. **Sound Sequence** — Listen to a sequence of sounds and reproduce the order.
+44. **Hidden Object Pantry** — Memorise objects before they disappear from a cupboard.
+45. **Colour Echo** — Repeat sequences of flashing colours.
+46. **Disappearing Gallery** — Identify which paintings disappear from a gallery.
+47. **Matchbox Memory** — Remember the positions of matching objects under covered boxes.
+48. **Order the Orchestra** — Recall and reconstruct the order of musical instruments.
+49. **Footstep Recall** — Reproduce a sequence of footsteps across a floor.
+50. **What Changed in the Room?** — Spot small changes between two room scenes.
+51. **Shadow Sequence** — Remember the order of moving shadows.
+52. **Flashcard Frenzy** — Quickly match previously revealed pairs of information.
+53. **Museum Memorist** — Remember exhibit details and answer observation questions.
+54. **Recipe Recall** — Memorise ingredients and reconstruct their original order.
+55. **Constellation Recall** — Reproduce star arrangements after they disappear.
+56. **Symbol Safari** — Remember symbols and locate their matching appearances.
+57. **Number Echo** — Recall increasingly long sequences of numbers.
+58. **Object Trail** — Remember the order in which objects appeared along a route.
+59. **Reverse Recall** — Repeat sequences backwards rather than forwards.
+60. **The Memory Palace** — Explore rooms and remember where specific items were placed.
+
+## CATEGORY 4: BOARD GAMES AND STRATEGY
+
+61. **Hexa Kingdoms** — Capture territory on a hexagonal strategy board.
+62. **Tiny Tactician** — Defeat an opponent using a limited collection of units.
+63. **Island Majority** — Control islands by managing resources and positioning.
+64. **Castle Lines** — Protect a castle by placing defensive pieces strategically.
+65. **Checkpoint Chess** — Play a simplified chess variant with special objectives.
+66. **Fox and Geese** — Outsmart opposing pieces using asymmetric board-game rules.
+67. **River Traders** — Trade resources and control valuable river settlements.
+68. **Four Corners** — Capture four strategic corners before an opponent.
+69. **Lantern Strategy** — Expand light across a board while blocking an opponent.
+70. **Garden Grid** — Compete to create the most valuable connected garden.
+71. **Tidal Territory** — Claim territory as the available playing area changes.
+72. **Pattern Pacts** — Form combinations of tiles to control the board.
+73. **Merchant's Hand** — Win a trading card game using calculated exchanges.
+74. **Royal Draft** — Select and combine pieces to create the strongest strategy.
+75. **Path of the Crown** — Construct a winning route across a tactical board.
+76. **Hidden Treasure Cards** — Use clues and card choices to uncover hidden rewards.
+77. **Seven Stones** — Knock down and reconstruct numbered stone formations.
+78. **Dice Architect** — Use dice values to build the most valuable board structure.
+79. **Caravan Routes** — Establish profitable trading connections between settlements.
+80. **Miniature Diplomats** — Negotiate alliances with computer-controlled kingdoms.
+
+## CATEGORY 5: SPATIAL AND VISUAL PUZZLES
+
+81. **Tangram Studio** — Build requested objects using geometric pieces.
+82. **Mosaic Matcher** — Reconstruct colourful mosaics from scattered tiles.
+83. **Cube Net Challenge** — Identify which flat patterns fold into valid cubes.
+84. **Rotate the Room** — Rotate an entire scene to align objects correctly.
+85. **Sliding Sculpture** — Reassemble a sculpture using sliding pieces.
+86. **Mirror Maze** — Use reflected positions to solve visual puzzles.
+87. **Origami Challenge** — Fold digital paper into requested shapes.
+88. **Tile Flip Tactics** — Flip tiles to transform the entire board into one pattern.
+89. **Shadow Puzzle** — Match objects to silhouettes.
+90. **Perspective Shift** — Identify objects from unusual camera angles.
+91. **Blueprint Fit** — Fit irregular shapes into a technical outline.
+92. **Fractal Garden** — Reconstruct repeating mathematical patterns.
+93. **Symmetry Studio** — Complete incomplete symmetrical designs.
+94. **Polyomino Workshop** — Fit connected square shapes into target spaces.
+95. **The Missing Piece** — Find the exact shape needed to complete an illustration.
+96. **3D Unfold** — Unfold complicated three-dimensional objects into flat nets.
+97. **Colour Grid Repair** — Restore a damaged colour arrangement using rules.
+98. **Shape Shadows** — Discover which combination of objects creates a given shadow.
+99. **Room Reassembly** — Put furniture and objects back into their correct positions.
+100. **Optical Illusion Lab** — Solve puzzles involving perspective and visual perception.
+
+## CATEGORY 6: PHYSICS AND ENGINEERING
+
+101. **Domino Architect** — Design chain reactions that knock down every domino.
+102. **Pendulum Lab** — Manipulate swinging objects to achieve target positions.
+103. **Magnet Maze** — Use magnetic attraction and repulsion to move metal objects.
+104. **Bridge Balancer** — Balance virtual loads across different bridge structures.
+105. **Wind Tunnel** — Adjust virtual wind conditions to guide lightweight objects.
+106. **Waterwheel Workshop** — Construct a working water-powered mechanism.
+107. **Catapult Calibration** — Calculate the settings needed to land objects on target platforms.
+108. **Marble Run Designer** — Construct tracks that guide marbles through checkpoints.
+109. **Gearbox Genius** — Connect gears to produce the correct rotation direction.
+110. **Pulley Puzzle** — Solve mechanical challenges using pulleys and ropes.
+111. **Rube Goldberg Remix** — Build elaborate chain reactions using everyday objects.
+112. **Pressure Lab** — Balance pressure between connected digital containers.
+113. **Seesaw Balance** — Distribute weights to achieve mechanical equilibrium.
+114. **Optical Lens Lab** — Position lenses to guide light through targets.
+115. **Conveyor Conundrum** — Rearrange conveyor mechanisms to move objects correctly.
+116. **Hydraulic Puzzle** — Operate connected pistons to complete mechanical tasks.
+117. **Chain Reaction** — Combine switches, falling objects and moving mechanisms.
+118. **Tipping Point** — Balance irregular objects without allowing them to fall.
+119. **Spring Mechanics** — Adjust springs to control motion and stored energy.
+120. **Machine Repair** — Discover and fix malfunctioning mechanical systems.
+
+## CATEGORY 7: MUSIC AND RHYTHM
+
+121. **Beat Weaver** — Create rhythmic patterns by arranging musical beats.
+122. **Drum Pattern Duel** — Reproduce drum sequences with increasing complexity.
+123. **Melody Memory** — Listen to a melody and reproduce its notes.
+124. **Offbeat Finder** — Identify the unusual beat in a musical sequence.
+125. **Soundscape Composer** — Combine sounds to create a requested atmosphere.
+126. **Tempo Switch** — Adjust rhythmic patterns when the music changes speed.
+127. **Rhythm Conductor** — Coordinate different instrument sections in an orchestra.
+128. **Echo Drummer** — Repeat rhythmic patterns played by a virtual drummer.
+129. **Note Detective** — Identify musical notes from their sounds.
+130. **Instrument Match** — Match instruments to their corresponding audio.
+131. **Pulse Painter** — Create visual patterns by following musical beats.
+132. **Frequency Finder** — Identify differences between sound frequencies.
+133. **Silent Beat** — Follow visual rhythm cues when the audio disappears.
+134. **Chord Builder** — Construct musical chords from individual notes.
+135. **Rhythm Mosaic** — Complete musical patterns using rhythm tiles.
+136. **Sound Direction** — Identify where sounds originate in a virtual environment.
+137. **Beat Sequence Lab** — Create and repeat increasingly elaborate beat sequences.
+138. **Music Box Mechanic** — Arrange mechanical pins to play a target melody.
+139. **Tempo Train** — Coordinate musical carriages according to changing tempo.
+140. **Loop Composer** — Layer repeating musical patterns into a complete composition.
+
+## CATEGORY 8: ART, CREATIVITY AND DESIGN
+
+141. **Pixel Postcard** — Create small pixel-art postcards from limited colour palettes.
+142. **Logo Lab** — Construct logos using shapes, typography and colour.
+143. **Costume Colour Studio** — Design outfits using colour and style combinations.
+144. **Sticker Story** — Tell a short story using selected stickers and objects.
+145. **Pattern Textile Designer** — Create repeating fabric patterns.
+146. **Comic Panel Creator** — Arrange comic panels to tell a coherent story.
+147. **Window Art** — Design decorative stained-glass windows.
+148. **Creature Colourist** — Create creatures by combining different colours and markings.
+149. **Album Cover Atelier** — Design covers using visual composition rules.
+150. **Poster Puzzle** — Reconstruct posters from scattered visual components.
+151. **Shape Sculptor** — Combine basic shapes into recognisable sculptures.
+152. **Garden Layout Designer** — Design attractive gardens within specific space constraints.
+153. **Room Decor Remix** — Arrange furniture and decorative elements in a room.
+154. **Flag Designer** — Design flags using rules of colour, shape and symbolism.
+155. **Tiny Animation Studio** — Create simple frame-by-frame animations.
+156. **Lettering Atelier** — Arrange stylised letters into attractive compositions.
+157. **Palette Balance** — Build balanced colour palettes from competing choices.
+158. **Paper Collage** — Combine paper shapes into original artwork.
+159. **Fashion Studio** — Design complete looks from available clothing pieces.
+160. **Light and Shadow Painter** — Use light and darkness to complete digital artworks.
+
+## CATEGORY 9: SCIENCE AND DISCOVERY
+
+161. **Cell Explorer** — Assemble a digital cell by identifying its different structures.
+162. **Planet Alignment** — Position planets according to orbital clues.
+163. **Fossil Sort** — Classify fossils according to their characteristics.
+164. **Weather Maker** — Combine weather conditions to produce specified forecasts.
+165. **Volcano Layers** — Reconstruct geological layers in a virtual volcano.
+166. **Crystal Growth Lab** — Guide digital crystal formation using different conditions.
+167. **DNA Matchmaker** — Match complementary DNA sequences.
+168. **Microscope Mystery** — Identify microscopic objects from enlarged images.
+169. **Magnetic Field Mapper** — Predict magnetic field patterns around virtual magnets.
+170. **Moon Phase Puzzle** — Arrange lunar phases in the correct sequence.
+171. **Solar System Builder** — Construct a correctly ordered solar system.
+172. **Sound Wave Lab** — Manipulate waves to produce specific sound patterns.
+173. **Colour Reaction Lab** — Mix digital colours to achieve target shades.
+174. **Ecosystem Food Web** — Connect organisms to construct a functioning food web.
+175. **Anatomy Jigsaw** — Reassemble simplified anatomical illustrations.
+176. **Circuit Path Lab** — Connect components to complete electrical circuits.
+177. **Energy Saver** — Optimise energy use in a virtual building.
+178. **Rock Cycle Builder** — Arrange geological processes into a complete rock cycle.
+179. **Cloud Classifier** — Identify cloud types from their appearances.
+180. **Lab Equipment Match** — Match laboratory instruments to their uses.
+
+## CATEGORY 10: NATURE AND ENVIRONMENT
+
+181. **Coral Gardener** — Restore a damaged reef by selecting compatible coral species.
+182. **Forest Balance** — Maintain a healthy forest ecosystem.
+183. **Pollinator Path** — Help pollinators connect flowers through strategic placement.
+184. **River Rescue Planner** — Restore a river ecosystem using environmental decisions.
+185. **Wetland Builder** — Design a wetland that supports different species.
+186. **Birdsong Identifier** — Identify birds from recordings of their calls.
+187. **Seed Dispersal** — Plan how different seeds reach suitable growing locations.
+188. **Bee Colony Balance** — Allocate resources to keep a virtual bee colony healthy.
+189. **Turtle Nest Protector** — Manage a protected nesting beach using conservation decisions.
+190. **Wildlife Corridor** — Connect habitats without disturbing existing ecosystems.
+191. **Rainforest Canopy** — Build a balanced rainforest across different tree layers.
+192. **Compost Quest** — Sort organic materials into appropriate compost categories.
+193. **Ocean Current Mapper** — Predict how currents move objects across an ocean map.
+194. **Arctic Habitat** — Maintain the environmental needs of an Arctic ecosystem.
+195. **Desert Bloom** — Restore desert vegetation by managing scarce resources.
+196. **Reef Food Chain** — Reconstruct relationships among marine organisms.
+197. **Tree Ring Detective** — Interpret tree rings to reconstruct historical environmental conditions.
+198. **Mushroom Network** — Connect underground fungal networks to resources.
+199. **Migrating Herd Planner** — Plan sustainable migration routes for wildlife.
+200. **Planet Cleanup Sorter** — Separate waste into recycling and disposal categories.
+
+## CATEGORY 11: EXPLORATION AND ADVENTURE
+
+201. **Lost Temple Cartographer** — Reconstruct ancient temple maps from discovered fragments.
+202. **Deep Cave Survey** — Document cave formations and identify hidden chambers.
+203. **Sky Library Explorer** — Discover hidden books inside a floating library.
+204. **The Clockwork Station** — Explore a mechanical station by solving environmental puzzles.
+205. **Underwater Ruins** — Investigate ancient underwater structures through visual puzzles.
+206. **Moon Base Archaeologist** — Discover the history of an abandoned lunar research base.
+207. **Floating Market Explorer** — Discover trading stalls and complete exploration objectives.
+208. **Forgotten Train Station** — Reconstruct the history of a deserted railway station.
+209. **Ancient Observatory Tour** — Explore an astronomical observatory and solve its puzzles.
+210. **The Paper Planet** — Explore a handmade paper world containing hidden secrets.
+211. **Hidden Village** — Discover a concealed village by interacting with its surroundings.
+212. **Lighthouse Island** — Explore an island and uncover its scattered history.
+213. **Cloud City Postcards** — Discover locations and collect illustrated digital postcards.
+214. **The Secret Passage** — Find concealed passageways by manipulating the environment.
+215. **Desert Caravan Journal** — Record discoveries while exploring a fictional desert.
+216. **Crystal Cavern Survey** — Identify and catalogue different underground crystal formations.
+217. **Map Fragment Quest** — Collect and assemble pieces of a mysterious map.
+218. **Time Capsule Trail** — Discover historical objects and arrange them chronologically.
+219. **The Museum After Hours** — Explore interactive exhibits after the museum closes.
+220. **The Great Expedition Journal** — Complete an illustrated journal of discoveries across different environments.
+
+## CATEGORY 12: SIMULATION AND MANAGEMENT
+
+221. **Tiny Café Manager** — Manage customer orders, seating and a limited daily budget.
+222. **Bookshop Keeper** — Organise inventory and serve customers with different preferences.
+223. **Airport Ground Crew** — Assign aircraft to gates and coordinate ground operations.
+224. **Festival Planner** — Arrange event spaces, facilities and activities within a budget.
+225. **City Park Steward** — Manage a public park and balance visitor needs.
+226. **Train Station Scheduler** — Coordinate train arrivals and platform assignments.
+227. **Pet Shelter Coordinator** — Match rescued animals with suitable homes.
+228. **Food Truck Strategist** — Manage ingredients, menus and customer demand.
+229. **Hotel Front Desk** — Allocate rooms and handle guest requests.
+230. **Community Garden Manager** — Allocate garden plots and manage shared resources.
+231. **Wildlife Sanctuary Manager** — Manage habitats and animal care schedules.
+232. **Space Colony Administrator** — Balance food, water, energy and population needs.
+233. **Recycling Centre Manager** — Organise incoming materials and manage processing capacity.
+234. **Museum Curator** — Arrange exhibitions to satisfy different visitor interests.
+235. **School Fair Planner** — Manage activity booths, budgets and event schedules.
+236. **Bee Farm Manager** — Manage hives, flowers and honey production.
+237. **Aquarium Keeper** — Maintain compatible aquatic habitats.
+238. **Theatre Stage Manager** — Coordinate actors, props and scene changes.
+239. **Parcel Dispatch Planner** — Organise orders, sorting priorities and dispatch schedules.
+240. **Power Grid Manager** — Balance electricity supply and demand across a small city.
+
+## CATEGORY 13: MATHEMATICS AND NUMBER GAMES
+
+241. **Number Pyramid** — Complete number pyramids using hidden mathematical relationships.
+242. **Prime Detective** — Identify prime numbers among increasingly difficult groups.
+243. **Fraction Kitchen** — Combine fractional quantities to complete recipes.
+244. **Equation Balance** — Restore equality by moving numbers and operators.
+245. **Math Bingo** — Match calculated answers to numbers on a changing bingo card.
+246. **Sequence Smith** — Discover the rule behind a number sequence.
+247. **Factor Forest** — Build factor trees to break down composite numbers.
+248. **Geometry Jigsaw** — Complete shapes using geometric measurements.
+249. **Probability Carnival** — Predict outcomes of virtual games of chance.
+250. **Sudoku Garden** — Complete number grids with garden-themed visuals.
+251. **Number Crossings** — Solve arithmetic puzzles at intersecting number paths.
+252. **Equation Tuner** — Adjust mathematical expressions until they reach a target value.
+253. **Base Converter Arcade** — Convert numbers between different number systems.
+254. **Pattern Prediction** — Predict missing values in numerical patterns.
+255. **Multiplication Mosaic** — Reveal artwork by solving multiplication problems.
+256. **Logic Grid Numbers** — Solve number-placement puzzles through logical deduction.
+257. **Timekeeper Challenge** — Solve clock-reading and time-conversion challenges.
+258. **Budget Builder** — Manage virtual money while satisfying spending requirements.
+259. **Data Detective** — Interpret charts and tables to discover hidden answers.
+260. **Estimate and Measure** — Estimate lengths, weights and volumes before checking results.
+
+## CATEGORY 14: CRAFTING, SORTING AND ASSEMBLY
+
+261. **Gem Sorting Lab** — Sort gemstones according to colour, shape and value.
+262. **Assembly Line Puzzle** — Arrange components into the correct assembly order.
+263. **Shape Factory** — Combine smaller components to produce requested shapes.
+264. **Gem Polisher** — Complete multi-step polishing patterns to reveal finished gems.
+265. **Robot Workshop** — Assemble functional robots using compatible components.
+266. **Toy Repair Shop** — Identify broken toy components and restore them.
+267. **Watchmaker's Bench** — Assemble tiny mechanical watch components in the correct order.
+268. **Aquarium Decorator** — Arrange decorations while meeting aquarium design requirements.
+269. **Bento Box Architect** — Arrange food items into visually balanced lunch boxes.
+270. **Potion Label Matcher** — Match fictional potion containers to their correct labels.
+271. **Suitcase Tetris** — Pack irregular objects into a suitcase with limited space.
+272. **Library Shelver** — Arrange books according to classification and shelf rules.
+273. **Wardrobe Organizer** — Organise clothing according to colour, type and occasion.
+274. **Toolbox Tidy** — Fit tools into a toolbox using available compartments.
+275. **Traffic Signal Scheduler** — Coordinate traffic signals to minimise virtual congestion.
+276. **Warehouse Puzzle** — Organise crates into designated storage positions.
+277. **Scrapbook Assembler** — Build complete scrapbook pages from scattered materials.
+278. **Model Railway Builder** — Connect railway track pieces to create complete layouts.
+279. **Kite Designer** — Assemble kites with compatible materials and balanced structures.
+280. **Machine Parts Match** — Identify and connect components needed to repair equipment.
+
+## CATEGORY 15: TRIVIA, PARTY AND GENERAL CHALLENGES
+
+281. **Quickfire Trivia Arena** — Answer timed questions across different knowledge categories.
+282. **True or False Tower** — Build a tower by correctly judging statements.
+283. **Higher or Lower** — Predict whether the next displayed value will be higher or lower.
+284. **Fact or Fiction** — Separate real-world facts from invented statements.
+285. **Guess the Sound** — Identify everyday objects from audio clues.
+286. **Emoji Riddle** — Decode phrases, objects and stories represented by emoji combinations.
+287. **One Clue Mystery** — Identify an object using as few clues as possible.
+288. **Categories Countdown** — Name valid items that belong to a requested category.
+289. **Picture Association** — Connect images that share a hidden relationship.
+290. **Odd One Out** — Find the item that does not belong in a group.
+291. **Sequence Showdown** — Predict what should logically come next in a sequence.
+292. **The Price Is Close** — Estimate the value of everyday objects.
+293. **Spot the Difference Duel** — Identify visual differences between two scenes.
+294. **Riddle Roulette** — Solve rotating collections of logic and lateral-thinking riddles.
+295. **General Knowledge Ladder** — Progress through increasingly difficult general knowledge questions.
+296. **World Capitals Challenge** — Match countries to their capital cities.
+297. **Flag Guess Challenge** — Identify countries from their national flags.
+298. **Science Myth Buster** — Identify scientific misconceptions from factual statements.
+299. **Twenty Questions Detective** — Identify a hidden object through carefully chosen questions.
+300. **Guess the Connection** — Discover the common relationship between several seemingly unrelated clues.
+
+---
+
+# PART E — ENGINEERING ARCHITECTURE
+
+## 6. DO NOT BUILD 300 UNMAINTAINABLE, UNRELATED SYSTEMS
+
+Although every game must be distinct, the underlying architecture should be maintainable.
+
+Inspect the existing Arcade engine and determine which parts can be extended safely.
+
+Where appropriate, build reusable game foundations for different genres.
+
+For example:
+
+- Detective and deduction engine.
+- Word and language engine.
+- Memory and observation engine.
+- Board-game and strategy engine.
+- Spatial puzzle engine.
+- Physics and engineering engine.
+- Rhythm and audio engine.
+- Creative design engine.
+- Science interaction engine.
+- Ecosystem simulation engine.
+- Exploration engine.
+- Management simulation engine.
+- Mathematics and number engine.
+- Assembly and crafting engine.
+- Trivia and party engine.
+
+These are reusable foundations, not excuses to make every game identical.
+
+Each individual game must supply its own meaningful:
+- Rules.
+- Objectives.
+- Interactions.
+- Game objects.
+- Environment.
+- Challenges.
+- Difficulty curve.
+- Completion conditions.
+- Scoring rules.
+
+Do not create a giant conditional component containing hundreds of unrelated game implementations if the existing project supports a better modular structure.
+
+Use appropriate code splitting and lazy loading so that opening the Arcade does not load all 314 games and their assets at once.
+
+Only the selected game's required modules and assets should be loaded when practical.
+
+## 7. GAME IDENTITY AND REGISTRY
+
+Every new game needs a permanent, unique identifier.
+
+Use consistent, readable identifiers based on the game names.
+
+For example:
+
+- `clockmakers_alibi`
+- `cipher_cabinet`
+- `tangram_studio`
+- `domino_architect`
+- `beat_weaver`
+- `tiny_cafe_manager`
+- `number_pyramid`
+- `lost_temple_cartographer`
+
+Do not reuse identifiers belonging to the existing 14 games.
+
+The central catalogue should contain the metadata needed by the Arcade.
+
+Recommended metadata:
+
+- ID.
+- Display title.
+- Category.
+- Genre.
+- Short description.
+- Full objective.
+- Difficulty.
+- Estimated play duration.
+- Supported controls.
+- Preferred screen orientation.
+- Game engine or family.
+- Visual scene or environment.
+- Scoring configuration.
+- Unlock information.
+- Leaderboard eligibility.
+- Asset requirements.
+- Implementation status.
+
+The catalogue must distinguish between games that are:
+- Fully implemented.
+- Under development.
+- Tested.
+- Published and playable.
+
+Never display an unfinished game as fully playable.
+
+## 8. SAVE SYSTEM AND LEADERBOARDS
+
+Extend the existing Arcade saving system carefully.
+
+Each new game should support its own personal best and, where appropriate, its own leaderboard.
+
+Keep game records separate by stable game ID.
+
+Preserve all old records.
+
+Do not merge unrelated scores from different games.
+
+Different genres require different scoring logic.
+
+Examples:
+
+- Strategy: successful objectives, decision efficiency and completion.
+- Memory: accuracy and recall performance.
+- Puzzles: completion time, mistakes and hints.
+- Creative: saved creations and completed design objectives.
+- Simulation: resource efficiency and objective completion.
+- Rhythm: timing accuracy and consecutive correct beats.
+- Exploration: discovered locations and collected evidence.
+
+Do not award the same arbitrary score for every type of game.
+
+For games where a high score is not a meaningful measure, use an appropriate performance record instead.
+
+Maintain existing server-side validation and leaderboard protections. New scoring rules must be validated according to the actual mechanics of each game.
+
+Do not introduce client-trusted score submissions.
+
+Arcade performance must remain independent of academic Coding Lab XP.
+
+## 9. STUDENT EXPERIENCE
+
+Integrate all new games into the existing Arcade interface.
+
+Do not create an isolated second Arcade.
+
+The collection should become easier to explore as it grows.
+
+Organise the catalogue with:
+
+- Genre categories.
+- Search.
+- Recently played.
+- Newly unlocked.
+- Personal favourites where supported.
+- Personal bests.
+- Recently completed.
+- Difficulty filters.
+- Game descriptions.
+- Clear locked/unlocked states.
+
+Do not overcrowd the interface with 314 cards on one screen.
+
+Use a well-designed browsing experience with sensible pagination, filtering or category sections.
+
+Every game should have an attractive preview image or scene generated using the appropriate game artwork.
+
+The catalogue should remain fast on mobile devices.
+
+The experience should work well on:
+- Desktop.
+- Laptop.
+- Tablet.
+- Mobile phone.
+
+Support mouse, keyboard and touch interactions where appropriate.
+
+Provide accessible controls, readable text and clear instructions.
+
+---
+
+# PART F — QUALITY AND REALISM
+
+## 10. VISUAL QA FOR EVERY GAME
+
+Before considering a game complete, visually inspect it.
+
+Check for:
+
+- Correct scene composition.
+- Correct object proportions.
+- Consistent voxel appearance.
+- Appropriate environmental detail.
+- Proper lighting.
+- Realistic-looking shadows.
+- Smooth object animations.
+- No visible placeholder artwork.
+- No broken textures.
+- No overlapping interface elements.
+- No misplaced controls.
+- No visual glitches.
+- No empty or unfinished backgrounds.
+- No obvious asset repetition.
+
+For voxel-style environments, give careful attention to the construction of the scene.
+
+A detailed Minecraft-inspired environment should not look like a few cubes scattered over a flat background.
+
+Use layered structures, detailed voxel materials, deliberate composition, environmental props, depth and lighting to create a convincing world.
+
+Examples:
+
+- A detective game set in a believable voxel museum.
+- A physics game set in a detailed mechanical workshop.
+- A nature game set in a lush voxel forest.
+- A music game set in a beautifully constructed performance stage.
+- A science game set in a realistic-looking block-world laboratory.
+- A strategy game set on an elaborate miniature kingdom board.
+- A puzzle game set in a detailed voxel temple.
+- A simulation game set in an attractive, functioning voxel city.
+
+Every game should have its own environmental identity.
+
+## 11. GAMEPLAY QA
+
+Test every game for:
+
+- Successful launch.
+- Correct controls.
+- Correct touch interactions.
+- Proper collision and interaction handling.
+- Correct game rules.
+- Valid scoring.
+- Correct win conditions.
+- Correct failure conditions.
+- Proper pause and resume.
+- Proper restarting.
+- Successful completion.
+- Correct record saving.
+- Correct leaderboard association.
+- No browser console errors.
+- No uncaught exceptions.
+- No memory leaks from repeated launching.
+- No broken state after leaving and returning to the Arcade.
+
+Do not mark a game as implemented simply because its component renders.
+
+It must actually work.
+
+## 12. PERFORMANCE REQUIREMENTS
+
+The Arcade will eventually contain hundreds of games.
+
+Performance is important.
+
+Ensure that:
+
+- Game assets load only when necessary.
+- Large game scenes are not all loaded simultaneously.
+- Animations are cleaned up when games close.
+- Audio contexts are properly managed.
+- Background rendering stops when the game is paused or unmounted where appropriate.
+- Large asset collections are lazy-loaded.
+- Mobile performance is considered from the beginning.
+- Touch controls do not interfere with page scrolling unnecessarily.
+- The main Coding Lab remains responsive while the Arcade exists.
+
+Do not add unnecessarily heavy dependencies when existing project capabilities can support the games.
+
+Avoid unnecessary large downloads and excessive memory consumption.
+
+---
+
+# PART G — IMPLEMENTATION PLAN
+
+## 13. IMPLEMENT IN CONTROLLED BATCHES
+
+There are 300 games. Do not attempt to generate superficial versions of all of them in one enormous component.
+
+Implement them in batches of 20, following the 15 categories above.
+
+For each batch:
+
+1. Inspect the relevant existing game-engine capabilities.
+2. Plan the individual game mechanics.
+3. Implement the shared genre foundations where appropriate.
+4. Implement all 20 games.
+5. Create their distinct voxel-inspired visual environments.
+6. Implement their actual interactions.
+7. Add scoring and completion rules.
+8. Integrate their unique game IDs into the catalogue.
+9. Test the games.
+10. Update the implementation tracker.
+
+Do not stop after creating the architecture or first batch.
+
+Continue through every category until all 300 new games are implemented.
+
+If the working environment has execution or output limits, maintain a persistent implementation manifest in the project that records exactly which games are complete, their files, their tests and remaining work.
+
+Resume from that manifest without repeating or overwriting completed work.
+
+### Required implementation tracker
+
+Maintain a structured file such as:
+
+`coding-lab-arcade-expansion-manifest.json`
+
+It should record:
+
+- Total new games: 300.
+- Completed games.
+- In-progress games.
+- Pending games.
+- Game IDs.
+- Category.
+- Implementation files.
+- Visual QA status.
+- Gameplay QA status.
+- Persistence QA status.
+- Publication status.
+
+A game is only complete when it passes the required checks.
+
+Do not mark unfinished games as completed to make the project appear finished.
+
+---
+
+# PART H — PRESERVE EVERYTHING ALREADY WORKING
+
+## 14. NON-DESTRUCTIVE IMPLEMENTATION
+
+This is a live Coding Lab with existing students and existing development work.
+
+Before modifying the project:
+
+- Inspect the current game engine.
+- Inspect the latest Minecraft-style implementation.
+- Inspect how student progress is saved.
+- Inspect the current bonus-stage unlocking system.
+- Inspect the existing personal-best system.
+- Inspect game identifiers and leaderboard associations.
+- Inspect how the current Arcade is launched and closed.
+
+Preserve the current system.
+
+Never:
+
+- Reset existing student progress.
+- Delete completed coding levels.
+- Remove saved projects.
+- Delete student achievements.
+- Reset XP.
+- Rename old game IDs.
+- Remove existing games.
+- Destroy existing Arcade score records.
+- Replace the Coding Lab with a standalone game site.
+- Revert the newest Minecraft-style update.
+- Overwrite recent changes that have not been pushed to GitHub.
+- Make a destructive database migration.
+
+Create a recoverable checkpoint before implementation.
+
+Prefer additive changes and backward-compatible extensions.
+
+If a proposed modification risks affecting existing student records, stop that particular modification and find a safer approach.
+
+---
+
+# PART I — FINAL ACCEPTANCE CRITERIA
+
+## 15. WHAT SUCCESS LOOKS LIKE
+
+The task is not complete until the following are satisfied:
+
+### Game catalogue
+- All 14 original games remain functional.
+- All 300 new games have been implemented.
+- The catalogue contains 314 distinct games.
+- All new game IDs are unique.
+- All new games appear in the appropriate categories.
+- No game is falsely marked as playable before implementation is complete.
+
+### Gameplay
+- Every new game has genuinely distinct mechanics.
+- All games can be launched and played.
+- All games have meaningful objectives.
+- All games have working completion conditions.
+- Every game has an appropriate scoring or performance system.
+- Desktop and mobile controls work.
+- Replay works correctly.
+
+### Visuals
+- The newest Minecraft-inspired visual direction is consistently used.
+- Every game has an appropriately detailed environment.
+- Every game has original visual elements.
+- No game looks like a crude placeholder.
+- 2D games remain appropriate to their mechanics while retaining the visual quality of the overall universe.
+- All game previews are properly designed.
+
+### Existing student data
+- Existing coding progress remains intact.
+- Existing bonus-stage unlocks remain intact.
+- Existing game personal bests remain intact.
+- Existing leaderboard identities remain intact.
+- Existing Arcade functionality continues working.
+- No existing student needs to restart.
+
+### Performance and reliability
+- No major increase in initial Coding Lab loading time.
+- Game assets are loaded efficiently.
+- No serious console errors.
+- No broken routes or transitions.
+- No major mobile usability problems.
+
+### Implementation reporting
+
+At completion, produce a report containing:
+
+1. Total games implemented.
+2. Total games successfully tested.
+3. Total games passing visual QA.
+4. Total games passing gameplay QA.
+5. Game categories completed.
+6. New game engines and reusable systems created.
+7. Files created.
+8. Files modified.
+9. Existing systems preserved.
+10. Any games or features still incomplete.
+11. Any issues requiring attention.
+12. Confirmation of student-progress compatibility.
+
+Do not claim 300 games were fully implemented unless all 300 actually have functional gameplay.
+
+---
+
+# FINAL INSTRUCTION
+
+I want the Jaystarbliss Coding Lab Arcade to become a genuinely impressive collection of games.
+
+It should feel like entering a richly designed Minecraft-inspired gaming universe, with different locations, activities, puzzles, adventures, simulations and creative experiences.
+
+Some games may be 2D. Some may be 3D. Some may be board-based, audio-based or interface-based.
+
+What matters is that every game is genuinely different, visually polished and enjoyable.
+
+**Do not sacrifice visual quality just to increase the game count. Do not sacrifice gameplay quality just to complete the catalogue quickly.**
+
+Build the 300 games properly, in organised batches, using the newest Minecraft-style presentation already implemented in this Google AI Studio project.
+
+Most importantly, preserve the existing Coding Lab and everything its students have already accomplished.
+
+Begin by inspecting the current working project and its latest Minecraft implementation. Then proceed with the implementation. Do not revert to the older GitHub version, do not stop after producing a plan, and do not ask for permission between the implementation batches.

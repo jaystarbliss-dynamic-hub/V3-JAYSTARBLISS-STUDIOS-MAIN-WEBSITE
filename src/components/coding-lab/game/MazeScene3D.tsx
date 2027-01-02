@@ -1238,6 +1238,7 @@ const LevelObject3D: React.FC<{
   isDoorOpen: boolean;
   isSwitchActive: boolean;
   reducedMotion: boolean;
+  isVoxelStyle?: boolean;
 }> = ({
   obj,
   doorRotationY,
@@ -1247,6 +1248,7 @@ const LevelObject3D: React.FC<{
   isDoorOpen,
   isSwitchActive,
   reducedMotion,
+  isVoxelStyle = false,
 }) => {
   const spinRef = useRef<THREE.Group>(null);
   const doorLeftRef = useRef<THREE.Mesh>(null);
@@ -1299,6 +1301,24 @@ const LevelObject3D: React.FC<{
 
   if (obj.type === 'gem') {
     const color = OBJECT_COLOR_MAP[obj.color || 'cyan'] || '#38BDF8';
+    if (isVoxelStyle) {
+      return (
+        <group ref={spinRef} position={[wx, 0.56, wz]}>
+          <mesh castShadow>
+            <boxGeometry args={[0.24, 0.24, 0.24]} />
+            <meshLambertMaterial color={color} emissive={color} emissiveIntensity={0.48} />
+          </mesh>
+          <mesh castShadow>
+            <boxGeometry args={[0.14, 0.4, 0.14]} />
+            <meshLambertMaterial color={color} emissive={color} emissiveIntensity={0.62} />
+          </mesh>
+          <mesh>
+            <boxGeometry args={[0.32, 0.12, 0.12]} />
+            <meshLambertMaterial color="#FFFFFF" emissive={color} emissiveIntensity={0.55} />
+          </mesh>
+        </group>
+      );
+    }
     return (
       <group ref={spinRef} position={[wx, 0.56, wz]}>
         <mesh castShadow>
@@ -1316,6 +1336,24 @@ const LevelObject3D: React.FC<{
   }
 
   if (obj.type === 'battery') {
+    if (isVoxelStyle) {
+      return (
+        <group ref={spinRef} position={[wx, 0.54, wz]}>
+          <mesh castShadow>
+            <boxGeometry args={[0.24, 0.34, 0.24]} />
+            <meshLambertMaterial color="#334155" />
+          </mesh>
+          <mesh>
+            <boxGeometry args={[0.26, 0.16, 0.26]} />
+            <meshLambertMaterial color="#38BDF8" emissive="#0EA5E9" emissiveIntensity={0.7} />
+          </mesh>
+          <mesh position={[0, 0.2, 0]}>
+            <boxGeometry args={[0.12, 0.06, 0.12]} />
+            <meshLambertMaterial color="#F8FAFC" />
+          </mesh>
+        </group>
+      );
+    }
     return (
       <group ref={spinRef} position={[wx, 0.54, wz]}>
         <mesh castShadow>
@@ -1338,6 +1376,42 @@ const LevelObject3D: React.FC<{
 
   if (obj.type === 'key') {
     const keyColor = OBJECT_COLOR_MAP[obj.color || 'gold'] || '#FBBF24';
+    if (isVoxelStyle) {
+      return (
+        <group ref={spinRef} position={[wx, 0.58, wz]}>
+          {/* Pixel-blocky hollow square key bow */}
+          <mesh position={[0, 0.2, 0]} castShadow>
+            <boxGeometry args={[0.22, 0.06, 0.07]} />
+            <meshLambertMaterial color={keyColor} emissive={keyColor} emissiveIntensity={0.45} />
+          </mesh>
+          <mesh position={[0, 0.04, 0]} castShadow>
+            <boxGeometry args={[0.22, 0.06, 0.07]} />
+            <meshLambertMaterial color={keyColor} emissive={keyColor} emissiveIntensity={0.45} />
+          </mesh>
+          <mesh position={[-0.08, 0.12, 0]} castShadow>
+            <boxGeometry args={[0.06, 0.14, 0.07]} />
+            <meshLambertMaterial color={keyColor} emissive={keyColor} emissiveIntensity={0.45} />
+          </mesh>
+          <mesh position={[0.08, 0.12, 0]} castShadow>
+            <boxGeometry args={[0.06, 0.14, 0.07]} />
+            <meshLambertMaterial color={keyColor} emissive={keyColor} emissiveIntensity={0.45} />
+          </mesh>
+          {/* Blocky shaft & stepped teeth */}
+          <mesh position={[0, -0.1, 0]} castShadow>
+            <boxGeometry args={[0.07, 0.24, 0.07]} />
+            <meshLambertMaterial color={keyColor} emissive={keyColor} emissiveIntensity={0.35} />
+          </mesh>
+          <mesh position={[0.07, -0.17, 0]}>
+            <boxGeometry args={[0.1, 0.06, 0.07]} />
+            <meshLambertMaterial color={keyColor} emissive={keyColor} emissiveIntensity={0.35} />
+          </mesh>
+          <mesh position={[0.06, -0.09, 0]}>
+            <boxGeometry args={[0.07, 0.05, 0.07]} />
+            <meshLambertMaterial color={keyColor} emissive={keyColor} emissiveIntensity={0.35} />
+          </mesh>
+        </group>
+      );
+    }
     return (
       <group ref={spinRef} position={[wx, 0.58, wz]}>
         <mesh position={[0, 0.1, 0]} castShadow>
@@ -1366,6 +1440,45 @@ const LevelObject3D: React.FC<{
     const lockHex = isDoorOpen
       ? '#10B981'
       : OBJECT_COLOR_MAP[obj.color || 'gold'] || '#B91C1C';
+    if (isVoxelStyle) {
+      return (
+        <group position={[wx, 0.25, wz]} rotation={[0, doorRotationY, 0]}>
+          {/* Stepped voxel stone threshold */}
+          <mesh position={[0, 0.03, 0]} receiveShadow>
+            <boxGeometry args={[0.96, 0.06, 0.28]} />
+            <meshLambertMaterial color={isDoorOpen ? '#0F766E' : '#3A3F4B'} />
+          </mesh>
+          {/* Chunky voxel left & right pillars */}
+          <mesh position={[-0.42, 0.48, 0]} castShadow receiveShadow>
+            <boxGeometry args={[0.16, 0.96, 0.28]} />
+            <meshLambertMaterial color="#525B6B" />
+          </mesh>
+          <mesh position={[0.42, 0.48, 0]} castShadow receiveShadow>
+            <boxGeometry args={[0.16, 0.96, 0.28]} />
+            <meshLambertMaterial color="#525B6B" />
+          </mesh>
+          {/* Stepped stone lintel block */}
+          <mesh position={[0, 0.94, 0]} castShadow>
+            <boxGeometry args={[1.0, 0.16, 0.32]} />
+            <meshLambertMaterial color="#3A3F4B" />
+          </mesh>
+          {/* Pixel-blocky lock status lamp */}
+          <mesh position={[0, 0.94, 0]}>
+            <boxGeometry args={[0.48, 0.08, 0.34]} />
+            <meshBasicMaterial color={lockHex} />
+          </mesh>
+          {/* Sliding blocky timber/iron gate leaves */}
+          <mesh ref={doorLeftRef} position={[-0.19, 0.44, 0]} castShadow>
+            <boxGeometry args={[0.36, 0.82, 0.14]} />
+            <meshLambertMaterial color="#8A5A44" />
+          </mesh>
+          <mesh ref={doorRightRef} position={[0.19, 0.44, 0]} castShadow>
+            <boxGeometry args={[0.36, 0.82, 0.14]} />
+            <meshLambertMaterial color="#8A5A44" />
+          </mesh>
+        </group>
+      );
+    }
     return (
       <group position={[wx, 0.25, wz]} rotation={[0, doorRotationY, 0]}>
         {/* Threshold base strip perpendicular across road */}
@@ -1415,6 +1528,24 @@ const LevelObject3D: React.FC<{
   }
 
   if (obj.type === 'switch') {
+    if (isVoxelStyle) {
+      return (
+        <group position={[wx, 0.25, wz]}>
+          <mesh position={[0, 0.04, 0]} castShadow receiveShadow>
+            <boxGeometry args={[0.66, 0.08, 0.66]} />
+            <meshLambertMaterial color="#3A3F4B" />
+          </mesh>
+          <mesh position={[0, isSwitchActive ? 0.085 : 0.13, 0]} castShadow>
+            <boxGeometry args={[0.44, 0.09, 0.44]} />
+            <meshLambertMaterial
+              color={isSwitchActive ? '#22C55E' : '#F59E0B'}
+              emissive={isSwitchActive ? '#22C55E' : '#F59E0B'}
+              emissiveIntensity={0.65}
+            />
+          </mesh>
+        </group>
+      );
+    }
     return (
       <group position={[wx, 0.26, wz]}>
         <mesh castShadow>
@@ -1434,6 +1565,24 @@ const LevelObject3D: React.FC<{
   }
 
   // Wooden slatted crate
+  if (isVoxelStyle) {
+    return (
+      <group position={[wx, 0.6, wz]}>
+        <mesh castShadow receiveShadow>
+          <boxGeometry args={[0.72, 0.7, 0.72]} />
+          <meshLambertMaterial color="#C99359" />
+        </mesh>
+        <mesh position={[0, 0.28, 0]}>
+          <boxGeometry args={[0.76, 0.1, 0.76]} />
+          <meshLambertMaterial color="#7D513C" />
+        </mesh>
+        <mesh position={[0, -0.28, 0]}>
+          <boxGeometry args={[0.76, 0.1, 0.76]} />
+          <meshLambertMaterial color="#7D513C" />
+        </mesh>
+      </group>
+    );
+  }
   return (
     <group position={[wx, 0.6, wz]}>
       <mesh castShadow receiveShadow>
@@ -1451,21 +1600,80 @@ const LevelObject3D: React.FC<{
 /**
  * Animated Goal Portal Beacon
  */
-const GoalBeacon3D: React.FC<{ x: number; z: number; reached: boolean; reducedMotion: boolean }> = ({
-  x,
-  z,
-  reached,
-  reducedMotion,
-}) => {
+const GoalBeacon3D: React.FC<{
+  x: number;
+  z: number;
+  reached: boolean;
+  reducedMotion: boolean;
+  isVoxelStyle?: boolean;
+}> = ({ x, z, reached, reducedMotion, isVoxelStyle = false }) => {
   const ringRef = useRef<THREE.Mesh>(null);
+  const voxelRingRef = useRef<THREE.Group>(null);
   useFrame((_, rawDelta) => {
     if (typeof document !== 'undefined' && document.hidden) return;
-    if (ringRef.current && !reducedMotion) {
-      ringRef.current.rotation.z += Math.min(rawDelta, 0.05) * 1.4;
+    const dt = Math.min(rawDelta, 0.05);
+    if (!reducedMotion) {
+      if (ringRef.current) {
+        ringRef.current.rotation.z += dt * 1.4;
+      }
+      if (voxelRingRef.current) {
+        voxelRingRef.current.rotation.y += dt * 1.3;
+      }
     }
   });
 
   const color = reached ? '#22C55E' : '#F59E0B';
+
+  if (isVoxelStyle) {
+    return (
+      <group position={[x, 0.25, z]}>
+        {/* Blocky chiseled slate goal pad flush on y = 0.25 */}
+        <mesh position={[0, 0.04, 0]} receiveShadow>
+          <boxGeometry args={[0.8, 0.08, 0.8]} />
+          <meshLambertMaterial color="#3A3F4B" />
+        </mesh>
+        {/* Four glowing voxel corner beacons */}
+        {[-0.32, 0.32].map((cx) =>
+          [-0.32, 0.32].map((cz) => (
+            <mesh key={`${cx}-${cz}`} position={[cx, 0.1, cz]}>
+              <boxGeometry args={[0.1, 0.1, 0.1]} />
+              <meshBasicMaterial color={color} />
+            </mesh>
+          ))
+        )}
+        {/* Rotating square hollow voxel beacon frame */}
+        <group ref={voxelRingRef} position={[0, 0.14, 0]}>
+          <mesh position={[0, 0, -0.26]}>
+            <boxGeometry args={[0.58, 0.07, 0.07]} />
+            <meshBasicMaterial color={color} />
+          </mesh>
+          <mesh position={[0, 0, 0.26]}>
+            <boxGeometry args={[0.58, 0.07, 0.07]} />
+            <meshBasicMaterial color={color} />
+          </mesh>
+          <mesh position={[-0.26, 0, 0]}>
+            <boxGeometry args={[0.07, 0.07, 0.46]} />
+            <meshBasicMaterial color={color} />
+          </mesh>
+          <mesh position={[0.26, 0, 0]}>
+            <boxGeometry args={[0.07, 0.07, 0.46]} />
+            <meshBasicMaterial color={color} />
+          </mesh>
+        </group>
+        {/* Square translucent voxel beacon light pillar */}
+        <mesh position={[0, 0.54, 0]}>
+          <boxGeometry args={[0.38, 0.92, 0.38]} />
+          <meshBasicMaterial
+            color={color}
+            transparent
+            opacity={reached ? 0.34 : 0.18}
+            depthWrite={false}
+          />
+        </mesh>
+      </group>
+    );
+  }
+
   return (
     <group position={[x, 0.27, z]}>
       <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
@@ -1506,26 +1714,27 @@ const CameraRig: React.FC<{
 
   useEffect(() => {
     const isNarrowMobile = typeof window !== 'undefined' && window.innerWidth < 640;
-    const mobileScaleFactor = isNarrowMobile ? 1.52 : 1;
-    const dist = Math.max(6.8, boardSpan * 1.32) * mobileScaleFactor;
-    if (mode === 'isometric') {
-      // Lower, cinematic 3D adventure camera angle showcasing the surrounding living world & horizon
-      camera.position.set(dist * 0.72, dist * 0.56, dist * 0.86);
+    const mobileScaleFactor = isNarrowMobile ? 1.48 : 1;
+    const dist = Math.max(7.6, boardSpan * 1.44) * mobileScaleFactor;
+    if (mode === 'top') {
+      // High overhead tilted top-down view: shows the entire maze + hero at once with 3D block depth
+      camera.position.set(dist * 0.34, dist * 1.18, dist * 0.62);
       if (controlsRef.current) {
-        controlsRef.current.target.set(0, 0.35, 0);
+        controlsRef.current.target.set(0, 0.15, 0);
         controlsRef.current.update();
       }
-    } else if (mode === 'top') {
-      camera.position.set(0, dist * 1.22, 0.01);
+    } else if (mode === 'isometric') {
+      // Wide cinematic 3D adventure camera showcasing the full voxel world & surrounding landmarks
+      camera.position.set(dist * 0.84, dist * 0.72, dist * 0.96);
       if (controlsRef.current) {
-        controlsRef.current.target.set(0, 0, 0);
+        controlsRef.current.target.set(0, 0.25, 0);
         controlsRef.current.update();
       }
     } else if (mode === 'chase') {
       camera.position.set(
         heroX + 2.8 * mobileScaleFactor,
-        3.2 * mobileScaleFactor,
-        heroZ + 3.9 * mobileScaleFactor
+        3.4 * mobileScaleFactor,
+        heroZ + 4.1 * mobileScaleFactor
       );
       if (controlsRef.current) {
         controlsRef.current.target.set(heroX, 0.45, heroZ);
@@ -1537,7 +1746,7 @@ const CameraRig: React.FC<{
   useFrame((_, rawDelta) => {
     if (mode !== 'chase' || !controlsRef.current) return;
     const delta = Math.min(rawDelta, 0.05);
-    const mobileScaleFactor = typeof window !== 'undefined' && window.innerWidth < 640 ? 1.52 : 1;
+    const mobileScaleFactor = typeof window !== 'undefined' && window.innerWidth < 640 ? 1.48 : 1;
     controlsRef.current.target.x = THREE.MathUtils.damp(controlsRef.current.target.x, heroX, 6, delta);
     controlsRef.current.target.z = THREE.MathUtils.damp(controlsRef.current.target.z, heroZ, 6, delta);
     camera.position.x = THREE.MathUtils.damp(
@@ -1548,7 +1757,7 @@ const CameraRig: React.FC<{
     );
     camera.position.z = THREE.MathUtils.damp(
       camera.position.z,
-      heroZ + 3.9 * mobileScaleFactor,
+      heroZ + 4.1 * mobileScaleFactor,
       4,
       delta
     );
@@ -1563,7 +1772,7 @@ const CameraRig: React.FC<{
       enableDamping
       dampingFactor={0.08}
       minDistance={4}
-      maxDistance={28}
+      maxDistance={42}
       maxPolarAngle={Math.PI / 2.08}
     />
   );
@@ -1712,7 +1921,7 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
   mobileScrollSafe = false,
   compact = false,
 }) => {
-  const [internalCameraMode, setInternalCameraMode] = useState<CameraViewMode>('isometric');
+  const [internalCameraMode, setInternalCameraMode] = useState<CameraViewMode>('top');
   const [resetCounter, setResetCounter] = useState(0);
   const [contextLost, setContextLost] = useState(false);
   const [mobileOrbitUnlocked, setMobileOrbitUnlocked] = useState(false);
@@ -1770,26 +1979,39 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
 
   const cycleCamera = () => {
     const next: CameraViewMode =
-      cameraMode === 'isometric' ? 'chase' : cameraMode === 'chase' ? 'top' : 'isometric';
+      cameraMode === 'top' ? 'isometric' : cameraMode === 'isometric' ? 'chase' : 'top';
     if (onCameraModeChange) onCameraModeChange(next);
     else setInternalCameraMode(next);
   };
 
+  const isVoxelWorld = Boolean(worldTheme3D.voxelEnabled);
   const activeSkyTop = isFlightStage
     ? '#020617'
-    : isDark
-      ? palette.nightSkyTop
-      : worldTheme3D.skyBg;
+    : isVoxelWorld
+      ? isDark
+        ? worldTheme3D.voxelPalette.skyNightTop
+        : worldTheme3D.voxelPalette.skyDayTop
+      : isDark
+        ? palette.nightSkyTop
+        : worldTheme3D.skyBg;
   const activeSkyBottom = isFlightStage
     ? '#0F173A'
-    : isDark
-      ? palette.nightSkyBottom
-      : worldTheme3D.fogColor;
+    : isVoxelWorld
+      ? isDark
+        ? worldTheme3D.voxelPalette.skyNightHorizon
+        : worldTheme3D.voxelPalette.skyDayHorizon
+      : isDark
+        ? palette.nightSkyBottom
+        : worldTheme3D.fogColor;
   const activeFog = isFlightStage
     ? '#0B1330'
-    : isDark
-      ? palette.nightFog
-      : worldTheme3D.fogColor;
+    : isVoxelWorld
+      ? isDark
+        ? worldTheme3D.voxelPalette.skyNightHorizon
+        : worldTheme3D.fogColor
+      : isDark
+        ? palette.nightFog
+        : worldTheme3D.fogColor;
 
   return (
     <div
@@ -1811,7 +2033,7 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
             powerPreference: 'high-performance',
             alpha: true,
           }}
-          camera={{ fov: 42, near: 0.1, far: 130, position: [6.8, 5.4, 8.2] }}
+          camera={{ fov: 42, near: 0.1, far: 180, position: [3.2, 10.6, 5.6] }}
           onCreated={({ gl }) => {
             const canvas = gl.domElement;
             const handleLost = (e: Event) => {
@@ -1889,6 +2111,7 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
               z={level.goal.y - offsetZ}
               reached={Boolean(liveState.goalReached)}
               reducedMotion={reducedMotion}
+              isVoxelStyle={isVoxelWorld}
             />
           )}
 
@@ -1905,6 +2128,7 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
             diverterOpen={liveState.diverterOpen}
             heroGridX={liveState.x}
             reducedMotion={reducedMotion}
+            isVoxelStyle={isVoxelWorld}
           />
 
           {/* Interactive Objects (with corridor-aligned Gates) */}
@@ -1921,6 +2145,7 @@ export const MazeScene3D: React.FC<MazeScene3DProps> = ({
                 isDoorOpen={liveState.openedDoorIds.includes(obj.id)}
                 isSwitchActive={liveState.activatedSwitchIds.includes(obj.id)}
                 reducedMotion={reducedMotion}
+                isVoxelStyle={isVoxelWorld}
               />
             ))}
 

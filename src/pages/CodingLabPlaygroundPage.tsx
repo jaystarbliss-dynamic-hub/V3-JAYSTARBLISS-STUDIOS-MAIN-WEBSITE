@@ -61,6 +61,7 @@ import {
 import {
   computeProgressMetricsForLeaderboard,
   computeUnlockedArcadeBonusStages,
+  computeUnlockedArcadeGameIds,
   type ArcadeBonusStageDefinition,
   type ArcadeGameId,
 } from '../../api/_lib/coding-lab-game/arcade';
@@ -1986,8 +1987,11 @@ const CodingLabPlaygroundPage: React.FC = () => {
             <GlobalLeaderboardPanel
               currentUid={userProfile?.uid || ''}
               onPlayArcadeGame={(gameId) => {
-                const canPlay =
-                  isVerifiedAdmin || unlockedBonusStages.some((st) => st.gameId === gameId);
+                const unlockedGameIds = computeUnlockedArcadeGameIds(
+                  unlockedBonusStages,
+                  Object.keys(arcadeState.personalBests || {})
+                );
+                const canPlay = isVerifiedAdmin || unlockedGameIds.has(gameId);
                 if (canPlay) {
                   setActiveArcadeModal({ gameId, bonusStage: null });
                 } else {

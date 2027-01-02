@@ -1,4 +1,4 @@
-import type { ArcadeGameId } from '../../../../../api/_lib/coding-lab-game/arcade';
+import type { ClassicArcadeGameId } from '../../../../../api/_lib/coding-lab-game/arcade';
 import type { ArcadeScene } from '../engine/types';
 import { createBalloonBurstScene } from './balloonBurst';
 import { createBasketballFlickScene } from './basketballFlick';
@@ -15,7 +15,7 @@ import { createSpaceDodgeScene } from './spaceDodge';
 import { createStackTowerScene } from './stackTower';
 import { createTreasureSubScene } from './treasureSub';
 
-export function createArcadeGameScene(gameId: ArcadeGameId): ArcadeScene {
+export function createArcadeGameScene(gameId: ClassicArcadeGameId): ArcadeScene {
   switch (gameId) {
     case 'highway_racing':
       return createHighwayRacingScene();

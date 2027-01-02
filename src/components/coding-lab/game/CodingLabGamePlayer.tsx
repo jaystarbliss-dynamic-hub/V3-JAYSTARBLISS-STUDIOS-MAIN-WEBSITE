@@ -359,7 +359,7 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
   const [stageCollapsed, setStageCollapsed] = useState(false);
   const [mobilePane, setMobilePane] = useState<'split' | 'scene' | 'blocks'>('split');
   const [workspaceLayoutNonce, setWorkspaceLayoutNonce] = useState(0);
-  const [cameraMode, setCameraMode] = useState<CameraViewMode>('isometric');
+  const [cameraMode, setCameraMode] = useState<CameraViewMode>('top');
   const [speedMultiplier, setSpeedMultiplier] = useState<1 | 2>(1);
   const [muted, setMuted] = useState(false);
   const [isOnline, setIsOnline] = useState<boolean>(
@@ -1465,7 +1465,7 @@ export const CodingLabGamePlayer: React.FC<CodingLabGamePlayerProps> = ({
   const showBlocksPane = !focusMode && (mobilePane === 'split' || mobilePane === 'blocks');
 
   const cycleCameraMode = () => {
-    const order: CameraViewMode[] = ['isometric', 'chase', 'top'];
+    const order: CameraViewMode[] = ['top', 'isometric', 'chase'];
     const idx = order.indexOf(cameraMode);
     setCameraMode(order[(idx + 1) % order.length]);
     gameAudio.play('click');

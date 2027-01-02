@@ -7,8 +7,24 @@
  */
 
 import type { CodingLabLevelDefinition, HeroStyleId } from './types';
+import {
+  EXPANSION_GAME_SEEDS,
+  buildBonusStageExpansionOrder,
+  getExpansionControlDefaults,
+  type ArcadeCategoryName,
+  type ArcadeDifficulty,
+  type ArcadeEngineFamily,
+  type VoxelBiomeId,
+} from './arcadeExpansionCatalog';
 
-export type ArcadeGameId =
+export type {
+  ArcadeCategoryName,
+  ArcadeDifficulty,
+  ArcadeEngineFamily,
+  VoxelBiomeId,
+} from './arcadeExpansionCatalog';
+
+export type ClassicArcadeGameId =
   | 'highway_racing'
   | 'robot_run'
   | 'sky_hopper'
@@ -24,6 +40,8 @@ export type ArcadeGameId =
   | 'stack_tower'
   | 'mini_golf';
 
+export type ArcadeGameId = ClassicArcadeGameId | (string & {});
+
 export type ArcadeLeaderboardPeriod = 'all_time' | 'weekly';
 
 export interface ArcadeGameDefinition {
@@ -31,8 +49,16 @@ export interface ArcadeGameDefinition {
   order: number;
   title: string;
   genre: string;
-  category: 'Racing & Speed' | 'Endless Runner' | 'Reflex & Timing' | 'Sports & Aiming' | 'Survival';
+  category: ArcadeCategoryName;
   shortObjective: string;
+  fullObjective?: string;
+  difficulty?: ArcadeDifficulty;
+  estimatedDuration?: string;
+  engineFamily?: ArcadeEngineFamily;
+  voxelBiome?: VoxelBiomeId;
+  isClassic?: boolean;
+  leaderboardEligible?: boolean;
+  status?: 'published' | 'in_development' | 'tested';
   desktopControls: string;
   mobileControls: string;
   scoreLabel: string;
@@ -48,7 +74,30 @@ export interface ArcadeGameDefinition {
   maxDistancePerSecond?: number;
 }
 
-export const ARCADE_GAME_CATALOG: ArcadeGameDefinition[] = [
+export const CLASSIC_ARCADE_GAME_IDS: ClassicArcadeGameId[] = [
+  'highway_racing',
+  'robot_run',
+  'sky_hopper',
+  'jungle_dash',
+  'space_dodge',
+  'snowboard_sprint',
+  'dino_dash',
+  'fruit_catch_frenzy',
+  'balloon_burst',
+  'basketball_flick',
+  'penalty_shootout',
+  'treasure_sub',
+  'stack_tower',
+  'mini_golf',
+];
+
+const CLASSIC_ARCADE_GAME_ID_SET = new Set<string>(CLASSIC_ARCADE_GAME_IDS);
+
+export function isClassicArcadeGameId(value: unknown): value is ClassicArcadeGameId {
+  return typeof value === 'string' && CLASSIC_ARCADE_GAME_ID_SET.has(value);
+}
+
+export const CLASSIC_ARCADE_GAME_CATALOG: ArcadeGameDefinition[] = [
   {
     id: 'highway_racing',
     order: 1,
@@ -322,6 +371,53 @@ export const ARCADE_GAME_CATALOG: ArcadeGameDefinition[] = [
   },
 ];
 
+for (const classicGame of CLASSIC_ARCADE_GAME_CATALOG) {
+  classicGame.isClassic = true;
+  classicGame.engineFamily = 'classic_canvas';
+  classicGame.difficulty = classicGame.difficulty || 'Medium';
+  classicGame.estimatedDuration = classicGame.estimatedDuration || '2–4 min';
+  classicGame.leaderboardEligible = true;
+  classicGame.status = 'published';
+}
+
+export const EXPANSION_ARCADE_GAME_CATALOG: ArcadeGameDefinition[] = EXPANSION_GAME_SEEDS.map(
+  (seed, idx) => {
+    const defaults = getExpansionControlDefaults(seed.engineFamily);
+    return {
+      id: seed.id,
+      order: CLASSIC_ARCADE_GAME_CATALOG.length + idx + 1,
+      title: seed.title,
+      genre: seed.genre,
+      category: seed.category,
+      shortObjective: seed.shortObjective,
+      fullObjective: seed.shortObjective,
+      difficulty: seed.difficulty,
+      estimatedDuration: seed.estimatedDuration,
+      engineFamily: seed.engineFamily,
+      voxelBiome: seed.voxelBiome,
+      isClassic: false,
+      leaderboardEligible: true,
+      status: 'published',
+      desktopControls: seed.desktopControls || defaults.desktop,
+      mobileControls: seed.mobileControls || defaults.mobile,
+      scoreLabel: seed.scoreLabel || defaults.scoreLabel,
+      secondaryMetricLabel: seed.secondaryMetricLabel || defaults.secondary,
+      preferredOrientation: seed.preferredOrientation || 'either',
+      accentPrimary: seed.accentPrimary,
+      accentSecondary: seed.accentSecondary,
+      bgDark: seed.bgDark,
+      minRunDurationMs: 1200,
+      maxPointsPerSecond: seed.maxPointsPerSecond || 420,
+      maxSingleRunScore: seed.maxSingleRunScore || 50000,
+    };
+  }
+);
+
+export const ARCADE_GAME_CATALOG: ArcadeGameDefinition[] = [
+  ...CLASSIC_ARCADE_GAME_CATALOG,
+  ...EXPANSION_ARCADE_GAME_CATALOG,
+];
+
 export const ARCADE_GAME_BY_ID: Record<ArcadeGameId, ArcadeGameDefinition> =
   ARCADE_GAME_CATALOG.reduce(
     (acc, game) => {
@@ -336,7 +432,11 @@ export function isValidArcadeGameId(value: unknown): value is ArcadeGameId {
 }
 
 // =============================================================================
-// 300 REUSABLE ARCADE BONUS STAGES (EVERY 10TH CODING LEVEL: 10 → 3,000)
+// 300 ARCADE BONUS STAGES (EVERY 10TH CODING LEVEL: 10 → 3,000)
+// Levels 10–140 (bonus_001..bonus_014): The original 14 Classic Arcade games in order.
+// Levels 150–3,000 (bonus_015..bonus_300): New voxel expansion games in genre-rotated order,
+// with the final 14 stages (Levels 2,870–3,000) also unlocking the 14 Grand Finale voxel games
+// so every single one of all 314 games is unlockable through progression.
 // =============================================================================
 
 export interface ArcadeBonusStageDefinition {
@@ -346,17 +446,25 @@ export interface ArcadeBonusStageDefinition {
   stageNumber: number;
   /** Global coding level milestone that unlocks this stage: 10, 20, ..., 3000 */
   milestoneLevel: number;
-  /** Assigned playable 2D arcade game */
+  /** Primary assigned playable arcade game (Classic 14 on Lv 10..140; new voxel games on Lv 150..3000) */
   gameId: ArcadeGameId;
+  /** Backward-compatible v1 classic game ID originally earned on this milestone */
+  legacyGameId: ClassicArcadeGameId;
+  /** Optional Grand Finale extra voxel unlock on stages 287..300 so all 300 voxel games unlock by Lv 3000 */
+  bonusUnlockGameId?: ArcadeGameId;
+  /** Assignment schema version (2 = Classic 14 on Lv 10..140 + 300 voxel expansion games from Lv 150+) */
+  assignmentVersion: 2;
   /** World number where this milestone resides (1..10) */
   worldNumber: number;
-  /** Rotation cycle tier (1..22) for visual environment flavor */
+  /** Rotation cycle tier */
   cycleTier: number;
   /** Display label e.g. "Arcade Bonus Stage 001" */
   label: string;
 }
 
 export const TOTAL_ARCADE_BONUS_STAGES = 300;
+const CLASSIC_COUNT = CLASSIC_ARCADE_GAME_CATALOG.length; // 14 (Levels 10..140)
+const BONUS_STAGE_EXPANSION_ORDER = buildBonusStageExpansionOrder();
 
 export function formatBonusStageId(stageNumber: number): string {
   return `bonus_${String(stageNumber).padStart(3, '0')}`;
@@ -374,14 +482,44 @@ export function getArcadeBonusStageForMilestone(
     return null;
   }
   const stageNumber = globalLevelNumber / 10;
-  const game = ARCADE_GAME_CATALOG[(stageNumber - 1) % ARCADE_GAME_CATALOG.length];
+  const legacyGame = CLASSIC_ARCADE_GAME_CATALOG[(stageNumber - 1) % CLASSIC_COUNT];
+
+  // Stages 1..14 (Levels 10..140): preserve the exact original 14 Classic Arcade games in order.
+  // Stages 15..300 (Levels 150..3000): introduce the new voxel expansion games subsequently.
+  let assignedGameId: ArcadeGameId;
+  let bonusUnlockGameId: ArcadeGameId | undefined;
+
+  if (stageNumber <= CLASSIC_COUNT) {
+    assignedGameId = CLASSIC_ARCADE_GAME_CATALOG[stageNumber - 1].id;
+  } else {
+    const expIdx = stageNumber - CLASSIC_COUNT - 1; // 0..285
+    assignedGameId = BONUS_STAGE_EXPANSION_ORDER[expIdx] || legacyGame.id;
+
+    // On the final 14 stages (287..300, Levels 2,870..3,000), also grant the final 14 voxel games
+    // so all 300 new voxel games (314 total) are reachable by Level 3,000.
+    const finaleStartStage = TOTAL_ARCADE_BONUS_STAGES - CLASSIC_COUNT + 1; // 287
+    if (stageNumber >= finaleStartStage) {
+      const extraIdx = (TOTAL_ARCADE_BONUS_STAGES - CLASSIC_COUNT) + (stageNumber - finaleStartStage); // 286..299
+      if (extraIdx < BONUS_STAGE_EXPANSION_ORDER.length) {
+        bonusUnlockGameId = BONUS_STAGE_EXPANSION_ORDER[extraIdx];
+      }
+    }
+  }
+
   const worldNumber = Math.min(10, Math.max(1, Math.ceil(globalLevelNumber / 300)));
-  const cycleTier = Math.floor((stageNumber - 1) / ARCADE_GAME_CATALOG.length) + 1;
+  const cycleTier =
+    stageNumber <= CLASSIC_COUNT
+      ? 1
+      : Math.floor((stageNumber - CLASSIC_COUNT - 1) / 15) + 2;
+
   return {
     bonusStageId: formatBonusStageId(stageNumber),
     stageNumber,
     milestoneLevel: globalLevelNumber,
-    gameId: game.id,
+    gameId: assignedGameId,
+    legacyGameId: legacyGame.id as ClassicArcadeGameId,
+    ...(bonusUnlockGameId ? { bonusUnlockGameId } : {}),
+    assignmentVersion: 2,
     worldNumber,
     cycleTier,
     label: `Arcade Bonus Stage ${String(stageNumber).padStart(3, '0')}`,
@@ -427,6 +565,34 @@ export function computeUnlockedArcadeBonusStages(
   }
 
   return Array.from(unlockedById.values()).sort((a, b) => a.stageNumber - b.stageNumber);
+}
+
+/**
+ * Backward-compatible game unlock resolver:
+ * - Stages 1..14 (Levels 10..140) unlock the original 14 Classic Arcade games.
+ * - Stages 15..300 (Levels 150..3,000) unlock the new voxel expansion games
+ *   (plus the 14 Grand Finale bonus unlocks on Stages 287..300).
+ * - Also preserves every legacy classic reward and any game where the student
+ *   already holds a saved personal best record.
+ */
+export function computeUnlockedArcadeGameIds(
+  unlockedBonusStages: ArcadeBonusStageDefinition[],
+  personalBestGameIds: string[] = []
+): Set<ArcadeGameId> {
+  const unlocked = new Set<ArcadeGameId>();
+  for (const stage of unlockedBonusStages) {
+    unlocked.add(stage.gameId);
+    unlocked.add(stage.legacyGameId);
+    if (stage.bonusUnlockGameId) {
+      unlocked.add(stage.bonusUnlockGameId);
+    }
+  }
+  for (const gid of personalBestGameIds) {
+    if (isValidArcadeGameId(gid)) {
+      unlocked.add(gid);
+    }
+  }
+  return unlocked;
 }
 
 // =============================================================================
